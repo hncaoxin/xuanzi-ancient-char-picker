@@ -106,7 +106,6 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const IMG_URL_TTL = Math.max(60, Number(process.env.IMG_URL_TTL || 3600));            // 签名 URL 有效期（秒）
 const IMG_SIGN_KEY = process.env.IMG_SIGN_KEY || process.env.JWT_SECRET || 'pick-dev-img-sign-key';
 const IMG_SESS_TTL_MS = 7 * 24 * 3600 * 1000;                                        // 图片会话 cookie 有效期
-const IMG_COOKIE_SECURE = String(process.env.IMG_COOKIE_SECURE || '') === '1';        // 纯 HTTP 部署时不要开
 const IMG_ACCEL = String(process.env.IMG_ACCEL || (IS_PROD ? '1' : '0')) === '1';     // 生产交给 nginx 内部 location 发文件
 const IMG_ACCEL_PREFIX = '/_img/';
 const IMG_BURST = Math.max(30, Number(process.env.IMG_BURST || 600));                 // 60 秒内取图上限（按用户与 IP 各一份）
@@ -176,6 +175,18 @@ function parseCookies(req) {
   return out;
 }
 // 登录成功后下发 HttpOnly 会话 cookie：签名 URL 被复制到别的浏览器/设备后无法使用
+function isHttpsReq(req) {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+// Secure 三态：IMG_COOKIE_SECURE=1 强制开、=0 强制关、未设置时按请求协议自动判定
+function wantSecureCookie(req) {
+  const raw = String(process.env.IMG_COOKIE_SECURE ?? '').trim();
+  if (raw === '1') return true;
+  if (raw === '0') return false;
+  return isHttpsReq(req);
+}
 function issueImgSession(req, res, user) {
   if (!user || !user.id) return '';
   const role = user.role === 'admin' ? 'admin' : 'user';
@@ -186,7 +197,7 @@ function issueImgSession(req, res, user) {
   const sid = crypto.randomBytes(18).toString('base64url');
   imgSessions.set(sid, { uid: user.id, role, exp: now + IMG_SESS_TTL_MS });
   const attrs = [`${name}=${sid}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${Math.floor(IMG_SESS_TTL_MS / 1000)}`];
-  if (IMG_COOKIE_SECURE) attrs.push('Secure');
+  if (wantSecureCookie(req)) attrs.push('Secure');
   const prev = res.getHeader('Set-Cookie');
   res.setHeader('Set-Cookie', prev ? [].concat(prev, attrs.join('; ')) : attrs.join('; '));
   return sid;
@@ -308,6 +319,10 @@ if (fs.existsSync(IMG_DIR)) {
   console.log('[img] protected route ready, dir =', IMG_DIR, '| accel =', IMG_ACCEL ? 'on' : 'off');
 } else {
   console.warn('[img] IMG_DIR missing:', IMG_DIR);
+}
+// 签图密钥应与 JWT 密钥分离：JWT 泄露时可单独轮换图片签名，反之亦然
+if (!process.env.IMG_SIGN_KEY) {
+  console.warn('[img] IMG_SIGN_KEY 未配置，正在复用 JWT_SECRET 作为图片签名密钥；生产环境建议配置独立随机串（openssl rand -base64 48）');
 }
 
 
