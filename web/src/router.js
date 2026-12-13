@@ -3,6 +3,7 @@ import { useAuth } from './store'
 import Login from './views/Login.vue'
 import Pick from './views/Pick.vue'
 import Admin from './views/Admin.vue'
+import Terms from './views/Terms.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -10,6 +11,7 @@ const router = createRouter({
     { path: '/login', component: Login },
     { path: '/', component: Pick, meta: { auth: true } },
     { path: '/admin', component: Admin },
+    { path: '/terms', component: Terms },
   ]
 })
 

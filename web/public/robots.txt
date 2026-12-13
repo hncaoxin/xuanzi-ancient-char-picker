@@ -1,0 +1,6 @@
+> 本站图片为古字真迹调研素材，已采取鉴权与技术保护措施，禁止下载、复制、批量抓取或二次分发。
+
+User-agent: *
+Disallow: /api/
+Disallow: /images/
+Disallow: /admin

@@ -10,6 +10,10 @@ services:
       ADMIN_NICKNAME: ${ADMIN_NICKNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123456}
       CORS_ORIGIN: "*"
+      # 图片鉴权：生产由 nginx internal location 发文件；签名密钥可选（缺省回退 JWT_SECRET）
+      IMG_ACCEL: "1"
+      IMG_URL_TTL: ${IMG_URL_TTL:-3600}
+      IMG_SIGN_KEY: ${IMG_SIGN_KEY:-}
     volumes:
       - api_data:/app/data
       - ../../app/cache/img:/app/images:ro

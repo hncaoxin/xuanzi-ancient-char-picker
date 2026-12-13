@@ -62,7 +62,9 @@ app.disable('x-powered-by');
 
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 const corsOrigins = CORS_ORIGIN === '*' ? '*' : CORS_ORIGIN.split(',').map(s => s.trim()).filter(Boolean);
-app.use(cors({ origin: corsOrigins.length === 1 ? corsOrigins[0] : corsOrigins }));
+const corsMw = cors({ origin: corsOrigins.length === 1 ? corsOrigins[0] : corsOrigins });
+// 图片接口按设计不开放跨站读取（否则第三方页面可用 canvas 抓像素），单独跳过 CORS。
+app.use((req, res, next) => (req.path.startsWith('/api/img/') ? next() : corsMw(req, res, next)));
 
 app.use(express.json({ limit: '1mb' }));
 // basic hardening + no-store for API (survey data must be fresh)
@@ -71,6 +73,7 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noimageindex');
   if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
   next();
 });
@@ -98,6 +101,20 @@ const PORT = Number(process.env.PORT || 3000);
 const IMG_DIR = path.resolve(process.env.IMG_DIR || path.resolve(__dirname, '../../../app/cache/img'));
 const WEB_DIST = path.resolve(__dirname, '../../web/dist');
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+// --- 图片访问控制配置（禁止匿名/外链/批量获取图片）---
+const IMG_URL_TTL = Math.max(60, Number(process.env.IMG_URL_TTL || 3600));            // 签名 URL 有效期（秒）
+const IMG_SIGN_KEY = process.env.IMG_SIGN_KEY || process.env.JWT_SECRET || 'pick-dev-img-sign-key';
+const IMG_SESS_TTL_MS = 7 * 24 * 3600 * 1000;                                        // 图片会话 cookie 有效期
+const IMG_COOKIE_SECURE = String(process.env.IMG_COOKIE_SECURE || '') === '1';        // 纯 HTTP 部署时不要开
+const IMG_ACCEL = String(process.env.IMG_ACCEL || (IS_PROD ? '1' : '0')) === '1';     // 生产交给 nginx 内部 location 发文件
+const IMG_ACCEL_PREFIX = '/_img/';
+const IMG_BURST = Math.max(30, Number(process.env.IMG_BURST || 600));                 // 60 秒内取图上限（按用户与 IP 各一份）
+const IMG_BURST_LONG = Math.max(IMG_BURST, Number(process.env.IMG_BURST_LONG || 2000)); // 10 分钟上限
+const CHAR_ENUM_MAX = Math.max(60, Number(process.env.CHAR_ENUM_MAX || 300));         // 10 分钟内不同字上限
+const RISK_BAN_MS = 10 * 60_000;
+const IMG_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp' };
+
 
 initDb();
 ensureAdmin();
@@ -143,13 +160,156 @@ function audit(req, action, target = '', meta = '') {
   } catch (e) { console.warn('[audit] failed', e.message); }
 }
 
-// --- static images ---
+// --- 图片访问控制：签名 URL + 浏览器会话绑定 + 行为风控（禁止匿名下载/外链/批量抓取）---
+const imgSessions = new Map(); // sid -> { uid, role, exp }
+function parseCookies(req) {
+  const out = {};
+  const raw = req?.headers?.cookie;
+  if (!raw) return out;
+  for (const part of String(raw).split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    const k = part.slice(0, i).trim();
+    if (!k) continue;
+    try { out[k] = decodeURIComponent(part.slice(i + 1).trim()); } catch { out[k] = part.slice(i + 1).trim(); }
+  }
+  return out;
+}
+// 登录成功后下发 HttpOnly 会话 cookie：签名 URL 被复制到别的浏览器/设备后无法使用
+function issueImgSession(req, res, user) {
+  if (!user || !user.id) return '';
+  const role = user.role === 'admin' ? 'admin' : 'user';
+  const name = role === 'admin' ? 'pick_as' : 'pick_s';
+  const now = Date.now();
+  const cur = imgSessions.get(parseCookies(req)[name] || '');
+  if (cur && cur.uid === user.id && cur.role === role && cur.exp > now) return '';
+  const sid = crypto.randomBytes(18).toString('base64url');
+  imgSessions.set(sid, { uid: user.id, role, exp: now + IMG_SESS_TTL_MS });
+  const attrs = [`${name}=${sid}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${Math.floor(IMG_SESS_TTL_MS / 1000)}`];
+  if (IMG_COOKIE_SECURE) attrs.push('Secure');
+  const prev = res.getHeader('Set-Cookie');
+  res.setHeader('Set-Cookie', prev ? [].concat(prev, attrs.join('; ')) : attrs.join('; '));
+  return sid;
+}
+function imgSessionFor(req, uid) {
+  const ck = parseCookies(req);
+  for (const sid of [ck.pick_s, ck.pick_as]) {
+    const s = sid ? imgSessions.get(sid) : null;
+    if (s && s.uid === uid && s.exp > Date.now()) return s;
+  }
+  return null;
+}
+function imgSig(id, exp, uid) {
+  return crypto.createHmac('sha256', IMG_SIGN_KEY).update(`${id}.${exp}.${uid}`).digest('base64url').slice(0, 32);
+}
+// 所有出图入口统一走这里：地址含图片ID+过期时间+用户签名，原文件名不再暴露
+function imageUrl(img, req, ttl = IMG_URL_TTL) {
+  const uid = req?.user?.id ?? 0;
+  const exp = Math.floor(Date.now() / 1000) + ttl;
+  return `/api/img/${img.id}?exp=${exp}&u=${uid}&s=${imgSig(img.id, exp, uid)}`;
+}
+
+// --- 反爬行为风控：速率 / 长窗口 / 机器节律 / 枚举扫描 → 临时封禁 + 审计 ---
+const riskState = new Map(); // key -> { hits:[], charHits:Map, blockedUntil }
+function riskCheck(kind, ident, req, res, meta = {}) {
+  const now = Date.now();
+  const key = `${kind}:${ident}`;
+  let st = riskState.get(key);
+  if (!st) { st = { hits: [], charHits: new Map(), blockedUntil: 0 }; riskState.set(key, st); }
+  const remain = st.blockedUntil - now;
+  if (remain > 0) {
+    res.setHeader('Retry-After', String(Math.ceil(remain / 1000)));
+    return bad(res, `访问过于频繁，已临时限制，请 ${Math.max(1, Math.ceil(remain / 60000))} 分钟后再试`, 429), false;
+  }
+  st.hits.push(now);
+  const win10 = now - 10 * 60_000;
+  while (st.hits.length && st.hits[0] < win10) st.hits.shift();
+  if (meta.charId) {
+    st.charHits.set(Number(meta.charId), now);
+    for (const [k, t] of st.charHits) if (t < win10) st.charHits.delete(k);
+  }
+  const in60 = st.hits.reduce((n, t) => (t > now - 60_000 ? n + 1 : n), 0);
+  let reason = '';
+  if (kind === 'img' && in60 > IMG_BURST) reason = `60 秒内取图 ${in60} 次（上限 ${IMG_BURST}）`;
+  if (!reason && st.hits.length > IMG_BURST_LONG) reason = `10 分钟内请求 ${st.hits.length} 次（上限 ${IMG_BURST_LONG}）`;
+  if (!reason && st.charHits.size > CHAR_ENUM_MAX) reason = `10 分钟内翻了 ${st.charHits.size} 个字（上限 ${CHAR_ENUM_MAX}，疑似枚举）`;
+  if (!reason && kind === 'api' && st.hits.length >= 60) {
+    // 仅对翻字接口生效：人类操作间隔是秒级以上，脚本会以毫秒级等间隔连发。
+    // 图片接口天然并发（一个页面同时加载几十张图），不能用节律判据，否则误伤正常浏览。
+    const recent = st.hits.slice(-40);
+    const gaps = [];
+    for (let i = 1; i < recent.length; i++) gaps.push(recent[i] - recent[i - 1]);
+    const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+    const sd = Math.sqrt(gaps.reduce((a, b) => a + (b - mean) ** 2, 0) / gaps.length);
+    if (sd < 20) reason = `请求间隔近乎恒定（sd=${sd.toFixed(1)}ms，疑似脚本）`;
+  }
+  if (!reason) return true;
+  st.blockedUntil = now + RISK_BAN_MS;
+  st.hits.length = 0;
+  st.charHits.clear();
+  audit(req, 'risk.auto_ban', key, { reason, kind });
+  console.warn('[risk] banned', key, reason);
+  res.setHeader('Retry-After', String(Math.ceil(RISK_BAN_MS / 1000)));
+  bad(res, '访问过于频繁，已临时限制 10 分钟', 429);
+  return false;
+}
+function riskGuard(kind) {
+  return (req, res, next) => {
+    const ident = req.user?.id ? `${req.user.role || 'user'}:${req.user.id}` : `ip:${clientIp(req)}`;
+    const meta = req.params?.id ? { charId: req.params.id } : {};
+    if (riskCheck(kind, ident, req, res, meta)) next();
+  };
+}
+
+app.get('/api/img/:id', (req, res) => {
+  res.removeHeader('Access-Control-Allow-Origin');
+  const id = Number.parseInt(req.params.id, 10);
+  const exp = Number.parseInt(req.query.exp, 10);
+  const uid = Number.parseInt(req.query.u, 10);
+  const sig = String(req.query.s || '');
+  if (!Number.isFinite(id) || id <= 0 || !Number.isFinite(exp) || !Number.isFinite(uid) || !sig) {
+    return bad(res, '无效的图片地址', 403);
+  }
+  if (exp + 60 < Math.floor(Date.now() / 1000)) return bad(res, '图片链接已过期，请刷新页面', 403);
+  const expected = imgSig(id, exp, uid);
+  const a = Buffer.from(sig), b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return bad(res, '无效的图片地址', 403);
+  if (!imgSessionFor(req, uid)) return bad(res, '登录状态已失效，请重新登录后查看', 403);
+  if (!riskCheck('img', `user:${uid}`, req, res)) return;
+  if (!riskCheck('img', `ip:${clientIp(req)}`, req, res)) return;
+  const row = db.prepare('SELECT file_name FROM images WHERE id=?').get(id);
+  const fileName = row ? path.basename(String(row.file_name || '')) : '';
+  if (!fileName) return bad(res, '图片不存在', 404);
+  const abs = path.join(IMG_DIR, fileName);
+  if (!abs.startsWith(IMG_DIR + path.sep) || !fs.existsSync(abs)) return bad(res, '图片不存在', 404);
+  res.setHeader('Content-Type', IMG_MIME[path.extname(fileName).toLowerCase()] || 'application/octet-stream');
+  res.setHeader('Cache-Control', 'private, max-age=300, no-transform');
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('X-Robots-Tag', 'noimageindex, noarchive');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  if (IMG_ACCEL) {
+    res.setHeader('X-Accel-Redirect', IMG_ACCEL_PREFIX + encodeURIComponent(fileName));
+    return res.end();
+  }
+  return res.sendFile(abs);
+});
+
+// 定期清理过期图片会话与闲置风控状态，避免内存堆积
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of imgSessions) if (v.exp < now) imgSessions.delete(k);
+  for (const [k, v] of riskState) {
+    const idle = (!v.hits.length || v.hits[v.hits.length - 1] < now - 30 * 60_000) && v.blockedUntil < now;
+    if (idle) riskState.delete(k);
+  }
+}, 5 * 60_000).unref();
+
 if (fs.existsSync(IMG_DIR)) {
-  app.use('/images', express.static(IMG_DIR, { maxAge: '30d', immutable: true, etag: true }));
-  console.log('[img] serving from', IMG_DIR);
+  console.log('[img] protected route ready, dir =', IMG_DIR, '| accel =', IMG_ACCEL ? 'on' : 'off');
 } else {
   console.warn('[img] IMG_DIR missing:', IMG_DIR);
 }
+
 
 // --- health/meta ---
 app.get('/api/health', (_req, res) => {
@@ -186,6 +346,7 @@ app.post('/api/auth/register', rateLimit({ windowMs: 10 * 60_000, max: 30, key: 
     VALUES (?,?,?,?,?,?,?,?)`).run(name, nickname, hashPassword(password), ageNum, age_group, user_type, study_years, level);
   const user = getUserById(info.lastInsertRowid);
   const token = signToken({ id: user.id, nickname: user.nickname, role: 'user' });
+  issueImgSession(req, res, { id: user.id, role: 'user' });
   audit({ user: { id: user.id, role: 'user', nickname: user.nickname } }, 'user.register', `user:${user.id}`, { nickname });
   ok(res, { token, user });
 });
@@ -200,12 +361,14 @@ app.post('/api/auth/login', rateLimit({ windowMs: 10 * 60_000, max: 60, key: 'lo
   db.prepare("UPDATE users SET last_login_at=datetime('now') WHERE id=?").run(row.id);
   const user = getUserById(row.id);
   const token = signToken({ id: user.id, nickname: user.nickname, role: 'user' });
+  issueImgSession(req, res, { id: user.id, role: 'user' });
   ok(res, { token, user });
 });
 
 app.get('/api/auth/me', authRequired, (req, res) => {
   const user = getUserById(req.user.id);
   if (!user) return bad(res, '用户不存在', 404);
+  issueImgSession(req, res, { id: user.id, role: 'user' });
   ok(res, { user });
 });
 
@@ -243,23 +406,23 @@ function getOverallProgress(userId) {
   return { total, done, remaining: Math.max(0, total-done), picked, nextCharId: next?.id || null, nextChar: next?.char || null };
 }
 
-app.get('/api/task/next', authRequired, (req, res) => {
+app.get('/api/task/next', authRequired, riskGuard('api'), (req, res) => {
   const progress = getOverallProgress(req.user.id);
   const charRow = progress.nextCharId
     ? db.prepare('SELECT id,char FROM characters WHERE id=?').get(progress.nextCharId)
     : null;
   if (!charRow) return ok(res, { done: true, progress, char: null, images: [], selectedIds: [] });
   const images = db.prepare(`SELECT id,char,style,author,dynasty,source_title,file_name,rel_path FROM images WHERE char_id=? AND enabled=1 ORDER BY CASE style WHEN '行' THEN 1 WHEN '行书' THEN 1 WHEN '楷' THEN 2 WHEN '楷书' THEN 2 WHEN '隶' THEN 3 WHEN '隶书' THEN 3 WHEN '篆' THEN 4 WHEN '篆书' THEN 4 WHEN '草' THEN 5 WHEN '草书' THEN 5 ELSE 99 END, style, dynasty, author, id`).all(charRow.id)
-    .map(img => ({ ...img, url: `/images/${encodeURIComponent(img.file_name)}` }));
+    .map(img => ({ ...img, url: imageUrl(img, req) }));
   const selectedIds = db.prepare('SELECT image_id FROM selections WHERE user_id=? AND char_id=? ORDER BY id').all(req.user.id, charRow.id).map(r=>r.image_id);
   ok(res, { done: false, progress, char: { ...charRow, meta: charInfo(charRow.char), ...charVariants(charRow.char) }, images, selectedIds });
 });
 
-app.get('/api/task/char/:id', authRequired, (req, res) => {
+app.get('/api/task/char/:id', authRequired, riskGuard('api'), (req, res) => {
   const charRow = db.prepare('SELECT id,char FROM characters WHERE id=? AND enabled=1').get(Number(req.params.id));
   if (!charRow) return bad(res, '字不存在', 404);
   const images = db.prepare(`SELECT id,char,style,author,dynasty,source_title,file_name,rel_path FROM images WHERE char_id=? AND enabled=1 ORDER BY CASE style WHEN '行' THEN 1 WHEN '行书' THEN 1 WHEN '楷' THEN 2 WHEN '楷书' THEN 2 WHEN '隶' THEN 3 WHEN '隶书' THEN 3 WHEN '篆' THEN 4 WHEN '篆书' THEN 4 WHEN '草' THEN 5 WHEN '草书' THEN 5 ELSE 99 END, style, dynasty, author, id`).all(charRow.id)
-    .map(img => ({ ...img, url: `/images/${encodeURIComponent(img.file_name)}` }));
+    .map(img => ({ ...img, url: imageUrl(img, req) }));
   const selectedIds = db.prepare('SELECT image_id FROM selections WHERE user_id=? AND char_id=? ORDER BY id').all(req.user.id, charRow.id).map(r=>r.image_id);
   const progress = getOverallProgress(req.user.id);
   ok(res, { done: false, progress, char: { ...charRow, meta: charInfo(charRow.char), ...charVariants(charRow.char) }, images, selectedIds });
@@ -345,6 +508,7 @@ app.post('/api/admin/login', rateLimit({ windowMs: 10 * 60_000, max: 30, key: 'a
   const row = db.prepare('SELECT * FROM admins WHERE username=?').get(username);
   if (!row || !verifyPassword(password, row.password_hash)) return bad(res, '管理员账号或密码错误');
   const token = signToken({ id: row.id, username: row.username, role: 'admin' }, '7d');
+  issueImgSession(req, res, { id: row.id, role: 'admin' });
   audit({ user: { id: row.id, role: 'admin', username: row.username } }, 'admin.login', `admin:${row.id}`, { ip: clientIp(req) });
   ok(res, { token, admin: { username: row.username, role: row.role } });
 });
@@ -467,11 +631,11 @@ app.get('/api/admin/selections', adminRequired, (req, res) => {
   ok(res, { items: db.prepare(sql).all(...args, pageSize, (page - 1) * pageSize), total, page, pageSize });
 });
 
-app.get('/api/admin/stats', adminRequired, (_req, res) => {
+app.get('/api/admin/stats', adminRequired, (req, res) => {
   const topImages = db.prepare(`
     SELECT i.id, i.char, i.style, i.author, i.dynasty, i.source_title, i.file_name, COUNT(*) votes
     FROM selections s JOIN images i ON i.id=s.image_id
-    GROUP BY i.id ORDER BY votes DESC, i.char LIMIT 100`).all().map(r => ({ ...r, url: `/images/${encodeURIComponent(r.file_name)}` }));
+    GROUP BY i.id ORDER BY votes DESC, i.char LIMIT 100`).all().map(r => ({ ...r, url: imageUrl(r, req) }));
   const byStyle = db.prepare(`
     SELECT i.style, COUNT(*) votes FROM selections s JOIN images i ON i.id=s.image_id GROUP BY i.style ORDER BY votes DESC`).all();
   const byDynasty = db.prepare(`
@@ -824,6 +988,7 @@ if (fs.existsSync(WEB_DIST)) {
     }
   }));
   app.get('/{*splat}', (req, res, next) => {
+    // /images/* 已下线，保留 next() 让历史链接得到 404（而不是回落成 index.html 的 200）
     if (req.path.startsWith('/api') || req.path.startsWith('/images')) return next();
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.sendFile(path.join(WEB_DIST, 'index.html'));

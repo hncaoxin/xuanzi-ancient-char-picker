@@ -211,6 +211,22 @@ function imgById(id) {
 }
 function hasChar(ch) { return chars.value.some(c => c.char === ch) }
 
+// ---------- 图片保护 ----------
+// 大图水印：昵称 + 用户ID，泄露后可定位来源
+const watermarkText = computed(() => {
+  const u = auth.user
+  if (!u) return ''
+  return (u.nickname || u.name || '用户') + ' #' + (u.id ?? '')
+})
+// 图片签名有效期结束后会返回 403：静默重载当前字，换取一批新签名（节流避免循环）
+let imgRetryAt = 0
+function onImgError() {
+  if (Date.now() - imgRetryAt < 8000) return
+  imgRetryAt = Date.now()
+  const c = currentChar.value
+  if (c) loadChar(c.id)
+}
+
 // ---------- persistence ----------
 function scheduleSave() {
   if (!currentChar.value) return
@@ -754,7 +770,7 @@ onUnmounted(() => {
             <div v-if="item.type === 'head'" class="sechead" aria-hidden="true"><b>{{ item.style }}</b><span class="n">{{ item.count }} 张</span></div>
             <article v-else class="tile" :data-id="item.img.id" :data-selected="isSel(item.img.id) ? 'true' : 'false'">
               <button class="tile-hit" type="button" :data-id="item.img.id" :tabindex="rovingId === item.img.id ? 0 : -1" :aria-pressed="isSel(item.img.id) ? 'true' : 'false'" :aria-label="currentChar.char + ' ' + styleKey(item.img.style) + ' ' + item.img.author + ' ' + (item.img.dynasty || '') + '，' + (isSel(item.img.id) ? '已选第 ' + (selOrder(item.img.id) + 1) + ' 张' : '未选')" @click="toggle(item.img.id)">
-                <span class="plate"><img :src="item.img.url" :alt="currentChar.char + ' · ' + styleKey(item.img.style) + ' · ' + item.img.author" loading="lazy" decoding="async"></span>
+                <span class="plate"><img :src="item.img.url" :alt="currentChar.char + ' · ' + styleKey(item.img.style) + ' · ' + item.img.author" loading="lazy" decoding="async" draggable="false" @error="onImgError"></span>
                 <span class="tmeta"><span class="tname">{{ item.img.author }}</span><span class="tsub">{{ styleKey(item.img.style) }} · {{ item.img.dynasty || '不详' }}</span></span>
               </button>
               <span v-if="isSel(item.img.id)" class="order" aria-hidden="true">{{ selOrder(item.img.id) + 1 }}</span>
@@ -770,11 +786,12 @@ onUnmounted(() => {
     <footer class="dock">
       <div class="picks">
         <span class="picks-label">本字已选 <b>{{ selectedCount }}</b> 张</span>
+        <router-link class="legal-link" to="/terms" target="_blank" rel="noopener" title="版权声明与使用条款">版权条款</router-link>
         <div class="picks-list">
           <span v-if="!selectedIds.length" class="picks-empty">{{ currentChar && currentImages.length ? '点图卡选择，可多选' : '这个字没有候选' }}</span>
           <span v-for="(id, i) in selectedIds" :key="id" class="pick">
             <button class="pick-open" type="button" :aria-label="'查看第 ' + (i + 1) + ' 张，' + ((imgById(id) || {}).author || '')" @click="openPreview(id)">
-              <img :src="(imgById(id) || {}).url" alt="">
+              <img :src="(imgById(id) || {}).url" alt="" draggable="false" @error="onImgError">
             </button>
             <span class="pick-n" aria-hidden="true">{{ i + 1 }}</span>
             <button class="pick-x" type="button" :aria-label="'移除第 ' + (i + 1) + ' 张'" @click="toggle(id)">×</button>
@@ -802,7 +819,12 @@ onUnmounted(() => {
     </div>
     <div class="pv-body">
       <button class="pv-nav" type="button" aria-label="上一张" @click="stepPreview(-1)">‹</button>
-      <div class="pv-stage"><img :src="previewImg?.url" :alt="previewImg?.author || ''"></div>
+      <div class="pv-stage" @contextmenu.prevent>
+        <img :src="previewImg?.url" :alt="previewImg?.author || ''" draggable="false" @error="onImgError">
+        <div v-if="watermarkText" class="pv-wm" aria-hidden="true">
+          <span v-for="n in 9" :key="n">{{ watermarkText }}</span>
+        </div>
+      </div>
       <button class="pv-nav" type="button" aria-label="下一张" @click="stepPreview(1)">›</button>
     </div>
     <div class="pv-foot">
@@ -922,6 +944,14 @@ onUnmounted(() => {
 .pick-root :where(button) { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 .pick-root :where(button:disabled) { cursor: default; }
 .pick-root img { max-width: 100%; }
+/* 图片保护（心理威慑层）：不可拖拽、不可长按保存、不可选中 */
+.pick-root img {
+  -webkit-user-drag: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  pointer-events: none;
+}
 .pick-root kbd {
   font-family: var(--sans);
   font-size: 11px;
@@ -1432,6 +1462,15 @@ onUnmounted(() => {
 .picks { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 auto; }
 .picks-label { font-size: 12.5px; color: var(--ink-2); white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
 .picks-label b { color: var(--accent-ink); font-weight: 600; }
+.legal-link {
+  flex: none;
+  font-size: 12px;
+  color: var(--ink-3);
+  text-decoration: none;
+  white-space: nowrap;
+  border-bottom: 1px dotted transparent;
+}
+.legal-link:hover { color: var(--ink-2); border-bottom-color: currentColor; }
 .picks-list { display: flex; align-items: center; gap: 7px; min-width: 0; overflow-x: auto; padding: 2px; scrollbar-width: none; }
 .picks-list::-webkit-scrollbar { display: none; }
 .picks-empty { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; }
@@ -1529,6 +1568,24 @@ dialog.pv { width: min(980px, 94vw); }
   border-radius: var(--r-sm);
 }
 .pv-stage img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.pv-wm {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  place-items: center;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  opacity: .55;
+}
+.pv-wm span {
+  font-size: 11px;
+  letter-spacing: .08em;
+  white-space: nowrap;
+  color: rgba(128, 128, 128, .5);
+  transform: rotate(-24deg);
+}
 .pv-nav {
   width: 44px; height: 44px;
   display: grid; place-items: center;
@@ -1663,6 +1720,7 @@ dialog.confirm { width: min(350px, 92vw); }
   .tmeta { padding: 6px 9px 8px; }
   .plate { padding: 16px; }
   .picks-label { display: none; }
+  .legal-link { display: none; }
   .dock .btn.optional { display: none; }
   .pv-body { grid-template-columns: 34px minmax(0, 1fr) 34px; padding: 8px; gap: 4px; }
   .pv-stage { height: 46vh; padding: 10px; }

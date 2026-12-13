@@ -125,8 +125,8 @@ function avatarTone(name) {
 }
 function imgSrc(item) {
   if (!item) return ''
-  if (item.url) return item.url
-  return item.file_name ? '/images/' + encodeURIComponent(item.file_name) : ''
+  // 图片一律走签名 URL（服务端下发），不再拼接可枚举的 /images/ 静态路径
+  return item.url || ''
 }
 function actionLabel(a) { return ACTION_LABELS[a] || a || '—' }
 function actionTone(a) {

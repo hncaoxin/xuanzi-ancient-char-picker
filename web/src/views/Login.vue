@@ -212,6 +212,8 @@ async function submit() {
 
           <p class="fineprint">
             登录即表示同意参与审美调研；姓名与年龄仅用于分群统计，导出时可脱敏。
+            图片受版权保护，禁止下载、复制或抓取，详见
+            <RouterLink class="link" to="/terms" target="_blank" rel="noopener">《版权声明与使用条款》</RouterLink>。
             <template v-if="mode === 'register'">
               已有账号？<button type="button" class="link" @click="switchMode('login')">直接登录</button>
             </template>
