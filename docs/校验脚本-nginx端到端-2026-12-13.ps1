@@ -33,10 +33,11 @@ $confFwd = "$repoFwd/deploy/nginx.conf"
 $conf = [System.IO.File]::ReadAllText($confFwd, [System.Text.UTF8Encoding]::new($false))
 $conf = $conf -replace 'server\s+api:3000;', "server 127.0.0.1:$ApiPort;"
 $conf = $conf -replace 'listen 80;', "listen $NginxPort;"
-$conf = $conf -replace 'root /usr/share/nginx/html;', "root $repoFwd/web/dist;"
-$conf = $conf -replace 'alias /usr/share/nginx/html/images/;', "alias $repoFwd/images/;"
+$conf = $conf -replace 'root /usr/share/nginx/html;', "root `"$repoFwd/web/dist`";"
+$conf = $conf -replace 'alias /usr/share/nginx/html/images/;', "alias `"$repoFwd/images/`";"
 if ($conf -notmatch 'mime\.types') {
-  $conf = $conf -replace 'upstream pick_api', ("include " + (Split-Path $NginxExe -Parent).Replace('\', '/') + "/conf/mime.types;`n`nupstream pick_api")
+  $mime = (Split-Path $NginxExe -Parent).Replace('\', '/')
+  $conf = $conf -replace 'upstream pick_api', ("include `"$mime/conf/mime.types`";`n`nupstream pick_api")
 }
 $main = @"
 worker_processes  1;
@@ -70,7 +71,7 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 if (-not $ready) { Write-Host 'FAIL Node 未能启动'; Get-Content "$prefix\logs\node.err" -Tail 20; exit 1 }
 
-$proc = Start-Process -FilePath $NginxExe -ArgumentList @('-p', ($prefix -replace '\\', '/'), '-c', ($mainConf -replace '\\', '/')) -PassThru -NoNewWindow -RedirectStandardOutput "$prefix\logs\ng.out" -RedirectStandardError "$prefix\logs\ng.err"
+$proc = Start-Process -FilePath $NginxExe -ArgumentList ("-p `"$($prefix -replace '\\', '/')`" -c `"$($mainConf -replace '\\', '/')`"") -PassThru -NoNewWindow -RedirectStandardOutput "$prefix\logs\ng.out" -RedirectStandardError "$prefix\logs\ng.err"
 Start-Sleep -Milliseconds 1200
 $base = "http://127.0.0.1:$NginxPort"
 $api = "http://127.0.0.1:$ApiPort"
@@ -123,16 +124,18 @@ try {
   $nick = 'nge2e' + (Get-Random -Minimum 10000 -Maximum 99999)
   $meta = Invoke-RestMethod "$base/api/meta" -UserAgent $UA -TimeoutSec 10
   $body = @{ name = '反代实测'; nickname = $nick; password = 'test123456'; age = 30; user_type = $meta.userTypes[0] } | ConvertTo-Json
-  $reg = Invoke-WebRequest "$base/api/auth/register" -Method Post -ContentType 'application/json' -Body $body -UserAgent $UA -UseBasicParsing -TimeoutSec 15
+  # PS 5.1 默认按 ASCII 发送字符串正文，中文会变乱码 → 明确用 UTF-8 字节
+  $reg = Invoke-WebRequest "$base/api/auth/register" -Method Post -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -UserAgent $UA -UseBasicParsing -TimeoutSec 15 -SessionVariable sess
   $token = ($reg.Content | ConvertFrom-Json).token
-  $cookie = ($reg.Headers['Set-Cookie'] -split ';')[0]
-  Check '注册经 nginx 反代成功且下发 cookie' ($token -and $cookie.StartsWith('pick_s=')) $cookie.Substring(0, [Math]::Min(12, $cookie.Length))
+  # PowerShell 会丢弃手工设置的 Cookie 头，用 WebSession 让注册下发的 pick_s 自动随后的请求带出
+  $sessCookie = ($sess.Cookies.GetCookies($base) | Where-Object { $_.Name -eq 'pick_s' } | Select-Object -First 1)
+  Check '注册经 nginx 反代成功且下发 cookie' ($token -and $sessCookie) $(if ($sessCookie) { 'pick_s=' + $sessCookie.Value.Substring(0, [Math]::Min(6, $sessCookie.Value.Length)) } else { 'no pick_s' })
 
-  $task = Invoke-RestMethod "$base/api/task/next" -Headers @{ Authorization = "Bearer $token"; Cookie = $cookie } -UserAgent $UA -TimeoutSec 15
+  $task = Invoke-RestMethod "$base/api/task/next" -Headers @{ Authorization = "Bearer $token" } -WebSession $sess -UserAgent $UA -TimeoutSec 15
   $imgUrl = $task.images[0].url
   Check '接口返回签名 URL' ($imgUrl -match '^/api/img/\d+\?exp=\d+&u=\d+&s=') $imgUrl
 
-  $img = Invoke-WebRequest ($base + $imgUrl) -Headers @{ Cookie = $cookie } -UserAgent $UA -UseBasicParsing -TimeoutSec 15
+  $img = Invoke-WebRequest ($base + $imgUrl) -WebSession $sess -UserAgent $UA -UseBasicParsing -TimeoutSec 15
   $bytes = $img.RawContentLength
   Check '经 nginx 正常取图（X-Accel-Redirect 生效）' ($img.StatusCode -eq 200 -and $bytes -gt 100) "status=$($img.StatusCode) bytes=$bytes type=$($img.Headers['Content-Type'])"
   Check '图片响应带 noimageindex' ("$($img.Headers['X-Robots-Tag'])" -match 'noimageindex') "$($img.Headers['X-Robots-Tag'])"
@@ -142,12 +145,12 @@ try {
   Check '无 cookie 经 nginx 取图被拒绝' ((StatusOf $imgNoCookie) -eq 403) "status=$(StatusOf $imgNoCookie)"
 } finally {
   if (-not $KeepRunning) {
-    if ($proc -and -not $proc.HasExited) { & $NginxExe -p ($prefix -replace '\\', '/') -c ($mainConf -replace '\\', '/') -s quit 2>$null; Start-Sleep -Milliseconds 500; try { $proc.Kill() } catch {} }
+    if ($proc -and -not $proc.HasExited) { & $NginxExe -p ("`"$($prefix -replace '\\', '/')`"") -c ("`"$($mainConf -replace '\\', '/')`"") -s quit 2>$null; Start-Sleep -Milliseconds 500; try { $proc.Kill() } catch {} }
     if ($node -and -not $node.HasExited) { try { $node.Kill() } catch {} }
   } else {
     Write-Host ''
     Write-Host "nginx/Node 已保留运行：base=$base  node=$api  prefix=$prefix" -ForegroundColor Yellow
-    Write-Host "停止： & '$NginxExe' -p '$($prefix -replace '\\','/')' -c '$($mainConf -replace '\\','/')' -s quit ; Stop-Process -Id $($node.Id)"
+    Write-Host "停止： & '$NginxExe' -p `"$($prefix -replace '\\','/')`" -c `"$($mainConf -replace '\\','/')`" -s quit ; Stop-Process -Id $($node.Id)"
   }
 }
 
