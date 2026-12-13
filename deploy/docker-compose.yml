@@ -1,0 +1,33 @@
+services:
+  api:
+    build:
+      context: ../server
+    environment:
+      PORT: 3000
+      JWT_SECRET: ${JWT_SECRET:-change-me}
+      DB_PATH: /app/data/app.db
+      IMG_DIR: /app/images
+      ADMIN_NICKNAME: ${ADMIN_NICKNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123456}
+      CORS_ORIGIN: "*"
+    volumes:
+      - api_data:/app/data
+      - ../../app/cache/img:/app/images:ro
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  web:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ../web/dist:/usr/share/nginx/html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../../app/cache/img:/usr/share/nginx/html/images:ro
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  api_data:

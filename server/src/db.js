@@ -1,0 +1,123 @@
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const DB_PATH = process.env.DB_PATH || path.resolve('data/app.db');
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+
+export const db = new DatabaseSync(DB_PATH);
+db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA foreign_keys = ON;');
+
+export function initDb() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      nickname TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      age INTEGER NOT NULL,
+      age_group TEXT NOT NULL,
+      user_type TEXT NOT NULL,
+      study_years TEXT DEFAULT '',
+      level TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_login_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS admins (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'admin',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS characters (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      char TEXT NOT NULL UNIQUE,
+      enabled INTEGER NOT NULL DEFAULT 1
+    );
+
+    CREATE TABLE IF NOT EXISTS images (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      char_id INTEGER NOT NULL,
+      char TEXT NOT NULL,
+      style TEXT NOT NULL,
+      author TEXT NOT NULL,
+      dynasty TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      rel_path TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      FOREIGN KEY(char_id) REFERENCES characters(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_images_char ON images(char_id);
+    CREATE INDEX IF NOT EXISTS idx_images_char_style ON images(char, style);
+
+    CREATE TABLE IF NOT EXISTS selections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      image_id INTEGER NOT NULL,
+      char_id INTEGER NOT NULL,
+      char TEXT NOT NULL,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      client TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, image_id),
+      FOREIGN KEY(user_id) REFERENCES users(id),
+      FOREIGN KEY(image_id) REFERENCES images(id),
+      FOREIGN KEY(char_id) REFERENCES characters(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sel_user_char ON selections(user_id, char_id);
+
+    CREATE TABLE IF NOT EXISTS progress (
+      user_id INTEGER NOT NULL,
+      char_id INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending', -- pending | done | skipped_none
+      selected_count INTEGER NOT NULL DEFAULT 0,
+      skip_reason TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY(user_id, char_id),
+      FOREIGN KEY(user_id) REFERENCES users(id),
+      FOREIGN KEY(char_id) REFERENCES characters(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_progress_user_status ON progress(user_id, status);
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_role TEXT NOT NULL,
+      actor_id INTEGER,
+      actor_name TEXT DEFAULT '',
+      action TEXT NOT NULL,
+      target TEXT DEFAULT '',
+      meta TEXT DEFAULT '',
+      actor_ip TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+  `);
+
+  // lightweight migrations for existing DBs
+  for (const sql of [
+    "ALTER TABLE selections ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE selections ADD COLUMN client TEXT DEFAULT ''",
+    "ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE progress ADD COLUMN skip_reason TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE audit_logs ADD COLUMN actor_ip TEXT DEFAULT ''",
+  ]) {
+    try { db.exec(sql); } catch { /* column/table may already exist */ }
+  }
+}
+
+export function getAgeGroup(age) {
+  const a = Number(age);
+  if (a <= 12) return '≤12 少儿';
+  if (a <= 17) return '13-17 青少年';
+  if (a <= 25) return '18-25 青年';
+  if (a <= 40) return '26-40 青壮年';
+  if (a <= 59) return '41-59 中年';
+  return '≥60 老年';
+}
+
+export const USER_TYPES = ['书法专业从业者','书法专业学生','业余书法爱好者','普通观众/无书法训练'];

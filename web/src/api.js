@@ -1,0 +1,55 @@
+const TOKEN_KEY = 'pick_token';
+const ADMIN_TOKEN_KEY = 'pick_admin_token';
+
+export function getToken() { return localStorage.getItem(TOKEN_KEY); }
+export function setToken(t) { if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); }
+export function clearToken() { localStorage.removeItem(TOKEN_KEY); }
+export function loadToken() { return getToken(); }
+export function getAdminToken() { return localStorage.getItem(ADMIN_TOKEN_KEY); }
+export function setAdminToken(t) { if (t) localStorage.setItem(ADMIN_TOKEN_KEY, t); else localStorage.removeItem(ADMIN_TOKEN_KEY); }
+export function clearAdminToken() { localStorage.removeItem(ADMIN_TOKEN_KEY); }
+
+async function request(path, { method='GET', body, admin=false, headers:extra } = {}) {
+  const token = admin ? getAdminToken() : getToken();
+  const headers = { ...(extra||{}) };
+  if (body !== undefined) headers['Content-Type'] = headers['Content-Type'] || 'application/json';
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(path, { method, headers, body, cache: 'no-store' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `请求失败(${res.status})`);
+    err.response = { status: res.status, data };
+    throw err;
+  }
+  return data;
+}
+
+// Axios-like shim for existing views/store
+function makeClient(admin=false) {
+  return {
+    get: (path, opts={}) => {
+      const q = opts.params ? ('?' + new URLSearchParams(Object.entries(opts.params).filter(([,v])=>v!==''&&v!=null)).toString()) : '';
+      return request(path + q, { method:'GET', admin }).then(data => ({ data }));
+    },
+    post: (path, body) => request(path, { method:'POST', body: JSON.stringify(body ?? {}), admin }).then(data => ({ data })),
+    delete: (path) => request(path, { method:'DELETE', admin }).then(data => ({ data })),
+  };
+}
+
+export const api = makeClient(false);
+export const adminClient = makeClient(true);
+
+export const adminApi = {
+  login: (d) => request('/api/admin/login', { method:'POST', body: JSON.stringify(d), admin:false }),
+  filters: () => request('/api/admin/filters', { admin:true }),
+  overview: () => request('/api/admin/overview', { admin:true }),
+  users: (q='') => request('/api/admin/users' + (q?`?${q}`:''), { admin:true }),
+  resetUserPassword: (id, d) => request(`/api/admin/users/${id}/reset-password`, { method:'POST', body: JSON.stringify(d), admin:true }),
+  toggleUserDisabled: (id) => request(`/api/admin/users/${id}/toggle-disabled`, { method:'POST', admin:true }),
+  deleteUser: (id) => request(`/api/admin/users/${id}`, { method:'DELETE', admin:true }),
+  selections: (q='') => request('/api/admin/selections' + (q?`?${q}`:''), { admin:true }),
+  stats: () => request('/api/admin/stats', { admin:true }),
+  audits: (q='') => request('/api/admin/audits' + (q?`?${q}`:''), { admin:true }),
+  exportUrl: (mode='masked') => `/api/admin/export.csv?mode=${encodeURIComponent(mode)}`,
+  changePassword: (d) => request('/api/admin/change-password', { method:'POST', body: JSON.stringify(d), admin:true }),
+};

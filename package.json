@@ -1,0 +1,16 @@
+{
+  "name": "pick-platform",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev:server": "cd server && npm run dev",
+    "dev:web": "cd web && npm run dev",
+    "build:web": "cd web && npm run build",
+    "import:images": "cd server && npm run import",
+    "start": "cd server && npm start",
+    "electron:dev": "npx electron electron/main.cjs"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0"
+  }
+}

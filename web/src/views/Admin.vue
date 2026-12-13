@@ -1,0 +1,1129 @@
+<script setup>
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { adminApi, getAdminToken, setAdminToken, clearAdminToken } from '../api'
+
+const PAGE_META = {
+  overview: { title: '数据总览', sub: '字库、选票、用户与审计的实时概览', crumb: '总览' },
+  selections: { title: '选票明细', sub: '按字、书体与人群筛选真实选票记录', crumb: '选票明细' },
+  users: { title: '用户管理', sub: '真实注册用户与行为统计', crumb: '用户' },
+  audits: { title: '审计日志', sub: '管理员操作记录，只读留存', crumb: '审计日志' },
+  settings: { title: '设置', sub: '账号安全、数据概览与导出', crumb: '设置' },
+}
+
+const ACTION_LABELS = {
+  'admin.login': '管理员登录',
+  'admin.change_password': '修改管理员密码',
+  'admin.reset_user_password': '重置用户密码',
+  'admin.disable_user': '禁用用户',
+  'admin.enable_user': '启用用户',
+  'admin.delete_user': '删除用户',
+  'admin.export_csv': '导出CSV',
+  'user.register': '用户注册',
+  'user.change_password': '用户修改密码',
+}
+const AUDIT_ACTIONS = Object.keys(ACTION_LABELS)
+
+function readAdminToken() {
+  try {
+    const t = getAdminToken()
+    if (!t) return null
+    return JSON.parse(atob(t.split('.')[1]))
+  } catch { return null }
+}
+
+const authed = ref(!!getAdminToken())
+const me = ref(readAdminToken())
+const booting = ref(true)
+
+const loginForm = ref({ username: 'admin', password: '' })
+const showLoginPw = ref(false)
+const loginErr = ref('')
+const loginLoading = ref(false)
+
+const page = ref('overview')
+const railOpen = ref(false)
+const exportOpen = ref(false)
+const exportWrap = ref(null)
+
+const overview = ref(null)
+const stats = ref(null)
+const recent = ref([])
+const filterOptions = ref({ styles: [], chars: [], userTypes: [], ageGroups: [] })
+
+const users = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', userType: '', status: '' })
+const sels = ref({ items: [], total: 0, page: 1, pageSize: 25, q: '', char: '', style: '', user_type: '', age_group: '', user_id: 0, user_label: '' })
+const audits = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', action: '' })
+
+const userDrawerEl = ref(null)
+const auditDrawerEl = ref(null)
+const imgDlgEl = ref(null)
+const confirmDlgEl = ref(null)
+
+const activeUser = ref(null)
+const userRecent = ref([])
+const activeAudit = ref(null)
+const confirmState = ref(null)
+const imageList = ref([])
+const imageIndex = ref(0)
+
+const toasts = ref([])
+let toastSeq = 0
+let userTimer = null
+let selTimer = null
+let auditTimer = null
+
+const pwForm = ref({ oldPassword: '', newPassword: '', confirm: '' })
+const pwErr = ref('')
+const pwLoading = ref(false)
+
+/* ---------- helpers ---------- */
+const fmt = (n) => Number(n || 0).toLocaleString('zh-CN')
+
+function parseTs(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(String(s || ''))
+  if (!m) return NaN
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0))
+}
+const pad2 = (n) => String(n).padStart(2, '0')
+
+function fullTime(s) {
+  const t = parseTs(s)
+  if (!t) return '—'
+  const d = new Date(t)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+function relTime(s) {
+  const t = parseTs(s)
+  if (!t) return '—'
+  const diff = Math.max(0, Date.now() - t)
+  const min = 60000, hr = 3600000, day = 86400000
+  if (diff < 45 * min) return Math.max(1, Math.round(diff / min)) + ' 分钟前'
+  if (diff < 36 * hr) return Math.max(1, Math.round(diff / hr)) + ' 小时前'
+  if (diff < 14 * day) return Math.max(1, Math.round(diff / day)) + ' 天前'
+  const d = new Date(t)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+function displayName(u) { return (u && (u.nickname || u.name)) || ('用户' + (u?.id ?? '')) }
+function initials(name) { const s = String(name || '').trim(); return s ? s.slice(0, 1) : '?' }
+function avatarTone(name) {
+  let sum = 0
+  const s = String(name || '')
+  for (let i = 0; i < s.length; i++) sum += s.charCodeAt(i)
+  return 't' + ((sum % 4) + 1)
+}
+function imgSrc(item) {
+  if (!item) return ''
+  if (item.url) return item.url
+  return item.file_name ? '/images/' + encodeURIComponent(item.file_name) : ''
+}
+function actionLabel(a) { return ACTION_LABELS[a] || a || '—' }
+function actionTone(a) {
+  if (/disable|delete/i.test(String(a))) return 'danger'
+  if (/enable|login/i.test(String(a))) return 'ok'
+  return ''
+}
+function metaPreview(meta) {
+  if (!meta) return '—'
+  let s = String(meta)
+  try { s = JSON.stringify(JSON.parse(s)) } catch { /* keep raw */ }
+  return s.length > 80 ? s.slice(0, 80) + '…' : s
+}
+function prettyMeta(meta) {
+  if (!meta) return '—'
+  try { return JSON.stringify(JSON.parse(meta), null, 2) } catch { return String(meta) }
+}
+function toast(msg) {
+  const id = ++toastSeq
+  toasts.value.push({ id, msg })
+  setTimeout(() => { toasts.value = toasts.value.filter(t => t.id !== id) }, 2400)
+}
+
+/* ---------- derived ---------- */
+const meta = computed(() => PAGE_META[page.value] || PAGE_META.overview)
+const userPages = computed(() => Math.max(1, Math.ceil((users.value.total || 0) / (users.value.pageSize || 1))))
+const selPages = computed(() => Math.max(1, Math.ceil((sels.value.total || 0) / (sels.value.pageSize || 1))))
+const auditPages = computed(() => Math.max(1, Math.ceil((audits.value.total || 0) / (audits.value.pageSize || 1))))
+const topImages = computed(() => (stats.value?.topImages || []).slice(0, 8))
+const styleDist = computed(() => (stats.value?.byStyle || []).filter(x => x.votes > 0))
+const styleMax = computed(() => Math.max(1, ...styleDist.value.map(x => x.votes || 0)))
+const dynastyDist = computed(() => (stats.value?.byDynasty || []).filter(x => x.votes > 0).slice(0, 8))
+const dynastyMax = computed(() => Math.max(1, ...dynastyDist.value.map(x => x.votes || 0)))
+const avgPerChar = computed(() => {
+  const c = overview.value?.chars || 0
+  return c ? ((overview.value?.images || 0) / c).toFixed(1) : '0'
+})
+const navSelCount = computed(() => fmt(overview.value?.selections ?? sels.value.total))
+const navUserCount = computed(() => fmt(overview.value?.users ?? users.value.total))
+const navAuditCount = computed(() => audits.value.total ? fmt(audits.value.total) : '—')
+const selChips = computed(() => {
+  const s = sels.value
+  const out = []
+  if (s.q) out.push({ key: 'q', label: '搜索：' + s.q })
+  if (s.char) out.push({ key: 'char', label: '字：' + s.char })
+  if (s.style) out.push({ key: 'style', label: '书体：' + s.style })
+  if (s.user_type) out.push({ key: 'user_type', label: '类型：' + s.user_type })
+  if (s.age_group) out.push({ key: 'age_group', label: '年龄：' + s.age_group })
+  if (s.user_id) out.push({ key: 'user_id', label: '用户：' + (s.user_label || '#' + s.user_id) })
+  return out
+})
+const imageCurrent = computed(() => imageList.value[imageIndex.value] || null)
+const pwScore = computed(() => {
+  const v = pwForm.value.newPassword
+  if (!v) return 0
+  let s = 0
+  if (v.length >= 6) s++
+  if (v.length >= 10) s++
+  if (/[a-z]/.test(v) && /[A-Z]/.test(v)) s++
+  if (/\d/.test(v)) s++
+  if (/[^A-Za-z0-9]/.test(v)) s++
+  return Math.min(4, s)
+})
+const pwScoreText = computed(() => ['', '很弱', '弱', '一般', '较强', '强'][pwScore.value] || '')
+const pwScoreLabel = computed(() => {
+  if (!pwForm.value.newPassword) return '至少 6 位，含字母与数字'
+  return '密码强度：' + (pwScoreText.value || '很弱')
+})
+
+/* ---------- auth ---------- */
+function closeAllOverlays() {
+  ;[userDrawerEl, auditDrawerEl, imgDlgEl, confirmDlgEl].forEach(r => { if (r.value?.open) r.value.close() })
+  confirmState.value = null
+  activeUser.value = null
+  activeAudit.value = null
+  userRecent.value = []
+  imageList.value = []
+  imageIndex.value = 0
+  exportOpen.value = false
+  railOpen.value = false
+}
+function handleUnauthorized(e) {
+  if (e?.response?.status === 401) {
+    clearAdminToken()
+    authed.value = false
+    me.value = null
+    loginErr.value = '登录已失效，请重新登录'
+    closeAllOverlays()
+    return true
+  }
+  return false
+}
+async function doLogin() {
+  loginErr.value = ''
+  const username = loginForm.value.username.trim()
+  if (!username || !loginForm.value.password) { loginErr.value = '请输入账号和密码。'; return }
+  loginLoading.value = true
+  try {
+    const data = await adminApi.login({ username, password: loginForm.value.password })
+    setAdminToken(data.token)
+    me.value = data.admin || { username }
+    authed.value = true
+    loginForm.value.password = ''
+    await afterAuth()
+    toast('欢迎回来，' + (me.value?.username || '管理员'))
+  } catch (e) {
+    loginErr.value = e.message || '登录失败，请检查账号密码。'
+  } finally {
+    loginLoading.value = false
+  }
+}
+async function afterAuth() {
+  page.value = 'overview'
+  await Promise.all([loadFilters(), loadOverview()])
+}
+async function logout() {
+  const ok = await askConfirm({ title: '退出登录', text: '确认退出管理后台？', okLabel: '退出登录' })
+  if (!ok) return
+  clearAdminToken()
+  authed.value = false
+  me.value = null
+  loginErr.value = ''
+  page.value = 'overview'
+  closeAllOverlays()
+  toast('已退出登录')
+}
+
+/* ---------- loaders ---------- */
+async function loadFilters() {
+  try {
+    const d = await adminApi.filters()
+    filterOptions.value = {
+      styles: d.styles || [],
+      chars: d.chars || [],
+      userTypes: (d.userTypes && d.userTypes.length ? d.userTypes : d.allUserTypes) || [],
+      ageGroups: (d.ageGroups && d.ageGroups.length ? d.ageGroups : d.allAgeGroups) || [],
+    }
+  } catch (e) {
+    if (!handleUnauthorized(e)) { /* filters are optional */ }
+  }
+}
+async function loadOverview() {
+  try {
+    const [o, s, r, a] = await Promise.all([
+      adminApi.overview(),
+      adminApi.stats(),
+      adminApi.selections('page=1&pageSize=6'),
+      adminApi.audits('page=1&pageSize=1'),
+    ])
+    overview.value = o || {}
+    stats.value = s || {}
+    recent.value = r.items || []
+    if (!audits.value.items.length) audits.value.total = a.total || 0
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    toast('加载总览失败：' + e.message)
+  }
+}
+async function ensureOverview() { if (!overview.value) await loadOverview() }
+
+function usersQuery() {
+  const p = new URLSearchParams()
+  p.set('page', users.value.page)
+  p.set('pageSize', users.value.pageSize)
+  if (users.value.q) p.set('q', users.value.q)
+  if (users.value.userType) p.set('user_type', users.value.userType)
+  if (users.value.status) p.set('status', users.value.status)
+  return p.toString()
+}
+async function loadUsers(p) {
+  if (p) users.value.page = p
+  try {
+    const d = await adminApi.users(usersQuery())
+    users.value.items = d.items || []
+    users.value.total = d.total || 0
+    users.value.page = d.page || 1
+    users.value.pageSize = d.pageSize || users.value.pageSize
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    toast('加载用户失败：' + e.message)
+  }
+}
+function selsQuery() {
+  const p = new URLSearchParams()
+  p.set('page', sels.value.page)
+  p.set('pageSize', sels.value.pageSize)
+  for (const k of ['q', 'char', 'style', 'user_type', 'age_group']) if (sels.value[k]) p.set(k, sels.value[k])
+  if (sels.value.user_id) p.set('user_id', sels.value.user_id)
+  return p.toString()
+}
+async function loadSelections(p) {
+  if (p) sels.value.page = p
+  try {
+    const d = await adminApi.selections(selsQuery())
+    sels.value.items = d.items || []
+    sels.value.total = d.total || 0
+    sels.value.page = d.page || 1
+    sels.value.pageSize = d.pageSize || sels.value.pageSize
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    toast('加载选票失败：' + e.message)
+  }
+}
+function auditsQuery() {
+  const p = new URLSearchParams()
+  p.set('page', audits.value.page)
+  p.set('pageSize', audits.value.pageSize)
+  if (audits.value.q) p.set('q', audits.value.q)
+  if (audits.value.action) p.set('action', audits.value.action)
+  return p.toString()
+}
+async function loadAudits(p) {
+  if (p) audits.value.page = p
+  try {
+    const d = await adminApi.audits(auditsQuery())
+    audits.value.items = d.items || []
+    audits.value.total = d.total || 0
+    audits.value.page = d.page || 1
+    audits.value.pageSize = d.pageSize || audits.value.pageSize
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    toast('加载审计失败：' + e.message)
+  }
+}
+
+/* ---------- navigation ---------- */
+function goPage(p) {
+  if (!PAGE_META[p]) p = 'overview'
+  page.value = p
+  railOpen.value = false
+  exportOpen.value = false
+  if (p === 'overview') loadOverview()
+  else if (p === 'users') loadUsers(1)
+  else if (p === 'selections') loadSelections(1)
+  else if (p === 'audits') loadAudits(1)
+  else if (p === 'settings') ensureOverview()
+}
+function refreshPage() {
+  if (page.value === 'overview') loadOverview()
+  else if (page.value === 'users') loadUsers(users.value.page)
+  else if (page.value === 'selections') loadSelections(sels.value.page)
+  else if (page.value === 'audits') loadAudits(audits.value.page)
+  else { loadOverview(); toast('已刷新') }
+}
+
+/* ---------- filters ---------- */
+function onUserSearch() { clearTimeout(userTimer); userTimer = setTimeout(() => { users.value.page = 1; loadUsers() }, 320) }
+function onSelSearch() { clearTimeout(selTimer); selTimer = setTimeout(() => { sels.value.page = 1; loadSelections() }, 320) }
+function onAuditSearch() { clearTimeout(auditTimer); auditTimer = setTimeout(() => { audits.value.page = 1; loadAudits() }, 320) }
+function applyUserFilter() { users.value.page = 1; loadUsers() }
+function applySelFilter() { sels.value.page = 1; loadSelections() }
+function applyAuditFilter() { audits.value.page = 1; loadAudits() }
+function clearSelFilter(key) {
+  sels.value[key] = key === 'user_id' ? 0 : ''
+  if (key === 'user_id') sels.value.user_label = ''
+  sels.value.page = 1
+  loadSelections()
+}
+function clearSelFilters() {
+  Object.assign(sels.value, { q: '', char: '', style: '', user_type: '', age_group: '', user_id: 0, user_label: '', page: 1 })
+  loadSelections()
+}
+function changePageSize(which) {
+  if (which === 'users') { users.value.page = 1; loadUsers() }
+  else if (which === 'sels') { sels.value.page = 1; loadSelections() }
+  else if (which === 'audits') { audits.value.page = 1; loadAudits() }
+}
+
+/* ---------- users ---------- */
+function showDialog(el) { if (el && !el.open) el.showModal() }
+async function openUser(u) {
+  activeUser.value = u
+  userRecent.value = []
+  showDialog(userDrawerEl.value)
+  try {
+    const d = await adminApi.selections('page=1&pageSize=5&user_id=' + u.id)
+    userRecent.value = d.items || []
+  } catch (e) {
+    if (!handleUnauthorized(e)) userRecent.value = []
+  }
+}
+function closeUser() { if (userDrawerEl.value?.open) userDrawerEl.value.close() }
+function onUserClose() { activeUser.value = null; userRecent.value = [] }
+async function toggleUser(u) {
+  if (!u) return
+  const act = u.disabled ? '启用' : '禁用'
+  const ok = await askConfirm({ title: act + '账号', text: `确认${act}用户「${displayName(u)}」？`, okLabel: act })
+  if (!ok) return
+  try {
+    const r = await adminApi.toggleUserDisabled(u.id)
+    u.disabled = r.disabled ? 1 : 0
+    if (activeUser.value?.id === u.id) activeUser.value.disabled = u.disabled
+    toast('已' + act)
+    if (users.value.status) await loadUsers(users.value.page)
+    loadOverview()
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    toast(act + '失败：' + e.message)
+  }
+}
+async function resetUserPassword(u) {
+  const np = window.prompt(`为用户「${displayName(u)}」设置新密码（至少 6 位）：`)
+  if (np === null) return
+  if (!np || np.length < 6) { toast('密码至少 6 位'); return }
+  try {
+    await adminApi.resetUserPassword(u.id, { newPassword: np })
+    toast('密码已重置')
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    toast('重置失败：' + e.message)
+  }
+}
+async function deleteUser(u) {
+  if (!u) return
+  const ok = await askConfirm({
+    title: '删除用户',
+    text: `确认删除用户「${displayName(u)}」及其全部选票与进度？此操作不可恢复。`,
+    okLabel: '删除用户',
+  })
+  if (!ok) return
+  try {
+    await adminApi.deleteUser(u.id)
+    if (activeUser.value?.id === u.id) closeUser()
+    toast('已删除用户')
+    await loadUsers(1)
+    loadOverview()
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    toast('删除失败：' + e.message)
+  }
+}
+function viewUserSelections() {
+  const u = activeUser.value
+  if (!u) return
+  closeUser()
+  Object.assign(sels.value, { q: '', char: '', style: '', user_type: '', age_group: '', user_id: u.id, user_label: displayName(u), page: 1 })
+  goPage('selections')
+}
+
+/* ---------- image dialog ---------- */
+function openImage(item, list) {
+  if (!item) return
+  const arr = (list && list.length ? list : [item]).filter(x => x && x.file_name)
+  let idx = arr.indexOf(item)
+  if (idx < 0) idx = arr.findIndex(x => x.file_name === item.file_name && x.char === item.char)
+  imageList.value = arr
+  imageIndex.value = Math.max(0, idx)
+  showDialog(imgDlgEl.value)
+}
+function imagePrev() { if (imageIndex.value > 0) imageIndex.value-- }
+function imageNext() { if (imageIndex.value < imageList.value.length - 1) imageIndex.value++ }
+function closeImage() { if (imgDlgEl.value?.open) imgDlgEl.value.close() }
+function onImageClose() { imageList.value = []; imageIndex.value = 0 }
+
+/* ---------- audits ---------- */
+function openAudit(a) {
+  activeAudit.value = a
+  showDialog(auditDrawerEl.value)
+}
+function closeAudit() { if (auditDrawerEl.value?.open) auditDrawerEl.value.close() }
+function onAuditClose() { activeAudit.value = null }
+
+/* ---------- confirm ---------- */
+function askConfirm({ title = '确认操作', text = '', okLabel = '确认', danger = true } = {}) {
+  return new Promise(resolve => {
+    confirmState.value = { title, text, okLabel, danger, resolve }
+    nextTick(() => showDialog(confirmDlgEl.value))
+  })
+}
+function answerConfirm(ok) {
+  const s = confirmState.value
+  if (!s) return
+  confirmState.value = null
+  if (confirmDlgEl.value?.open) confirmDlgEl.value.close()
+  s.resolve(ok)
+}
+function onConfirmClose() {
+  const s = confirmState.value
+  if (s) { confirmState.value = null; s.resolve(false) }
+}
+
+/* ---------- export ---------- */
+async function runExport(mode) {
+  exportOpen.value = false
+  const token = getAdminToken()
+  const p = new URLSearchParams()
+  p.set('mode', mode)
+  for (const k of ['q', 'char', 'style', 'user_type', 'age_group']) if (sels.value[k]) p.set(k, sels.value[k])
+  if (sels.value.user_id) p.set('user_id', sels.value.user_id)
+  try {
+    const res = await fetch('/api/admin/export.csv?' + p.toString(), { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+    if (res.status === 401) { handleUnauthorized({ response: { status: 401 } }); return }
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}))
+      throw new Error(d.error || '导出失败(' + res.status + ')')
+    }
+    const cd = res.headers.get('content-disposition') || ''
+    const m = /filename="?([^";]+)"?/.exec(cd)
+    const name = m ? m[1] : `selections-${mode}.csv`
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    toast('已导出 CSV')
+  } catch (e) {
+    toast('导出失败：' + e.message)
+  }
+}
+
+/* ---------- password ---------- */
+async function changeAdminPassword() {
+  pwErr.value = ''
+  const { oldPassword, newPassword, confirm } = pwForm.value
+  if (!oldPassword || !newPassword) { pwErr.value = '请填写当前密码和新密码。'; return }
+  if (newPassword.length < 6) { pwErr.value = '新密码长度至少 6 位。'; return }
+  if (newPassword !== confirm) { pwErr.value = '两次输入的新密码不一致。'; return }
+  pwLoading.value = true
+  try {
+    await adminApi.changePassword({ oldPassword, newPassword })
+    clearAdminToken()
+    authed.value = false
+    me.value = null
+    loginErr.value = '密码已修改，请使用新密码重新登录'
+    pwForm.value = { oldPassword: '', newPassword: '', confirm: '' }
+    closeAllOverlays()
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    pwErr.value = e.message || '修改失败'
+  } finally {
+    pwLoading.value = false
+  }
+}
+
+/* ---------- global listeners ---------- */
+function onDocClick(e) {
+  if (exportOpen.value && exportWrap.value && !exportWrap.value.contains(e.target)) exportOpen.value = false
+}
+function onKey(e) {
+  if (e.key === 'Escape') {
+    exportOpen.value = false
+    railOpen.value = false
+  }
+}
+
+onMounted(async () => {
+  document.addEventListener('click', onDocClick)
+  window.addEventListener('keydown', onKey)
+  if (authed.value) {
+    await Promise.all([loadFilters(), loadOverview()])
+  }
+  booting.value = false
+})
+onUnmounted(() => {
+  document.removeEventListener('click', onDocClick)
+  window.removeEventListener('keydown', onKey)
+  clearTimeout(userTimer)
+  clearTimeout(selTimer)
+  clearTimeout(auditTimer)
+})
+</script>
+
+<template>
+  <div class="admin-root" :class="{ 'rail-open': railOpen }">
+    <svg class="sprite" aria-hidden="true">
+      <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+      <symbol id="i-users" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.2"/><path d="M5.5 20c.6-3.4 3.3-5.4 6.5-5.4s5.9 2 6.5 5.4"/></symbol>
+      <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.4"/><path d="m4 17 5.2-5.2 4.1 4.1 2.6-2.6L20 17"/></symbol>
+      <symbol id="i-log" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="1.6"/></symbol>
+      <symbol id="i-cog" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h8M16 17h4"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="14" cy="17" r="2"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></symbol>
+      <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 20h18L12 4Z"/><path d="M12 10v5"/><circle cx="12" cy="17.6" r=".6"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 6c.5-.1.9-.1 1.4-.1 6 0 9.5 6.1 9.5 6.1a17 17 0 0 1-2.6 3.4M6.2 7.6A16.6 16.6 0 0 0 2.5 12S6 18.1 12 18.1c1.5 0 2.8-.4 4-.9"/><path d="M9.9 10a3 3 0 0 0 4.2 4.2"/></symbol>
+      <symbol id="i-out" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+      <symbol id="i-left" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></symbol>
+      <symbol id="i-right" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.2 3 7.7 7 9 4-1.3 7-4.8 7-9V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    </svg>
+
+    <div v-if="booting" class="boot">正在验证管理员身份…</div>
+
+    <div v-else-if="!authed" class="login">
+      <form class="login-card" novalidate @submit.prevent="doLogin">
+        <div class="login-brand">
+          <span class="brand-mark">古</span>
+          <div><div class="login-kicker">GUZI AESTHETIC SURVEY</div><h1>管理后台</h1></div>
+        </div>
+        <p class="login-sub">数据整理、用户管理、导出与审计。请使用管理员账号登录。</p>
+        <label class="field"><span>管理员账号</span><input v-model="loginForm.username" name="username" autocomplete="username" spellcheck="false"></label>
+        <label class="field"><span>密码</span>
+          <span class="pw">
+            <input v-model="loginForm.password" name="password" :type="showLoginPw ? 'text' : 'password'" placeholder="请输入管理员密码" autocomplete="current-password">
+            <button class="icon-btn" type="button" :aria-label="showLoginPw ? '隐藏密码' : '显示密码'" @click="showLoginPw = !showLoginPw">
+              <svg class="i i-sm"><use :href="showLoginPw ? '#i-eye-off' : '#i-eye'"/></svg>
+            </button>
+          </span>
+        </label>
+        <p v-if="loginErr" class="form-err" role="alert">{{ loginErr }}</p>
+        <button class="btn btn-primary btn-block" type="submit" style="margin-top:18px" :disabled="loginLoading">{{ loginLoading ? '登录中…' : '登录' }}</button>
+        <div class="login-foot"><a href="/">← 返回选字端</a><span>v1.4.2</span></div>
+      </form>
+    </div>
+
+    <template v-else>
+      <div class="shell">
+        <aside class="rail" aria-label="后台导航">
+          <div class="rail-head">
+            <button class="brand" type="button" @click="goPage('overview')">
+              <span class="brand-mark">古</span>
+              <span class="brand-text"><span class="brand-name">古字真迹</span><span class="brand-sub">ADMIN</span></span>
+            </button>
+            <button class="icon-btn rail-close" type="button" aria-label="收起导航" @click="railOpen = false">
+              <svg class="i i-sm"><use href="#i-x"/></svg>
+            </button>
+          </div>
+          <nav class="rail-nav">
+            <div class="nav-group">
+              <span class="nav-label">数据</span>
+              <button class="nav-item" :class="{ on: page === 'overview' }" type="button" @click="goPage('overview')"><svg class="i"><use href="#i-grid"/></svg>总览</button>
+              <button class="nav-item" :class="{ on: page === 'selections' }" type="button" @click="goPage('selections')"><svg class="i"><use href="#i-image"/></svg>选票明细<span class="nav-count">{{ navSelCount }}</span></button>
+            </div>
+            <div class="nav-group">
+              <span class="nav-label">管理</span>
+              <button class="nav-item" :class="{ on: page === 'users' }" type="button" @click="goPage('users')"><svg class="i"><use href="#i-users"/></svg>用户<span class="nav-count">{{ navUserCount }}</span></button>
+              <button class="nav-item" :class="{ on: page === 'audits' }" type="button" @click="goPage('audits')"><svg class="i"><use href="#i-log"/></svg>审计日志<span class="nav-count">{{ navAuditCount }}</span></button>
+              <button class="nav-item" :class="{ on: page === 'settings' }" type="button" @click="goPage('settings')"><svg class="i"><use href="#i-cog"/></svg>设置</button>
+            </div>
+          </nav>
+          <div class="rail-foot">
+            <div class="admin-id">
+              <span class="avatar">{{ initials(me?.username) }}</span>
+              <div><b>{{ me?.username || 'admin' }}</b><span>管理员</span></div>
+            </div>
+            <a class="rail-link" href="/" target="_blank" rel="noopener"><svg class="i i-sm"><use href="#i-out"/></svg>查看选字端</a>
+            <button class="rail-link" type="button" @click="logout"><svg class="i i-sm"><use href="#i-shield"/></svg>退出登录</button>
+            <div class="rail-ver">v1.4.2</div>
+          </div>
+        </aside>
+
+        <main class="main">
+          <header class="topbar">
+            <button class="icon-btn rail-btn" type="button" aria-label="展开导航" @click="railOpen = true"><svg class="i"><use href="#i-menu"/></svg></button>
+            <div class="crumb">
+              <div class="crumb-line"><span>管理后台</span><span class="sep">/</span><span>{{ meta.crumb }}</span></div>
+              <h1 class="page-title">{{ meta.title }}</h1>
+              <p class="page-sub">{{ meta.sub }}</p>
+            </div>
+            <div class="topbar-actions">
+              <button class="icon-btn ring" type="button" aria-label="刷新数据" title="刷新" @click="refreshPage"><svg class="i i-sm"><use href="#i-refresh"/></svg></button>
+              <div ref="exportWrap" class="menu-wrap">
+                <button class="btn btn-quiet btn-sm" type="button" aria-haspopup="menu" :aria-expanded="exportOpen" @click="exportOpen = !exportOpen">
+                  <svg class="i i-sm"><use href="#i-download"/></svg><span class="btn-label">导出</span><svg class="i i-sm"><use href="#i-chev"/></svg>
+                </button>
+                <div v-if="exportOpen" class="menu" role="menu">
+                  <button role="menuitem" type="button" @click="runExport('masked')"><b>脱敏导出</b><span>隐去账号与 IP，适合对外分享</span></button>
+                  <button role="menuitem" type="button" @click="runExport('full')"><b>完整导出</b><span>含全部字段，仅限内部使用</span></button>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <div class="content">
+            <!-- overview -->
+            <section v-show="page === 'overview'" class="view" aria-label="数据总览">
+              <div class="kpis">
+                <article class="kpi"><span class="kpi-label">选字总数</span><b class="kpi-num">{{ overview ? fmt(overview.chars) : '—' }}</b><span class="kpi-sub">当前启用字库</span></article>
+                <article class="kpi"><span class="kpi-label">字迹图片</span><b class="kpi-num">{{ overview ? fmt(overview.images) : '—' }}</b><span class="kpi-sub">平均每字 {{ avgPerChar }} 张</span></article>
+                <article class="kpi"><span class="kpi-label">有效选票</span><b class="kpi-num">{{ overview ? fmt(overview.selections) : '—' }}</b><span class="kpi-sub">完成 {{ fmt(overview?.pickedDone) }} · 跳过 {{ fmt(overview?.skippedNone) }}</span></article>
+                <article class="kpi"><span class="kpi-label">注册用户</span><b class="kpi-num">{{ overview ? fmt(overview.users) : '—' }}</b><span class="kpi-sub">近 7 天活跃 {{ fmt(stats?.quality?.activeUsers7d) }} 人</span></article>
+              </div>
+
+              <div class="grid-main">
+                <section class="card" aria-labelledby="h-recent">
+                  <div class="card-head"><h2 id="h-recent">最近选票</h2><button class="text-link" type="button" @click="goPage('selections')">查看全部</button></div>
+                  <div class="recent">
+                    <button v-for="r in recent" :key="r.id" class="recent-row" type="button" @click="openImage(r, recent)">
+                      <span class="rr-thumb"><img v-if="imgSrc(r)" :src="imgSrc(r)" alt="" loading="lazy"></span>
+                      <span class="rr-main"><b>{{ r.char }}</b><span>{{ r.style || '—' }} · {{ r.author || '佚名' }}{{ r.dynasty ? ' · ' + r.dynasty : '' }}</span></span>
+                      <span class="rr-user">{{ r.nickname || '—' }}</span>
+                      <span class="rr-time">{{ relTime(r.created_at) }}</span>
+                    </button>
+                    <div v-if="!recent.length" class="empty">暂无选票</div>
+                  </div>
+                  <p class="card-foot">展示最近 {{ recent.length }} 条记录，按提交时间倒序</p>
+                </section>
+
+                <section class="card" aria-labelledby="h-hot">
+                  <div class="card-head"><h2 id="h-hot">热门字迹</h2><span class="card-note">按选票数</span></div>
+                  <div class="hot">
+                    <button v-for="x in topImages" :key="x.id" class="hot-tile" type="button" @click="openImage(x, topImages)">
+                      <img v-if="imgSrc(x)" :src="imgSrc(x)" :alt="x.char" loading="lazy">
+                      <span v-else class="hot-char">{{ x.char }}</span>
+                      <span class="hot-foot"><b>{{ x.char }}</b><span>{{ fmt(x.votes) }} 票</span></span>
+                    </button>
+                    <div v-if="!topImages.length" class="empty">暂无数据</div>
+                  </div>
+                  <p class="card-foot">点击任意字迹查看大图与出处</p>
+                </section>
+              </div>
+
+              <div class="grid-2">
+                <section class="card" aria-labelledby="h-style">
+                  <div class="card-head"><h2 id="h-style">书体分布</h2><span class="card-note">选票总数 {{ fmt(overview?.selections) }}</span></div>
+                  <div class="dist">
+                    <div v-for="d in styleDist" :key="d.style || 'none'" class="dist-row">
+                      <div class="dist-top"><span class="dist-name">{{ d.style || '未知' }}</span><span class="dist-val">{{ fmt(d.votes) }}</span></div>
+                      <div class="bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / styleMax) + '%' }"></i></div>
+                    </div>
+                    <div v-if="!styleDist.length" class="empty">暂无数据</div>
+                  </div>
+                  <p class="card-foot">按入选字迹所属书体统计</p>
+                </section>
+                <section class="card dynasty" aria-labelledby="h-dyn">
+                  <div class="card-head"><h2 id="h-dyn">朝代分布</h2><span class="card-note">TOP {{ dynastyDist.length }}</span></div>
+                  <div class="dist">
+                    <div v-for="d in dynastyDist" :key="d.dynasty || 'none'" class="dist-row">
+                      <div class="dist-top"><span class="dist-name">{{ d.dynasty || '未知' }}</span><span class="dist-val">{{ fmt(d.votes) }}</span></div>
+                      <div class="bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / dynastyMax) + '%' }"></i></div>
+                    </div>
+                    <div v-if="!dynastyDist.length" class="empty">暂无数据</div>
+                  </div>
+                  <p class="card-foot">按作品所属朝代统计，无出处作品不计入</p>
+                </section>
+              </div>
+              <p class="source-note">说明：字库规模、图片数量、选票与用户数据均取自服务器真实数据库，随页面刷新实时更新。</p>
+            </section>
+
+            <!-- users -->
+            <section v-show="page === 'users'" class="view" aria-label="用户管理">
+              <div class="toolbar">
+                <div class="search"><svg class="i i-sm"><use href="#i-search"/></svg><input v-model="users.q" type="search" placeholder="搜索昵称或账号" aria-label="搜索用户" @input="onUserSearch"></div>
+                <select v-model="users.userType" class="select" aria-label="用户类型" @change="applyUserFilter">
+                  <option value="">全部类型</option>
+                  <option v-for="t in filterOptions.userTypes" :key="t" :value="t">{{ t }}</option>
+                </select>
+                <select v-model="users.status" class="select" aria-label="账号状态" @change="applyUserFilter">
+                  <option value="">全部状态</option><option value="on">正常</option><option value="off">已停用</option>
+                </select>
+                <span class="tool-count">共 {{ fmt(users.total) }} 位</span>
+                <span class="size">每页<select v-model.number="users.pageSize" class="select" aria-label="每页条数" @change="changePageSize('users')"><option :value="10">10</option><option :value="20">20</option><option :value="50">50</option></select></span>
+              </div>
+              <div class="card card-table">
+                <div class="table-wrap">
+                  <table class="table">
+                    <thead><tr>
+                      <th scope="col">用户</th><th scope="col">类型</th><th scope="col">年龄段</th><th scope="col" class="num">选票数</th><th scope="col" class="num">完成字</th><th scope="col">最近登录</th><th scope="col">状态</th><th scope="col" class="col-act"><span class="sr-only">操作</span></th>
+                    </tr></thead>
+                    <tbody>
+                      <tr v-for="u in users.items" :key="u.id" @click="openUser(u)">
+                        <td>
+                          <div class="who">
+                            <span class="avatar" :class="avatarTone(displayName(u))">{{ initials(displayName(u)) }}</span>
+                            <span class="txt"><b>{{ displayName(u) }}</b><span>{{ u.name || '—' }}</span></span>
+                          </div>
+                        </td>
+                        <td>{{ u.user_type || '—' }}</td>
+                        <td>{{ u.age_group || '—' }}</td>
+                        <td class="num">{{ fmt(u.pick_count) }}</td>
+                        <td class="num">{{ fmt(u.done_chars) }}</td>
+                        <td class="muted">{{ u.last_login_at ? fullTime(u.last_login_at) : '—' }}</td>
+                        <td><span class="status" :class="u.disabled ? 'off' : 'ok'"><i></i>{{ u.disabled ? '已停用' : '正常' }}</span></td>
+                        <td>
+                          <div class="row-actions">
+                            <button class="btn btn-ghost btn-sm" type="button" @click.stop="openUser(u)">详情</button>
+                            <button class="btn btn-ghost btn-sm" type="button" @click.stop="toggleUser(u)">{{ u.disabled ? '启用' : '禁用' }}</button>
+                          </div>
+                        </td>
+                      </tr>
+                      <tr v-if="!users.items.length"><td colspan="8" class="empty">暂无用户数据</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="m-list">
+                  <button v-for="u in users.items" :key="u.id" class="m-card" type="button" @click="openUser(u)">
+                    <div class="m-card-head">
+                      <span class="avatar" :class="avatarTone(displayName(u))">{{ initials(displayName(u)) }}</span>
+                      <span class="m-name">{{ displayName(u) }}<span class="tag">{{ u.user_type || '—' }}</span></span>
+                    </div>
+                    <div class="m-meta"><span>选票 <b>{{ fmt(u.pick_count) }}</b></span><span>完成字 <b>{{ fmt(u.done_chars) }}</b></span><span>{{ u.age_group || '—' }}</span><span>{{ u.disabled ? '已停用' : '正常' }}</span></div>
+                    <div class="row-actions">
+                      <button class="btn btn-ghost btn-sm" type="button" @click.stop="toggleUser(u)">{{ u.disabled ? '启用' : '禁用' }}</button>
+                      <button class="btn btn-ghost btn-sm" type="button" @click.stop="resetUserPassword(u)">重置密码</button>
+                    </div>
+                  </button>
+                  <div v-if="!users.items.length" class="m-empty">暂无用户数据</div>
+                </div>
+                <div class="pager">
+                  <span class="pager-info">共 <b>{{ fmt(users.total) }}</b> 位 · 第 {{ users.page }} / {{ userPages }} 页</span>
+                  <div class="pager-btns">
+                    <button class="pg" type="button" :disabled="users.page <= 1" @click="loadUsers(users.page - 1)">上一页</button>
+                    <span class="pg-cur">{{ users.page }} / {{ userPages }}</span>
+                    <button class="pg" type="button" :disabled="users.page >= userPages" @click="loadUsers(users.page + 1)">下一页</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- selections -->
+            <section v-show="page === 'selections'" class="view" aria-label="选票明细">
+              <div class="toolbar">
+                <div class="search"><svg class="i i-sm"><use href="#i-search"/></svg><input v-model="sels.q" type="search" placeholder="搜索字、作者或用户" aria-label="搜索选票" @input="onSelSearch"></div>
+                <select v-model="sels.char" class="select" aria-label="按字筛选" @change="applySelFilter">
+                  <option value="">全部字</option>
+                  <option v-for="c in filterOptions.chars" :key="c" :value="c">{{ c }}</option>
+                </select>
+                <select v-model="sels.style" class="select" aria-label="按书体筛选" @change="applySelFilter">
+                  <option value="">全部书体</option>
+                  <option v-for="s in filterOptions.styles" :key="s" :value="s">{{ s }}</option>
+                </select>
+                <select v-model="sels.user_type" class="select" aria-label="按用户类型筛选" @change="applySelFilter">
+                  <option value="">全部类型</option>
+                  <option v-for="t in filterOptions.userTypes" :key="t" :value="t">{{ t }}</option>
+                </select>
+                <select v-model="sels.age_group" class="select" aria-label="按年龄段筛选" @change="applySelFilter">
+                  <option value="">全部年龄</option>
+                  <option v-for="a in filterOptions.ageGroups" :key="a" :value="a">{{ a }}</option>
+                </select>
+                <span class="tool-count">共 {{ fmt(sels.total) }} 条</span>
+                <span class="size">每页<select v-model.number="sels.pageSize" class="select" aria-label="每页条数" @change="changePageSize('sels')"><option :value="15">15</option><option :value="25">25</option><option :value="50">50</option></select></span>
+              </div>
+              <div v-if="selChips.length" class="chips">
+                <button v-for="c in selChips" :key="c.key" class="chip" type="button" :title="'清除 ' + c.label" @click="clearSelFilter(c.key)">{{ c.label }} <span aria-hidden="true">×</span></button>
+                <button class="chip chip-clear" type="button" @click="clearSelFilters">清除筛选</button>
+              </div>
+              <div class="card card-table">
+                <div class="table-wrap">
+                  <table class="table">
+                    <thead><tr>
+                      <th scope="col">字迹</th><th scope="col">书体</th><th scope="col">作者 / 朝代</th><th scope="col">来源</th><th scope="col">选择用户</th><th scope="col">类型 / 年龄</th><th scope="col">提交时间</th><th scope="col" class="col-act"><span class="sr-only">操作</span></th>
+                    </tr></thead>
+                    <tbody>
+                      <tr v-for="r in sels.items" :key="r.id">
+                        <td>
+                          <div class="char-cell">
+                            <button v-if="r.file_name" class="thumb" type="button" aria-label="查看字迹" @click="openImage(r, sels.items)"><img :src="imgSrc(r)" alt="" loading="lazy"></button>
+                            <b>{{ r.char }}</b>
+                          </div>
+                        </td>
+                        <td>{{ r.style || '—' }}</td>
+                        <td><div>{{ r.author || '—' }}</div><div class="muted" style="font-size:11.5px">{{ r.dynasty || '—' }}</div></td>
+                        <td><span class="detail-cell" :title="r.source_title || ''">{{ r.source_title || '—' }}</span></td>
+                        <td><div>{{ r.nickname || '—' }}</div><div class="muted" style="font-size:11.5px">{{ r.name || '' }}</div></td>
+                        <td>{{ r.user_type || '—' }}<div class="muted" style="font-size:11.5px">{{ r.age_group || '—' }}</div></td>
+                        <td class="muted">{{ fullTime(r.created_at) }}</td>
+                        <td><div class="row-actions"><button class="btn btn-ghost btn-sm" type="button" @click="openImage(r, sels.items)">查看</button></div></td>
+                      </tr>
+                      <tr v-if="!sels.items.length"><td colspan="8" class="empty">暂无选票数据</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="m-list">
+                  <div v-for="r in sels.items" :key="r.id" class="m-card" role="button" tabindex="0" @click="openImage(r, sels.items)" @keydown.enter="openImage(r, sels.items)">
+                    <div class="m-card-head">
+                      <img v-if="r.file_name" class="thumb" :src="imgSrc(r)" alt="" loading="lazy">
+                      <div style="min-width:0">
+                        <div class="m-name">{{ r.char }} · {{ r.style || '—' }}</div>
+                        <div class="m-meta"><span>{{ r.author || '佚名' }}</span><span>{{ r.source_title || '—' }}</span></div>
+                      </div>
+                    </div>
+                    <div class="m-meta"><span>{{ r.nickname || '—' }}</span><span>{{ r.user_type || '—' }}</span><span>{{ r.age_group || '—' }}</span><span>{{ fullTime(r.created_at) }}</span></div>
+                  </div>
+                  <div v-if="!sels.items.length" class="m-empty">暂无选票数据</div>
+                </div>
+                <div class="pager">
+                  <span class="pager-info">共 <b>{{ fmt(sels.total) }}</b> 条 · 第 {{ sels.page }} / {{ selPages }} 页</span>
+                  <div class="pager-btns">
+                    <button class="pg" type="button" :disabled="sels.page <= 1" @click="loadSelections(sels.page - 1)">上一页</button>
+                    <span class="pg-cur">{{ sels.page }} / {{ selPages }}</span>
+                    <button class="pg" type="button" :disabled="sels.page >= selPages" @click="loadSelections(sels.page + 1)">下一页</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- audits -->
+            <section v-show="page === 'audits'" class="view" aria-label="审计日志">
+              <div class="toolbar">
+                <div class="search"><svg class="i i-sm"><use href="#i-search"/></svg><input v-model="audits.q" type="search" placeholder="搜索操作者、动作或详情" aria-label="搜索审计日志" @input="onAuditSearch"></div>
+                <select v-model="audits.action" class="select" aria-label="按动作筛选" @change="applyAuditFilter">
+                  <option value="">全部动作</option>
+                  <option v-for="a in AUDIT_ACTIONS" :key="a" :value="a">{{ actionLabel(a) }}</option>
+                </select>
+                <span class="tool-count">共 {{ fmt(audits.total) }} 条</span>
+                <span class="size">每页<select v-model.number="audits.pageSize" class="select" aria-label="每页条数" @change="changePageSize('audits')"><option :value="15">15</option><option :value="20">20</option><option :value="50">50</option></select></span>
+              </div>
+              <div class="card card-table">
+                <div class="table-wrap">
+                  <table class="table">
+                    <thead><tr>
+                      <th scope="col">时间</th><th scope="col">操作者</th><th scope="col" class="col-ip">外网IP</th><th scope="col">动作</th><th scope="col">对象</th><th scope="col">详情</th><th scope="col" class="col-act"><span class="sr-only">操作</span></th>
+                    </tr></thead>
+                    <tbody>
+                      <tr v-for="a in audits.items" :key="a.id">
+                        <td class="muted">{{ fullTime(a.created_at) }}</td>
+                        <td>{{ a.actor_name || ('admin#' + (a.actor_id || '')) }}</td>
+                        <td class="muted">{{ a.actor_ip || '—' }}</td>
+                        <td><span class="act-pill" :class="actionTone(a.action)">{{ actionLabel(a.action) }}</span></td>
+                        <td>{{ a.target || '—' }}</td>
+                        <td><span class="detail-cell" :title="a.meta || ''">{{ metaPreview(a.meta) }}</span></td>
+                        <td><div class="row-actions"><button class="btn btn-ghost btn-sm" type="button" @click="openAudit(a)">详情</button></div></td>
+                      </tr>
+                      <tr v-if="!audits.items.length"><td colspan="7" class="empty">暂无审计记录</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="m-list">
+                  <button v-for="a in audits.items" :key="a.id" class="m-card" type="button" @click="openAudit(a)">
+                    <div class="m-top"><span class="m-name"><span class="act-pill" :class="actionTone(a.action)">{{ actionLabel(a.action) }}</span></span><span class="m-side">{{ fullTime(a.created_at) }}</span></div>
+                    <div class="m-meta"><span>操作者 <b>{{ a.actor_name || ('admin#' + (a.actor_id || '')) }}</b></span><span>IP <b>{{ a.actor_ip || '—' }}</b></span><span>对象 <b>{{ a.target || '—' }}</b></span></div>
+                    <div class="m-meta"><span>{{ metaPreview(a.meta) }}</span></div>
+                  </button>
+                  <div v-if="!audits.items.length" class="m-empty">暂无审计记录</div>
+                </div>
+                <div class="pager">
+                  <span class="pager-info">共 <b>{{ fmt(audits.total) }}</b> 条 · 第 {{ audits.page }} / {{ auditPages }} 页</span>
+                  <div class="pager-btns">
+                    <button class="pg" type="button" :disabled="audits.page <= 1" @click="loadAudits(audits.page - 1)">上一页</button>
+                    <span class="pg-cur">{{ audits.page }} / {{ auditPages }}</span>
+                    <button class="pg" type="button" :disabled="audits.page >= auditPages" @click="loadAudits(audits.page + 1)">下一页</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- settings -->
+            <section v-show="page === 'settings'" class="view" aria-label="设置">
+              <div class="grid-settings">
+                <section class="card" aria-labelledby="h-db">
+                  <div class="card-head"><h2 id="h-db">数据概览</h2><span class="card-note">只读</span></div>
+                  <dl class="kv">
+                    <div><dt>选字条目</dt><dd>{{ fmt(overview?.chars) }}</dd></div>
+                    <div><dt>字迹图片</dt><dd>{{ fmt(overview?.images) }}</dd></div>
+                    <div><dt>有效选票</dt><dd>{{ fmt(overview?.selections) }}</dd></div>
+                    <div><dt>注册用户</dt><dd>{{ fmt(overview?.users) }}</dd></div>
+                    <div><dt>完成进度</dt><dd>{{ fmt(overview?.doneProgress) }}</dd></div>
+                  </dl>
+                  <div class="meta-grid">
+                    <div><span>书体</span><b>{{ styleDist.length }} 类</b></div>
+                    <div><span>每字均图</span><b>{{ avgPerChar }} 张</b></div>
+                    <div><span>系统版本</span><b>v1.4.2</b></div>
+                  </div>
+                </section>
+
+                <section class="card" aria-labelledby="h-pw">
+                  <div class="card-head"><h2 id="h-pw">修改密码</h2><span class="card-note">当前账号 {{ me?.username || 'admin' }}</span></div>
+                  <form novalidate @submit.prevent="changeAdminPassword">
+                    <label class="field"><span>当前密码</span><input v-model="pwForm.oldPassword" type="password" autocomplete="current-password"></label>
+                    <label class="field"><span>新密码</span><input v-model="pwForm.newPassword" type="password" autocomplete="new-password"></label>
+                    <div class="strength" :data-score="pwScore"><span class="strength-bar"><i></i><i></i><i></i></span><b>{{ pwScoreLabel }}</b></div>
+                    <label class="field"><span>确认新密码</span><input v-model="pwForm.confirm" type="password" autocomplete="new-password"></label>
+                    <p v-if="pwErr" class="form-err" role="alert">{{ pwErr }}</p>
+                    <div class="form-actions"><button class="btn btn-primary btn-sm" type="submit" :disabled="pwLoading">{{ pwLoading ? '提交中…' : '保存更改' }}</button></div>
+                  </form>
+                </section>
+
+                <section class="card" aria-labelledby="h-export">
+                  <div class="card-head"><h2 id="h-export">数据导出</h2><span class="card-note">CSV · UTF-8</span></div>
+                  <div class="rows">
+                    <div class="row-item">
+                      <div><b>脱敏导出</b><p>隐去用户昵称与隐私字段，按当前选票筛选条件导出。</p></div>
+                      <button class="btn btn-quiet btn-sm" type="button" @click="runExport('masked')">导出</button>
+                    </div>
+                    <div class="row-item">
+                      <div><b>完整导出</b><p>含全部字段，仅限内部归档使用，每次导出都会记入审计日志。</p></div>
+                      <button class="btn btn-danger-quiet btn-sm" type="button" @click="runExport('full')">导出</button>
+                    </div>
+                  </div>
+                  <p class="card-foot">导出范围跟随「选票明细」页当前筛选条件。</p>
+                </section>
+
+                <section class="card" aria-labelledby="h-note">
+                  <div class="card-head"><h2 id="h-note">维护说明</h2><span class="card-note">真实数据</span></div>
+                  <ul class="notes">
+                    <li>所有写操作均提交服务器，并写入审计日志。</li>
+                    <li>停用、删除用户与退出登录均需二次确认，避免误触。</li>
+                    <li>审计日志为只读记录，不提供编辑或删除入口。</li>
+                    <li>表格表头吸顶、首列冻结，长列表滚动时仍可对照字段。</li>
+                    <li>窄屏（≤760px）自动切换为卡片列表。</li>
+                  </ul>
+                  <div class="form-actions" style="justify-content:flex-start"><a class="btn btn-quiet btn-sm" href="/" target="_blank" rel="noopener"><svg class="i i-sm"><use href="#i-out"/></svg>查看选字端</a></div>
+                </section>
+              </div>
+            </section>
+          </div>
+        </main>
+      </div>
+
+      <div class="scrim" @click="railOpen = false"></div>
+
+      <dialog ref="confirmDlgEl" class="confirm" aria-labelledby="confirmTitle" @close="onConfirmClose">
+        <div v-if="confirmState">
+          <div class="confirm-head"><span class="badge"><svg class="i i-sm"><use href="#i-alert"/></svg></span><h2 id="confirmTitle">{{ confirmState.title }}</h2></div>
+          <p>{{ confirmState.text }}</p>
+          <div class="confirm-actions">
+            <button class="btn btn-quiet btn-sm" type="button" @click="answerConfirm(false)">取消</button>
+            <button class="btn btn-sm" :class="confirmState.danger ? 'btn-danger' : 'btn-primary'" type="button" @click="answerConfirm(true)">{{ confirmState.okLabel }}</button>
+          </div>
+        </div>
+      </dialog>
+
+      <dialog ref="imgDlgEl" class="imgdlg" aria-labelledby="imgTitle" @close="onImageClose">
+        <template v-if="imageCurrent">
+          <div class="imgdlg-head">
+            <div>
+              <div class="img-kicker">字迹 {{ imageIndex + 1 }} / {{ imageList.length }} · #{{ imageCurrent.id || '—' }}</div>
+              <h2 id="imgTitle">{{ imageCurrent.char }} · {{ imageCurrent.style || '书体未标注' }}</h2>
+              <p class="img-meta">{{ imageCurrent.author || '佚名' }}<template v-if="imageCurrent.dynasty"> · {{ imageCurrent.dynasty }}</template><template v-if="imageCurrent.source_title"> · {{ imageCurrent.source_title }}</template></p>
+            </div>
+            <div class="img-actions">
+              <button class="icon-btn" type="button" aria-label="上一条" :disabled="imageIndex <= 0" @click="imagePrev"><svg class="i"><use href="#i-left"/></svg></button>
+              <button class="icon-btn" type="button" aria-label="下一条" :disabled="imageIndex >= imageList.length - 1" @click="imageNext"><svg class="i"><use href="#i-right"/></svg></button>
+              <button class="icon-btn" type="button" aria-label="关闭" @click="closeImage"><svg class="i"><use href="#i-x"/></svg></button>
+            </div>
+          </div>
+          <div class="img-stage"><img :src="imgSrc(imageCurrent)" :alt="imageCurrent.char + ' ' + (imageCurrent.style || '')"></div>
+          <div class="img-foot">
+            <span>{{ imageCurrent.source_title || '来源未标注' }}</span>
+            <span v-if="imageCurrent.nickname">选择用户 <b>{{ imageCurrent.nickname }}</b></span>
+            <span v-else-if="imageCurrent.votes">共 <b>{{ fmt(imageCurrent.votes) }}</b> 票</span>
+          </div>
+        </template>
+      </dialog>
+
+      <dialog ref="userDrawerEl" class="drawer" aria-labelledby="udName" @close="onUserClose">
+        <template v-if="activeUser">
+          <div class="drawer-head">
+            <div class="drawer-id">
+              <span class="avatar lg" :class="avatarTone(displayName(activeUser))">{{ initials(displayName(activeUser)) }}</span>
+              <div><h2 id="udName">{{ displayName(activeUser) }}</h2><p>@{{ activeUser.nickname || '—' }} · ID {{ activeUser.id }}</p></div>
+            </div>
+            <button class="icon-btn" type="button" aria-label="关闭" @click="closeUser"><svg class="i"><use href="#i-x"/></svg></button>
+          </div>
+          <div class="drawer-body">
+            <div class="stat-row">
+              <div class="stat-cell"><span>选票数</span><b>{{ fmt(activeUser.pick_count) }}</b></div>
+              <div class="stat-cell"><span>完成字</span><b>{{ fmt(activeUser.done_chars) }}</b></div>
+              <div class="stat-cell"><span>习字年数</span><b>{{ activeUser.study_years || '—' }}</b></div>
+            </div>
+            <dl class="kv">
+              <div><dt>用户 ID</dt><dd>#{{ activeUser.id }}</dd></div>
+              <div><dt>账号</dt><dd>{{ activeUser.name || '—' }}</dd></div>
+              <div><dt>用户类型</dt><dd>{{ activeUser.user_type || '—' }}</dd></div>
+              <div><dt>年龄段</dt><dd>{{ activeUser.age_group || '—' }}<template v-if="activeUser.age"> / {{ activeUser.age }} 岁</template></dd></div>
+              <div><dt>水平</dt><dd>{{ activeUser.level || '—' }}</dd></div>
+              <div><dt>注册时间</dt><dd>{{ fullTime(activeUser.created_at) }}</dd></div>
+              <div><dt>最近登录</dt><dd>{{ activeUser.last_login_at ? fullTime(activeUser.last_login_at) : '—' }}</dd></div>
+              <div><dt>账号状态</dt><dd><span class="status" :class="activeUser.disabled ? 'off' : 'ok'"><i></i>{{ activeUser.disabled ? '已停用' : '正常' }}</span></dd></div>
+            </dl>
+            <div class="sect-label">最近选票</div>
+            <div class="mini-votes">
+              <button v-for="r in userRecent" :key="r.id" class="mini-vote" type="button" @click="openImage(r, userRecent)">
+                <img v-if="r.file_name" :src="imgSrc(r)" alt="" loading="lazy">
+                <span class="mv-txt"><b>{{ r.char }} · {{ r.style || '—' }}</b><span>{{ r.author || '佚名' }}<template v-if="r.dynasty"> · {{ r.dynasty }}</template></span></span>
+                <time>{{ relTime(r.created_at) }}</time>
+              </button>
+              <div v-if="!userRecent.length" class="empty" style="padding:12px 0">暂无选票记录</div>
+            </div>
+          </div>
+          <div class="drawer-foot">
+            <button class="btn btn-quiet btn-sm" type="button" @click="viewUserSelections">查看全部选票</button>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end">
+              <button class="btn btn-quiet btn-sm" type="button" @click="resetUserPassword(activeUser)">重置密码</button>
+              <button class="btn btn-sm" :class="activeUser.disabled ? 'btn-primary' : 'btn-danger-quiet'" type="button" @click="toggleUser(activeUser)">{{ activeUser.disabled ? '启用账号' : '停用账号' }}</button>
+              <button class="btn btn-danger-quiet btn-sm" type="button" @click="deleteUser(activeUser)">删除</button>
+            </div>
+          </div>
+        </template>
+      </dialog>
+
+      <dialog ref="auditDrawerEl" class="drawer" aria-labelledby="adTitle" @close="onAuditClose">
+        <template v-if="activeAudit">
+          <div class="drawer-head">
+            <div class="drawer-id">
+              <span class="avatar lg"><svg class="i"><use href="#i-log"/></svg></span>
+              <div><h2 id="adTitle">日志详情</h2><p>#{{ activeAudit.id }} · {{ fullTime(activeAudit.created_at) }}</p></div>
+            </div>
+            <button class="icon-btn" type="button" aria-label="关闭" @click="closeAudit"><svg class="i"><use href="#i-x"/></svg></button>
+          </div>
+          <div class="drawer-body">
+            <dl class="kv">
+              <div><dt>时间</dt><dd>{{ fullTime(activeAudit.created_at) }}</dd></div>
+              <div><dt>操作者</dt><dd>{{ activeAudit.actor_name || ('admin#' + (activeAudit.actor_id || '')) }}</dd></div>
+              <div><dt>角色</dt><dd>{{ activeAudit.actor_role || '—' }}</dd></div>
+              <div><dt>动作</dt><dd>{{ actionLabel(activeAudit.action) }}</dd></div>
+              <div><dt>动作代码</dt><dd><code>{{ activeAudit.action }}</code></dd></div>
+              <div><dt>对象</dt><dd>{{ activeAudit.target || '—' }}</dd></div>
+            </dl>
+            <div class="sect-label">原始记录</div>
+            <pre class="raw-pre">{{ prettyMeta(activeAudit.meta) }}</pre>
+          </div>
+          <div class="drawer-foot"><span style="font-size:11.5px;color:var(--ink-3)">审计日志不可编辑或删除</span><button class="btn btn-quiet btn-sm" type="button" @click="closeAudit">关闭</button></div>
+        </template>
+      </dialog>
+
+      <div class="toast-wrap" aria-live="polite">
+        <div v-for="t in toasts" :key="t.id" class="toast">{{ t.msg }}</div>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped src="./admin.css"></style>
