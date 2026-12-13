@@ -497,6 +497,261 @@ app.get('/api/admin/stats', adminRequired, (_req, res) => {
   ok(res, { topImages, byStyle, byDynasty, byTypeStyle, byAgeStyle, skipReasons, quality });
 });
 
+// --- analytics dashboard (read-only aggregate) ---
+const DAY_MS = 24 * 60 * 60 * 1000;
+function dayKeyOf(ms) { return new Date(ms).toISOString().slice(0, 10); }
+function addDaysKey(key, n) {
+  const [y, m, d] = key.split('-').map(Number);
+  return dayKeyOf(Date.UTC(y, m - 1, d) + n * DAY_MS);
+}
+function dayRange(endKey, days) {
+  const out = [];
+  for (let i = days - 1; i >= 0; i--) out.push(addDaysKey(endKey, -i));
+  return out;
+}
+const pct = (a, b) => (b ? Math.round((a * 1000) / b) / 10 : 0);
+const r1 = (v) => Math.round(v * 10) / 10;
+
+app.get('/api/admin/analytics', adminRequired, (_req, res) => {
+  const todayKey = dayKeyOf(Date.now());
+  const count = (sql, ...args) => db.prepare(sql).get(...args).c;
+
+  const kpi = {
+    users: count('SELECT COUNT(*) c FROM users'),
+    activeUsers: count('SELECT COUNT(DISTINCT user_id) c FROM selections'),
+    chars: count('SELECT COUNT(*) c FROM characters WHERE enabled=1'),
+    coveredChars: count('SELECT COUNT(DISTINCT char_id) c FROM selections'),
+    images: count('SELECT COUNT(*) c FROM images WHERE enabled=1'),
+    pickedImages: count('SELECT COUNT(DISTINCT image_id) c FROM selections'),
+    selections: count('SELECT COUNT(*) c FROM selections'),
+    doneChars: count("SELECT COUNT(*) c FROM progress WHERE status='done'"),
+    skipped: count("SELECT COUNT(*) c FROM progress WHERE status='skipped_none'"),
+  };
+  kpi.coverageRate = pct(kpi.coveredChars, kpi.chars);
+  kpi.avgPicksPerUser = kpi.activeUsers ? r1(kpi.selections / kpi.activeUsers) : 0;
+  kpi.avgImagesPerChar = kpi.chars ? r1(kpi.images / kpi.chars) : 0;
+
+  // daily selections trend (last 30 days, zero-filled)
+  const trendRows = db.prepare(`
+    SELECT substr(created_at,1,10) d, COUNT(*) c, COUNT(DISTINCT user_id) u
+    FROM selections
+    WHERE substr(created_at,1,10) >= ?
+    GROUP BY d`).all(addDaysKey(todayKey, -29));
+  const trendMap = new Map(trendRows.map(r => [r.d, r]));
+  const trend = dayRange(todayKey, 30).map(d => ({
+    date: d,
+    selections: trendMap.get(d)?.c || 0,
+    users: trendMap.get(d)?.u || 0,
+  }));
+
+  // DAU (last 14 days)
+  const dauRows = db.prepare(`
+    SELECT substr(created_at,1,10) d, COUNT(DISTINCT user_id) u
+    FROM selections
+    WHERE substr(created_at,1,10) >= ?
+    GROUP BY d`).all(addDaysKey(todayKey, -13));
+  const dauMap = new Map(dauRows.map(r => [r.d, r.u]));
+  const dau = dayRange(todayKey, 14).map(d => ({ date: d, users: dauMap.get(d) || 0 }));
+
+  // retention by first-active day
+  const firstRows = db.prepare(`
+    SELECT user_id, MIN(substr(created_at,1,10)) d FROM selections GROUP BY user_id`).all();
+  const activeRows = db.prepare(`
+    SELECT DISTINCT user_id, substr(created_at,1,10) d FROM selections`).all();
+  const activeMap = new Map();
+  for (const r of activeRows) {
+    if (!activeMap.has(r.user_id)) activeMap.set(r.user_id, new Set());
+    activeMap.get(r.user_id).add(r.d);
+  }
+  const firstMap = new Map(firstRows.map(r => [r.user_id, r.d]));
+  const cohortMap = new Map();
+  let d1Eligible = 0, d1Retained = 0, d7Eligible = 0, d7Retained = 0;
+  for (const [uid, first] of firstMap) {
+    if (!cohortMap.has(first)) cohortMap.set(first, { size: 0, d1: 0, d7: 0 });
+    const c = cohortMap.get(first);
+    c.size++;
+    const days = activeMap.get(uid);
+    const firstMs = Date.parse(first + 'T00:00:00Z');
+    const ageDays = Math.floor((Date.parse(todayKey + 'T00:00:00Z') - firstMs) / DAY_MS);
+    if (ageDays >= 1) {
+      d1Eligible++;
+      if (days.has(addDaysKey(first, 1))) { c.d1++; d1Retained++; }
+    }
+    if (ageDays >= 7) {
+      d7Eligible++;
+      if (days.has(addDaysKey(first, 7))) { c.d7++; d7Retained++; }
+    }
+  }
+  const retention = {
+    cohorts: [...cohortMap.entries()]
+      .filter(([d]) => d >= addDaysKey(todayKey, -13))
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, c]) => ({ date, size: c.size, d1: pct(c.d1, c.size), d7: pct(c.d7, c.size) })),
+    d1Rate: pct(d1Retained, d1Eligible),
+    d7Rate: pct(d7Retained, d7Eligible),
+    d1Users: d1Retained,
+    d7Users: d7Retained,
+    cohortUsers: firstMap.size,
+  };
+
+  // user profile
+  const profile = {
+    byUserType: db.prepare('SELECT user_type name, COUNT(*) count FROM users GROUP BY user_type ORDER BY count DESC').all(),
+    byAgeGroup: db.prepare(`SELECT age_group name, COUNT(*) count FROM users GROUP BY age_group
+      ORDER BY CASE age_group WHEN '≤12 少儿' THEN 1 WHEN '13-17 青少年' THEN 2 WHEN '18-25 青年' THEN 3
+        WHEN '26-40 青壮年' THEN 4 WHEN '41-59 中年' THEN 5 ELSE 6 END`).all(),
+    byStudyYears: db.prepare(`SELECT COALESCE(NULLIF(study_years,''),'未填写') name, COUNT(*) count
+      FROM users GROUP BY COALESCE(NULLIF(study_years,''),'未填写') ORDER BY count DESC LIMIT 10`).all(),
+    byLevel: db.prepare(`SELECT COALESCE(NULLIF(level,''),'未填写') name, COUNT(*) count
+      FROM users GROUP BY COALESCE(NULLIF(level,''),'未填写') ORDER BY count DESC LIMIT 10`).all(),
+    disabled: count('SELECT COUNT(*) c FROM users WHERE COALESCE(disabled,0)=1'),
+    avgAge: r1(db.prepare('SELECT AVG(age) v FROM users').get().v || 0),
+  };
+
+  const byStyle = db.prepare(`
+    SELECT i.style style,
+      (SELECT COUNT(*) FROM images x WHERE x.enabled=1 AND x.style=i.style) images,
+      COUNT(s.id) votes
+    FROM images i LEFT JOIN selections s ON s.image_id=i.id
+    WHERE i.enabled=1
+    GROUP BY i.style
+    ORDER BY votes DESC, images DESC`).all();
+  const byDynasty = db.prepare(`
+    SELECT i.dynasty dynasty, COUNT(*) votes
+    FROM selections s JOIN images i ON i.id=s.image_id
+    GROUP BY i.dynasty ORDER BY votes DESC LIMIT 20`).all();
+  const byTypeStyle = db.prepare(`
+    SELECT u.user_type, i.style, COUNT(*) votes
+    FROM selections s JOIN users u ON u.id=s.user_id JOIN images i ON i.id=s.image_id
+    GROUP BY u.user_type, i.style ORDER BY u.user_type, votes DESC`).all();
+  const byAgeStyle = db.prepare(`
+    SELECT u.age_group, i.style, COUNT(*) votes
+    FROM selections s JOIN users u ON u.id=s.user_id JOIN images i ON i.id=s.image_id
+    GROUP BY u.age_group, i.style ORDER BY u.age_group, votes DESC`).all();
+
+  // consistency / controversy per char
+  const charAgg = db.prepare(`
+    SELECT char_id charId, char, COUNT(*) votes, COUNT(DISTINCT user_id) users
+    FROM selections GROUP BY char_id, char`).all();
+  const imgAgg = db.prepare(`
+    SELECT s.char_id charId, s.image_id imageId, COUNT(*) votes,
+      MAX(i.file_name) file_name, MAX(i.style) style, MAX(i.author) author, MAX(i.dynasty) dynasty
+    FROM selections s JOIN images i ON i.id=s.image_id
+    GROUP BY s.char_id, s.image_id`).all();
+  const imgByChar = new Map();
+  for (const r of imgAgg) {
+    if (!imgByChar.has(r.charId)) imgByChar.set(r.charId, []);
+    imgByChar.get(r.charId).push(r);
+  }
+  // 一致性需要多位用户的判断，单人选择不具共识含义
+  const charStats = charAgg.filter(c => c.votes >= 2 && c.users >= 2).map(c => {
+    const imgs = (imgByChar.get(c.charId) || []).slice().sort((a, b) => b.votes - a.votes);
+    const top = imgs[0] || null;
+    const topShare = top ? top.votes / c.votes : 0;
+    let entropy = 0;
+    if (imgs.length > 1) {
+      for (const im of imgs) { const p = im.votes / c.votes; entropy -= p * Math.log(p); }
+      entropy /= Math.log(imgs.length);
+    }
+    return {
+      char: c.char, users: c.users, votes: c.votes, imageCount: imgs.length,
+      topShare: r1(topShare * 100), dispersion: r1((1 - topShare) * 100), entropy: r1(entropy * 100),
+      topImage: top ? { file_name: top.file_name, style: top.style, author: top.author, dynasty: top.dynasty, votes: top.votes } : null,
+    };
+  });
+  const consistency = {
+    minUsers: 2,
+    avgTopShare: charStats.length ? r1(charStats.reduce((s, x) => s + x.topShare, 0) / charStats.length) : 0,
+    chars: charStats.length,
+    controversial: charStats.slice().sort((a, b) => a.topShare - b.topShare || b.votes - a.votes).slice(0, 8),
+    consistent: charStats.slice().sort((a, b) => b.topShare - a.topShare || b.votes - a.votes).slice(0, 8),
+  };
+
+  // duration quality
+  const durs = db.prepare('SELECT duration_ms v FROM selections WHERE duration_ms > 0 ORDER BY duration_ms').all().map(r => r.v);
+  const durBuckets = [
+    { label: '<1s', min: 0, max: 1000 },
+    { label: '1-3s', min: 1000, max: 3000 },
+    { label: '3-10s', min: 3000, max: 10000 },
+    { label: '10-30s', min: 10000, max: 30000 },
+    { label: '30-60s', min: 30000, max: 60000 },
+    { label: '>60s', min: 60000, max: Infinity },
+  ];
+  const duration = {
+    avgMs: durs.length ? Math.round(durs.reduce((s, v) => s + v, 0) / durs.length) : 0,
+    medianMs: durs.length ? durs[Math.floor(durs.length / 2)] : 0,
+    buckets: durBuckets.map(b => ({ label: b.label, count: durs.filter(v => v >= b.min && v < b.max).length })),
+    fastCount: count('SELECT COUNT(*) c FROM selections WHERE duration_ms > 0 AND duration_ms < 800'),
+    missing: count('SELECT COUNT(*) c FROM selections WHERE duration_ms = 0'),
+    total: count('SELECT COUNT(*) c FROM selections'),
+  };
+
+  const skipReasons = db.prepare(`
+    SELECT COALESCE(NULLIF(skip_reason,''), '未填写原因') reason, COUNT(*) c
+    FROM progress WHERE status='skipped_none' GROUP BY reason ORDER BY c DESC LIMIT 20`).all();
+
+  const coverage = {
+    total: kpi.chars,
+    covered: kpi.coveredChars,
+    rate: pct(kpi.coveredChars, kpi.chars),
+    topChars: db.prepare(`
+      SELECT char, COUNT(*) votes, COUNT(DISTINCT user_id) users
+      FROM selections GROUP BY char_id, char ORDER BY users DESC, votes DESC LIMIT 10`).all(),
+  };
+
+  // image hot/cold long tail
+  const imgVotes = db.prepare('SELECT image_id, COUNT(*) c FROM selections GROUP BY image_id').all().map(r => r.c).sort((a, b) => b - a);
+  const votedImages = imgVotes.length;
+  const totalImgVotes = imgVotes.reduce((s, v) => s + v, 0);
+  const topNShare = (n) => {
+    if (!votedImages || !totalImgVotes) return 0;
+    const take = Math.max(1, Math.ceil(votedImages * n));
+    return pct(imgVotes.slice(0, take).reduce((s, v) => s + v, 0), totalImgVotes);
+  };
+  const tailHist = [
+    { label: '1 票', test: v => v === 1 },
+    { label: '2 票', test: v => v === 2 },
+    { label: '3-5 票', test: v => v >= 3 && v <= 5 },
+    { label: '6-10 票', test: v => v >= 6 && v <= 10 },
+    { label: '>10 票', test: v => v > 10 },
+  ];
+  const longTail = {
+    votedImages,
+    zeroVoteImages: Math.max(0, kpi.images - votedImages),
+    top1Share: topNShare(0.01),
+    top10Share: topNShare(0.1),
+    histogram: tailHist.map(b => ({ label: b.label, count: imgVotes.filter(b.test).length })),
+  };
+
+  // data quality gaps
+  const perCharImages = db.prepare(`
+    SELECT c.id, COUNT(i.id) c FROM characters c
+    LEFT JOIN images i ON i.char_id=c.id AND i.enabled=1
+    WHERE c.enabled=1 GROUP BY c.id`).all().map(r => r.c);
+  const quality = {
+    charsWithoutImages: perCharImages.filter(v => v === 0).length,
+    charsWithLt2Images: perCharImages.filter(v => v > 0 && v < 2).length,
+    minImagesPerChar: perCharImages.length ? Math.min(...perCharImages) : 0,
+    maxImagesPerChar: perCharImages.length ? Math.max(...perCharImages) : 0,
+    avgImagesPerChar: perCharImages.length ? r1(perCharImages.reduce((s, v) => s + v, 0) / perCharImages.length) : 0,
+    missingStyle: count("SELECT COUNT(*) c FROM images WHERE enabled=1 AND (style IS NULL OR style='')"),
+    missingDynasty: count("SELECT COUNT(*) c FROM images WHERE enabled=1 AND (dynasty IS NULL OR dynasty='')"),
+    missingAuthor: count("SELECT COUNT(*) c FROM images WHERE enabled=1 AND (author IS NULL OR author='')"),
+    missingSource: count("SELECT COUNT(*) c FROM images WHERE enabled=1 AND (source_title IS NULL OR source_title='')"),
+    missingDuration: count('SELECT COUNT(*) c FROM selections WHERE duration_ms = 0'),
+    skippedNoReason: count("SELECT COUNT(*) c FROM progress WHERE status='skipped_none' AND (skip_reason IS NULL OR skip_reason='')"),
+    doneWithoutSelection: count(`SELECT COUNT(*) c FROM progress p WHERE p.status='done' AND p.selected_count > 0
+      AND NOT EXISTS (SELECT 1 FROM selections s WHERE s.user_id=p.user_id AND s.char_id=p.char_id)`),
+  };
+
+  ok(res, {
+    generatedAt: new Date().toISOString(),
+    kpi, trend, dau, retention, profile,
+    styleDist: byStyle, dynastyDist: byDynasty, typeStyle: byTypeStyle, ageStyle: byAgeStyle,
+    consistency, duration, skipReasons, coverage, longTail, quality,
+  });
+});
+
 app.get('/api/admin/export.csv', adminRequired, (req, res) => {
   const mode = cleanStr(req.query.mode, 20) || 'masked'; // masked | full
   const { char, style, user_type, age_group } = req.query;

@@ -49,6 +49,7 @@ export const adminApi = {
   deleteUser: (id) => request(`/api/admin/users/${id}`, { method:'DELETE', admin:true }),
   selections: (q='') => request('/api/admin/selections' + (q?`?${q}`:''), { admin:true }),
   stats: () => request('/api/admin/stats', { admin:true }),
+  analytics: () => request('/api/admin/analytics', { admin:true }),
   audits: (q='') => request('/api/admin/audits' + (q?`?${q}`:''), { admin:true }),
   exportUrl: (mode='masked') => `/api/admin/export.csv?mode=${encodeURIComponent(mode)}`,
   changePassword: (d) => request('/api/admin/change-password', { method:'POST', body: JSON.stringify(d), admin:true }),

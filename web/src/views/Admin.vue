@@ -4,6 +4,7 @@ import { adminApi, getAdminToken, setAdminToken, clearAdminToken } from '../api'
 
 const PAGE_META = {
   overview: { title: '数据总览', sub: '字库、选票、用户与审计的实时概览', crumb: '总览' },
+  analytics: { title: '统计分析', sub: '覆盖、趋势、画像、质量与长尾的全量分析', crumb: '统计分析' },
   selections: { title: '选票明细', sub: '按字、书体与人群筛选真实选票记录', crumb: '选票明细' },
   users: { title: '用户管理', sub: '真实注册用户与行为统计', crumb: '用户' },
   audits: { title: '审计日志', sub: '管理员操作记录，只读留存', crumb: '审计日志' },
@@ -47,6 +48,8 @@ const exportWrap = ref(null)
 
 const overview = ref(null)
 const stats = ref(null)
+const analytics = ref(null)
+const analyticsLoading = ref(false)
 const recent = ref([])
 const filterOptions = ref({ styles: [], chars: [], userTypes: [], ageGroups: [] })
 
@@ -78,6 +81,15 @@ const pwLoading = ref(false)
 
 /* ---------- helpers ---------- */
 const fmt = (n) => Number(n || 0).toLocaleString('zh-CN')
+function fmtSec(ms) {
+  const s = Math.round(Number(ms || 0) / 1000)
+  if (s >= 60) return (s / 60).toFixed(1) + ' 分'
+  return s + ' 秒'
+}
+function heatBg(v, max) {
+  const ratio = v ? Math.min(1, v / Math.max(1, max)) : 0
+  return `rgba(163,58,38,${(0.05 + ratio * 0.5).toFixed(2)})`
+}
 
 function parseTs(s) {
   const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(String(s || ''))
@@ -151,6 +163,69 @@ const dynastyMax = computed(() => Math.max(1, ...dynastyDist.value.map(x => x.vo
 const avgPerChar = computed(() => {
   const c = overview.value?.chars || 0
   return c ? ((overview.value?.images || 0) / c).toFixed(1) : '0'
+})
+
+/* ---------- analytics ---------- */
+const anaKpi = computed(() => analytics.value?.kpi || {})
+const completionRate = computed(() => {
+  const k = anaKpi.value
+  const total = (k.doneChars || 0) + (k.skipped || 0)
+  return total ? Math.round(((k.doneChars || 0) * 1000) / total) / 10 : 0
+})
+const anaTrend = computed(() => analytics.value?.trend || [])
+const trendMax = computed(() => Math.max(1, ...anaTrend.value.map(x => x.selections || 0)))
+const trendTotal = computed(() => anaTrend.value.reduce((s, x) => s + (x.selections || 0), 0))
+const anaDau = computed(() => analytics.value?.dau || [])
+const dauMax = computed(() => Math.max(1, ...anaDau.value.map(x => x.users || 0)))
+const anaProfile = computed(() => analytics.value?.profile || { byUserType: [], byAgeGroup: [], byStudyYears: [], byLevel: [] })
+const profileUserMax = computed(() => Math.max(1, ...anaProfile.value.byUserType.map(x => x.count || 0)))
+const profileAgeMax = computed(() => Math.max(1, ...anaProfile.value.byAgeGroup.map(x => x.count || 0)))
+const anaStyle = computed(() => (analytics.value?.styleDist || []).filter(x => x.votes > 0))
+const anaStyleMax = computed(() => Math.max(1, ...anaStyle.value.map(x => x.votes || 0)))
+const anaDynasty = computed(() => (analytics.value?.dynastyDist || []).filter(x => x.votes > 0).slice(0, 8))
+const anaDynastyMax = computed(() => Math.max(1, ...anaDynasty.value.map(x => x.votes || 0)))
+const matrixStyles = computed(() => {
+  const list = anaStyle.value.map(x => x.style).filter(Boolean)
+  return list.length ? list : [...new Set((analytics.value?.typeStyle || []).map(x => x.style))]
+})
+function buildMatrix(rows, key, cols) {
+  const map = new Map()
+  let max = 1
+  for (const r of rows || []) {
+    const name = r[key] || '未知'
+    if (!map.has(name)) map.set(name, { name, total: 0, cells: {} })
+    const item = map.get(name)
+    const style = r.style || '未知'
+    item.cells[style] = (item.cells[style] || 0) + (r.votes || 0)
+    item.total += r.votes || 0
+    if ((r.votes || 0) > max) max = r.votes
+  }
+  const styles = cols.length ? cols : [...new Set((rows || []).map(r => r.style || '未知'))]
+  return { list: [...map.values()].sort((a, b) => b.total - a.total), styles, max }
+}
+const typeMatrix = computed(() => buildMatrix(analytics.value?.typeStyle || [], 'user_type', matrixStyles.value))
+const ageMatrix = computed(() => buildMatrix(analytics.value?.ageStyle || [], 'age_group', matrixStyles.value))
+const anaConsistency = computed(() => analytics.value?.consistency || { controversial: [], consistent: [], chars: 0, avgTopShare: 0 })
+const anaDuration = computed(() => analytics.value?.duration || { buckets: [], avgMs: 0, medianMs: 0, fastCount: 0, missing: 0, total: 0 })
+const durationMax = computed(() => Math.max(1, ...anaDuration.value.buckets.map(x => x.count || 0)))
+const anaRetention = computed(() => analytics.value?.retention || { cohorts: [], d1Rate: 0, d7Rate: 0, cohortUsers: 0 })
+const anaLongTail = computed(() => analytics.value?.longTail || { histogram: [], votedImages: 0, zeroVoteImages: 0, top1Share: 0, top10Share: 0 })
+const tailMax = computed(() => Math.max(1, ...anaLongTail.value.histogram.map(x => x.count || 0)))
+const anaCoverage = computed(() => analytics.value?.coverage || { total: 0, covered: 0, rate: 0, topChars: [] })
+const anaSkipReasons = computed(() => analytics.value?.skipReasons || [])
+const qualityItems = computed(() => {
+  const q = analytics.value?.quality
+  if (!q) return []
+  return [
+    { k: '无图的字', v: fmt(q.charsWithoutImages) + ' 个' },
+    { k: '仅 1 张图的字', v: fmt(q.charsWithLt2Images) + ' 个' },
+    { k: '每字图片最少 / 最多', v: q.minImagesPerChar + ' / ' + q.maxImagesPerChar + ' 张' },
+    { k: '缺失书体 / 朝代', v: fmt(q.missingStyle) + ' / ' + fmt(q.missingDynasty) + ' 张' },
+    { k: '缺失作者 / 来源', v: fmt(q.missingAuthor) + ' / ' + fmt(q.missingSource) + ' 张' },
+    { k: '选票缺失时长', v: fmt(q.missingDuration) + ' 条' },
+    { k: '跳过未填原因', v: fmt(q.skippedNoReason) + ' 条' },
+    { k: '完成但无选票', v: fmt(q.doneWithoutSelection) + ' 条' },
+  ]
 })
 const navSelCount = computed(() => fmt(overview.value?.selections ?? sels.value.total))
 const navUserCount = computed(() => fmt(overview.value?.users ?? users.value.total))
@@ -275,6 +350,18 @@ async function loadOverview() {
 }
 async function ensureOverview() { if (!overview.value) await loadOverview() }
 
+async function loadAnalytics() {
+  analyticsLoading.value = true
+  try {
+    analytics.value = await adminApi.analytics()
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    toast('加载统计失败：' + e.message)
+  } finally {
+    analyticsLoading.value = false
+  }
+}
+
 function usersQuery() {
   const p = new URLSearchParams()
   p.set('page', users.value.page)
@@ -347,6 +434,7 @@ function goPage(p) {
   railOpen.value = false
   exportOpen.value = false
   if (p === 'overview') loadOverview()
+  else if (p === 'analytics') loadAnalytics()
   else if (p === 'users') loadUsers(1)
   else if (p === 'selections') loadSelections(1)
   else if (p === 'audits') loadAudits(1)
@@ -354,6 +442,7 @@ function goPage(p) {
 }
 function refreshPage() {
   if (page.value === 'overview') loadOverview()
+  else if (page.value === 'analytics') loadAnalytics()
   else if (page.value === 'users') loadUsers(users.value.page)
   else if (page.value === 'selections') loadSelections(sels.value.page)
   else if (page.value === 'audits') loadAudits(audits.value.page)
@@ -585,6 +674,7 @@ onUnmounted(() => {
   <div class="admin-root" :class="{ 'rail-open': railOpen }">
     <svg class="sprite" aria-hidden="true">
       <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V11M10 20V4M16 20v-6M22 20H2"/></symbol>
       <symbol id="i-users" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.2"/><path d="M5.5 20c.6-3.4 3.3-5.4 6.5-5.4s5.9 2 6.5 5.4"/></symbol>
       <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.4"/><path d="m4 17 5.2-5.2 4.1 4.1 2.6-2.6L20 17"/></symbol>
       <symbol id="i-log" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="1.6"/></symbol>
@@ -644,6 +734,7 @@ onUnmounted(() => {
             <div class="nav-group">
               <span class="nav-label">数据</span>
               <button class="nav-item" :class="{ on: page === 'overview' }" type="button" @click="goPage('overview')"><svg class="i"><use href="#i-grid"/></svg>总览</button>
+              <button class="nav-item" :class="{ on: page === 'analytics' }" type="button" @click="goPage('analytics')"><svg class="i"><use href="#i-chart"/></svg>统计分析</button>
               <button class="nav-item" :class="{ on: page === 'selections' }" type="button" @click="goPage('selections')"><svg class="i"><use href="#i-image"/></svg>选票明细<span class="nav-count">{{ navSelCount }}</span></button>
             </div>
             <div class="nav-group">
@@ -750,6 +841,251 @@ onUnmounted(() => {
                 </section>
               </div>
               <p class="source-note">说明：字库规模、图片数量、选票与用户数据均取自服务器真实数据库，随页面刷新实时更新。</p>
+            </section>
+
+            <!-- analytics -->
+            <section v-show="page === 'analytics'" class="view" aria-label="统计分析">
+              <p v-if="analyticsLoading && !analytics" class="ana-loading">正在汇总分析数据…</p>
+
+              <div class="kpis">
+                <article class="kpi"><span class="kpi-label">字库覆盖率</span><b class="kpi-num">{{ analytics ? anaKpi.coverageRate + '%' : '—' }}</b><span class="kpi-sub">已覆盖 {{ fmt(anaKpi.coveredChars) }} / {{ fmt(anaKpi.chars) }} 字</span></article>
+                <article class="kpi"><span class="kpi-label">有效选票</span><b class="kpi-num">{{ analytics ? fmt(anaKpi.selections) : '—' }}</b><span class="kpi-sub">人均 {{ anaKpi.avgPicksPerUser }} 票 · 覆盖 {{ fmt(anaKpi.pickedImages) }} 张图</span></article>
+                <article class="kpi"><span class="kpi-label">活跃用户</span><b class="kpi-num">{{ analytics ? fmt(anaKpi.activeUsers) : '—' }}</b><span class="kpi-sub">注册 {{ fmt(anaKpi.users) }} 人 · 平均每字 {{ anaKpi.avgImagesPerChar }} 图</span></article>
+                <article class="kpi"><span class="kpi-label">选字耗时中位数</span><b class="kpi-num">{{ analytics ? fmtSec(anaDuration.medianMs) : '—' }}</b><span class="kpi-sub">均值 {{ fmtSec(anaDuration.avgMs) }} · 缺失 {{ fmt(anaDuration.missing) }} 条</span></article>
+              </div>
+
+              <div class="grid-2">
+                <section class="card" aria-labelledby="h-trend">
+                  <div class="card-head"><h2 id="h-trend">选票趋势</h2><span class="card-note">近 30 天 · 共 {{ fmt(trendTotal) }} 票</span></div>
+                  <div class="chart" role="img" aria-label="近 30 天每日选票量柱状图">
+                    <div v-for="t in anaTrend" :key="t.date" class="chart-col" :title="t.date + '：' + t.selections + ' 票 / ' + t.users + ' 人'">
+                      <span class="chart-bar" :style="{ height: Math.max(2, Math.round((t.selections || 0) * 100 / trendMax)) + '%' }"></span>
+                    </div>
+                  </div>
+                  <div class="chart-axis"><span>{{ anaTrend[0]?.date?.slice(5) || '—' }}</span><span>今天</span></div>
+                  <p class="card-foot">柱高按当日选票量，悬停查看当日票数与活跃人数。</p>
+                </section>
+
+                <section class="card" aria-labelledby="h-dau">
+                  <div class="card-head"><h2 id="h-dau">每日活跃用户</h2><span class="card-note">近 14 天 · 峰值 {{ fmt(dauMax) }} 人</span></div>
+                  <div class="chart" role="img" aria-label="近 14 天每日活跃用户柱状图">
+                    <div v-for="d in anaDau" :key="d.date" class="chart-col" :title="d.date + '：' + d.users + ' 人'">
+                      <span class="chart-bar alt" :style="{ height: Math.max(2, Math.round((d.users || 0) * 100 / dauMax)) + '%' }"></span>
+                    </div>
+                  </div>
+                  <div class="chart-axis"><span>{{ anaDau[0]?.date?.slice(5) || '—' }}</span><span>今天</span></div>
+                  <p class="card-foot">按当日产生选票的去重用户数统计。</p>
+                </section>
+              </div>
+
+              <div class="grid-2">
+                <section class="card" aria-labelledby="h-profile">
+                  <div class="card-head"><h2 id="h-profile">用户画像</h2><span class="card-note">平均年龄 {{ anaProfile.avgAge }} 岁 · 停用 {{ fmt(anaProfile.disabled) }}</span></div>
+                  <div class="ana-split">
+                    <div>
+                      <div class="ana-subhead">用户类型</div>
+                      <div class="dist">
+                        <div v-for="t in anaProfile.byUserType" :key="t.name" class="dist-row">
+                          <div class="dist-top"><span class="dist-name">{{ t.name || '未知' }}</span><span class="dist-val">{{ fmt(t.count) }} 人</span></div>
+                          <div class="bar"><i :style="{ width: Math.round((t.count || 0) * 100 / profileUserMax) + '%' }"></i></div>
+                        </div>
+                        <div v-if="!anaProfile.byUserType.length" class="empty">暂无数据</div>
+                      </div>
+                    </div>
+                    <div>
+                      <div class="ana-subhead">年龄段</div>
+                      <div class="dist">
+                        <div v-for="t in anaProfile.byAgeGroup" :key="t.name" class="dist-row">
+                          <div class="dist-top"><span class="dist-name">{{ t.name || '未知' }}</span><span class="dist-val">{{ fmt(t.count) }} 人</span></div>
+                          <div class="bar"><i :style="{ width: Math.round((t.count || 0) * 100 / profileAgeMax) + '%' }"></i></div>
+                        </div>
+                        <div v-if="!anaProfile.byAgeGroup.length" class="empty">暂无数据</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="tag-row">
+                    <span v-for="s in anaProfile.byStudyYears" :key="'y' + s.name" class="tag">学习年限 {{ s.name }} · {{ fmt(s.count) }}</span>
+                    <span v-for="s in anaProfile.byLevel" :key="'l' + s.name" class="tag">水平 {{ s.name }} · {{ fmt(s.count) }}</span>
+                  </div>
+                  <p class="card-foot">学习年限与自评水平按注册资料统计，未填写单独归类。</p>
+                </section>
+
+                <section class="card" aria-labelledby="h-completion">
+                  <div class="card-head"><h2 id="h-completion">完成度与跳过</h2><span class="card-note">完成率 {{ completionRate }}%</span></div>
+                  <div class="ana-stats">
+                    <div><span>完成字数</span><b>{{ fmt(anaKpi.doneChars) }}</b></div>
+                    <div><span>跳过字数</span><b>{{ fmt(anaKpi.skipped) }}</b></div>
+                    <div><span>完成率</span><b>{{ completionRate }}%</b></div>
+                  </div>
+                  <div class="ana-subhead">跳过原因</div>
+                  <div class="dist">
+                    <div v-for="r in anaSkipReasons" :key="r.reason" class="dist-row">
+                      <div class="dist-top"><span class="dist-name">{{ r.reason }}</span><span class="dist-val">{{ fmt(r.c) }} 次</span></div>
+                      <div class="bar"><i :style="{ width: Math.round((r.c || 0) * 100 / Math.max(1, anaSkipReasons[0]?.c || 1)) + '%' }"></i></div>
+                    </div>
+                    <div v-if="!anaSkipReasons.length" class="empty">暂无跳过记录</div>
+                  </div>
+                  <p class="card-foot">完成口径以真实选票为准，跳过后仍可从字表重新作答。</p>
+                </section>
+              </div>
+
+              <div class="grid-2">
+                <section class="card" aria-labelledby="h-style">
+                  <div class="card-head"><h2 id="h-style">书体分布</h2><span class="card-note">{{ anaStyle.length }} 类有票</span></div>
+                  <div class="dist">
+                    <div v-for="d in anaStyle" :key="d.style || 'none'" class="dist-row">
+                      <div class="dist-top"><span class="dist-name">{{ d.style || '未知' }}</span><span class="dist-val">{{ fmt(d.votes) }} 票 <em>· {{ fmt(d.images) }} 图</em></span></div>
+                      <div class="bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / anaStyleMax) + '%' }"></i></div>
+                    </div>
+                    <div v-if="!anaStyle.length" class="empty">暂无数据</div>
+                  </div>
+                  <p class="card-foot">票数按入选字迹的书体归集，图数为启用图片总量。</p>
+                </section>
+                <section class="card" aria-labelledby="h-dyn">
+                  <div class="card-head"><h2 id="h-dyn">朝代分布</h2><span class="card-note">TOP {{ anaDynasty.length }}</span></div>
+                  <div class="dist">
+                    <div v-for="d in anaDynasty" :key="d.dynasty || 'none'" class="dist-row">
+                      <div class="dist-top"><span class="dist-name">{{ d.dynasty || '未知' }}</span><span class="dist-val">{{ fmt(d.votes) }} 票</span></div>
+                      <div class="bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / anaDynastyMax) + '%' }"></i></div>
+                    </div>
+                    <div v-if="!anaDynasty.length" class="empty">暂无数据</div>
+                  </div>
+                  <p class="card-foot">按入选作品朝代统计，最多展示 8 类。</p>
+                </section>
+              </div>
+
+              <div class="grid-2">
+                <section class="card" aria-labelledby="h-type-style">
+                  <div class="card-head"><h2 id="h-type-style">人群 × 书体</h2><span class="card-note">用户类型</span></div>
+                  <div class="heat-wrap">
+                    <table class="heat-table">
+                      <thead><tr><th scope="col">用户类型</th><th v-for="s in typeMatrix.styles" :key="s" scope="col">{{ s }}</th><th scope="col" class="num">合计</th></tr></thead>
+                      <tbody>
+                        <tr v-for="row in typeMatrix.list" :key="row.name">
+                          <th scope="row">{{ row.name }}</th>
+                          <td v-for="s in typeMatrix.styles" :key="s"><span class="heat-cell" :style="{ background: heatBg(row.cells[s] || 0, typeMatrix.max) }">{{ row.cells[s] || '·' }}</span></td>
+                          <td class="num">{{ fmt(row.total) }}</td>
+                        </tr>
+                        <tr v-if="!typeMatrix.list.length"><td :colspan="typeMatrix.styles.length + 2" class="empty">暂无数据</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p class="card-foot">颜色越深表示该人群选择该书的票数越多。</p>
+                </section>
+                <section class="card" aria-labelledby="h-age-style">
+                  <div class="card-head"><h2 id="h-age-style">人群 × 书体</h2><span class="card-note">年龄段</span></div>
+                  <div class="heat-wrap">
+                    <table class="heat-table">
+                      <thead><tr><th scope="col">年龄段</th><th v-for="s in ageMatrix.styles" :key="s" scope="col">{{ s }}</th><th scope="col" class="num">合计</th></tr></thead>
+                      <tbody>
+                        <tr v-for="row in ageMatrix.list" :key="row.name">
+                          <th scope="row">{{ row.name }}</th>
+                          <td v-for="s in ageMatrix.styles" :key="s"><span class="heat-cell" :style="{ background: heatBg(row.cells[s] || 0, ageMatrix.max) }">{{ row.cells[s] || '·' }}</span></td>
+                          <td class="num">{{ fmt(row.total) }}</td>
+                        </tr>
+                        <tr v-if="!ageMatrix.list.length"><td :colspan="ageMatrix.styles.length + 2" class="empty">暂无数据</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p class="card-foot">同一字可被多位用户选择，票数为真实累加。</p>
+                </section>
+              </div>
+
+              <div class="grid-2">
+                <section class="card" aria-labelledby="h-consistency">
+                  <div class="card-head"><h2 id="h-consistency">一致性 / 争议度</h2><span class="card-note">样本 {{ anaConsistency.chars }} 字 · 平均集中度 {{ anaConsistency.avgTopShare }}%</span></div>
+                  <div class="dist">
+                    <div v-for="c in anaConsistency.controversial" :key="c.char" class="dist-row">
+                      <div class="dist-top"><span class="dist-name"><b class="ana-char">{{ c.char }}</b> <em class="ana-meta">{{ c.users }} 人 · {{ c.votes }} 票 · {{ c.imageCount }} 图</em></span><span class="dist-val">集中度 {{ c.topShare }}%</span></div>
+                      <div class="bar"><i :style="{ width: Math.max(3, c.topShare) + '%' }"></i></div>
+                    </div>
+                    <div v-if="!anaConsistency.controversial.length" class="empty">样本不足（需至少 2 位用户对同一字投票）</div>
+                  </div>
+                  <p class="card-foot">集中度越低说明多人选择越分散，争议越大；仅统计至少 2 位用户的字。</p>
+                </section>
+
+                <section class="card" aria-labelledby="h-duration">
+                  <div class="card-head"><h2 id="h-duration">时长质量</h2><span class="card-note">中位数 {{ fmtSec(anaDuration.medianMs) }}</span></div>
+                  <div class="dist">
+                    <div v-for="b in anaDuration.buckets" :key="b.label" class="dist-row">
+                      <div class="dist-top"><span class="dist-name">{{ b.label }}</span><span class="dist-val">{{ fmt(b.count) }} 条</span></div>
+                      <div class="bar"><i :style="{ width: Math.round((b.count || 0) * 100 / durationMax) + '%' }"></i></div>
+                    </div>
+                  </div>
+                  <div class="meta-grid four">
+                    <div><span>均值</span><b>{{ fmtSec(anaDuration.avgMs) }}</b></div>
+                    <div><span>过快速 &lt;0.8s</span><b>{{ fmt(anaDuration.fastCount) }}</b></div>
+                    <div><span>缺失时长</span><b>{{ fmt(anaDuration.missing) }}</b></div>
+                    <div><span>选票总数</span><b>{{ fmt(anaDuration.total) }}</b></div>
+                  </div>
+                  <p class="card-foot">过快速选票可能代表误触或未认真比较。</p>
+                </section>
+              </div>
+
+              <div class="grid-2">
+                <section class="card" aria-labelledby="h-retention">
+                  <div class="card-head"><h2 id="h-retention">留存</h2><span class="card-note">按首次活跃日分组</span></div>
+                  <div class="ana-stats">
+                    <div><span>次日留存</span><b>{{ anaRetention.d1Rate }}%</b></div>
+                    <div><span>7 日留存</span><b>{{ anaRetention.d7Rate }}%</b></div>
+                    <div><span>有选票用户</span><b>{{ fmt(anaRetention.cohortUsers) }}</b></div>
+                  </div>
+                  <div class="heat-wrap">
+                    <table class="heat-table mini">
+                      <thead><tr><th scope="col">首次活跃</th><th scope="col" class="num">用户</th><th scope="col" class="num">D1</th><th scope="col" class="num">D7</th></tr></thead>
+                      <tbody>
+                        <tr v-for="c in anaRetention.cohorts" :key="c.date"><th scope="row">{{ c.date }}</th><td class="num">{{ fmt(c.size) }}</td><td class="num">{{ c.d1 }}%</td><td class="num">{{ c.d7 }}%</td></tr>
+                        <tr v-if="!anaRetention.cohorts.length"><td colspan="4" class="empty">暂无足够样本</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p class="card-foot">留存按选票活动日计算，样本较小时比例波动较大。</p>
+                </section>
+
+                <section class="card" aria-labelledby="h-tail">
+                  <div class="card-head"><h2 id="h-tail">图片冷热长尾</h2><span class="card-note">有票 {{ fmt(anaLongTail.votedImages) }} 张</span></div>
+                  <div class="meta-grid four">
+                    <div><span>有票图片</span><b>{{ fmt(anaLongTail.votedImages) }}</b></div>
+                    <div><span>零票图片</span><b>{{ fmt(anaLongTail.zeroVoteImages) }}</b></div>
+                    <div><span>TOP 1% 票量</span><b>{{ anaLongTail.top1Share }}%</b></div>
+                    <div><span>TOP 10% 票量</span><b>{{ anaLongTail.top10Share }}%</b></div>
+                  </div>
+                  <div class="dist">
+                    <div v-for="b in anaLongTail.histogram" :key="b.label" class="dist-row">
+                      <div class="dist-top"><span class="dist-name">{{ b.label }}</span><span class="dist-val">{{ fmt(b.count) }} 张</span></div>
+                      <div class="bar"><i :style="{ width: Math.round((b.count || 0) * 100 / tailMax) + '%' }"></i></div>
+                    </div>
+                  </div>
+                  <p class="card-foot">按每张图片获得的选票数分桶，观察头部集中与长尾规模。</p>
+                </section>
+              </div>
+
+              <div class="grid-2">
+                <section class="card" aria-labelledby="h-quality">
+                  <div class="card-head"><h2 id="h-quality">数据质量缺口</h2><span class="card-note">只读检查</span></div>
+                  <div class="q-list">
+                    <div v-for="it in qualityItems" :key="it.k"><span>{{ it.k }}</span><b>{{ it.v }}</b></div>
+                    <div v-if="!qualityItems.length" class="empty">暂无数据</div>
+                  </div>
+                  <p class="card-foot">缺口项用于提示补录与校正，不会自动修改数据。</p>
+                </section>
+
+                <section class="card" aria-labelledby="h-coverage">
+                  <div class="card-head"><h2 id="h-coverage">选字覆盖 TOP</h2><span class="card-note">覆盖 {{ anaCoverage.rate }}%</span></div>
+                  <div class="heat-wrap">
+                    <table class="heat-table mini">
+                      <thead><tr><th scope="col">字</th><th scope="col" class="num">用户</th><th scope="col" class="num">票数</th></tr></thead>
+                      <tbody>
+                        <tr v-for="c in anaCoverage.topChars" :key="c.char"><th scope="row" class="ana-char">{{ c.char }}</th><td class="num">{{ fmt(c.users) }}</td><td class="num">{{ fmt(c.votes) }}</td></tr>
+                        <tr v-if="!anaCoverage.topChars.length"><td colspan="3" class="empty">暂无数据</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p class="card-foot">已覆盖 {{ fmt(anaCoverage.covered) }} / {{ fmt(anaCoverage.total) }} 字，按参与用户数排序。</p>
+                </section>
+              </div>
+
+              <p class="source-note">说明：以上分析全部基于服务器真实数据库实时聚合，样本较小时比例仅作参考。</p>
             </section>
 
             <!-- users -->
