@@ -99,8 +99,75 @@ setInterval(() => { const now = Date.now(); for (const [k, v] of buckets) if (no
 
 const PORT = Number(process.env.PORT || 3000);
 const IMG_DIR = path.resolve(process.env.IMG_DIR || path.resolve(__dirname, '../../../app/cache/img'));
+// 修复版本不能写进 IMG_DIR：生产环境图片目录是只读挂载，且需要与原始字迹分开保存。
+const REPAIR_DIR = path.resolve(process.env.REPAIR_DIR || path.resolve(__dirname, '../data/repairs'));
 const WEB_DIST = path.resolve(__dirname, '../../web/dist');
 const IS_PROD = process.env.NODE_ENV === 'production';
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+try {
+  if (!fs.existsSync(REPAIR_DIR)) fs.mkdirSync(REPAIR_DIR, { recursive: true });
+} catch (e) {
+  console.error('[repair] 修复目录不可写:', REPAIR_DIR, e.message);
+}
+
+function pngStructureOk(buf) {
+  // 逐块校验 PNG 结构（不校验 CRC），避免截断/伪造文件被保存后全站出图失败
+  if (buf.length < 8 + 25 + 12) return false;
+  let pos = 8, sawIHDR = false, sawIDAT = false;
+  while (pos + 12 <= buf.length) {
+    const len = buf.readUInt32BE(pos);
+    if (len > 0x7fffffff || pos + 12 + len > buf.length) return false;
+    const type = buf.toString('latin1', pos + 4, pos + 8);
+    if (!sawIHDR) {
+      if (type !== 'IHDR' || len !== 13) return false;
+      sawIHDR = true;
+    } else if (type === 'IDAT') {
+      sawIDAT = true;
+    } else if (type === 'IEND') {
+      return sawIDAT && len === 0;
+    }
+    pos += 12 + len;
+  }
+  return false;
+}
+
+function parsePngInfo(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 33) return null;
+  if (!buf.subarray(0, 8).equals(PNG_MAGIC)) return null;
+  if (!pngStructureOk(buf)) return null;
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  const bitDepth = buf[24];
+  const colorType = buf[25];
+  if (!width || !height) return null;
+  if (width > 4096 || height > 4096 || width * height > 16_000_000) return null;
+  return { width, height, bitDepth, colorType };
+}
+function readPngSize(file) {
+  try {
+    const fd = fs.openSync(file, 'r');
+    const head = Buffer.alloc(33);
+    const n = fs.readSync(fd, head, 0, head.length, 0);
+    fs.closeSync(fd);
+    if (n < 33) return null;
+    return parsePngInfo(head);
+  } catch {
+    return null;
+  }
+}
+function resolveImgFile(name) {
+  const base = path.basename(String(name || ''));
+  if (!base) return '';
+  const abs = path.join(IMG_DIR, base);
+  return abs.startsWith(IMG_DIR + path.sep) && fs.existsSync(abs) ? abs : '';
+}
+function resolveRepairFile(name) {
+  const base = path.basename(String(name || ''));
+  if (!base) return '';
+  const abs = path.join(REPAIR_DIR, base);
+  return abs.startsWith(REPAIR_DIR + path.sep) && fs.existsSync(abs) ? abs : '';
+}
 
 // --- 图片访问控制配置（禁止匿名/外链/批量获取图片）---
 const IMG_URL_TTL = Math.max(60, Number(process.env.IMG_URL_TTL || 3600));            // 签名 URL 有效期（秒）
@@ -213,11 +280,13 @@ function imgSessionFor(req, uid) {
 function imgSig(id, exp, uid) {
   return crypto.createHmac('sha256', IMG_SIGN_KEY).update(`${id}.${exp}.${uid}`).digest('base64url').slice(0, 32);
 }
-// 所有出图入口统一走这里：地址含图片ID+过期时间+用户签名，原文件名不再暴露
+// 所有出图入口统一走这里：地址含图片ID+过期时间+用户签名，原文件名不再暴露。
+// repair_updated_at 仅作为缓存版本号，保证修复保存后浏览器不会继续展示旧图。
 function imageUrl(img, req, ttl = IMG_URL_TTL) {
   const uid = req?.user?.id ?? 0;
   const exp = Math.floor(Date.now() / 1000) + ttl;
-  return `/api/img/${img.id}?exp=${exp}&u=${uid}&s=${imgSig(img.id, exp, uid)}`;
+  const v = img?.repair_updated_at ? String(img.repair_updated_at).replace(/\D/g, '') : '';
+  return `/api/img/${img.id}?exp=${exp}&u=${uid}&s=${imgSig(img.id, exp, uid)}${v ? `&v=${v}` : ''}`;
 }
 
 // --- 反爬行为风控：速率 / 长窗口 / 机器节律 / 枚举扫描 → 临时封禁 + 审计 ---
@@ -288,18 +357,20 @@ app.get('/api/img/:id', (req, res) => {
   if (!imgSessionFor(req, uid)) return bad(res, '登录状态已失效，请重新登录后查看', 403);
   if (!riskCheck('img', `user:${uid}`, req, res)) return;
   if (!riskCheck('img', `ip:${clientIp(req)}`, req, res)) return;
-  const row = db.prepare('SELECT file_name FROM images WHERE id=?').get(id);
-  const fileName = row ? path.basename(String(row.file_name || '')) : '';
-  if (!fileName) return bad(res, '图片不存在', 404);
-  const abs = path.join(IMG_DIR, fileName);
-  if (!abs.startsWith(IMG_DIR + path.sep) || !fs.existsSync(abs)) return bad(res, '图片不存在', 404);
-  res.setHeader('Content-Type', IMG_MIME[path.extname(fileName).toLowerCase()] || 'application/octet-stream');
+  const row = db.prepare('SELECT file_name, repair_file_name FROM images WHERE id=?').get(id);
+  if (!row) return bad(res, '图片不存在', 404);
+  // 修复版本存于可写的 REPAIR_DIR，不能交给 nginx 的 /_img/ 只读目录，直接由 node 发送。
+  const repairAbs = resolveRepairFile(row.repair_file_name);
+  const originalAbs = resolveImgFile(row.file_name);
+  const abs = repairAbs || originalAbs;
+  if (!abs) return bad(res, '图片不存在', 404);
+  res.setHeader('Content-Type', IMG_MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream');
   res.setHeader('Cache-Control', 'private, max-age=300, no-transform');
   res.setHeader('Content-Disposition', 'inline');
   res.setHeader('X-Robots-Tag', 'noimageindex, noarchive');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-  if (IMG_ACCEL) {
-    res.setHeader('X-Accel-Redirect', IMG_ACCEL_PREFIX + encodeURIComponent(fileName));
+  if (IMG_ACCEL && !repairAbs) {
+    res.setHeader('X-Accel-Redirect', IMG_ACCEL_PREFIX + encodeURIComponent(path.basename(String(row.file_name))));
     return res.end();
   }
   return res.sendFile(abs);
@@ -427,7 +498,7 @@ app.get('/api/task/next', authRequired, riskGuard('api'), (req, res) => {
     ? db.prepare('SELECT id,char FROM characters WHERE id=?').get(progress.nextCharId)
     : null;
   if (!charRow) return ok(res, { done: true, progress, char: null, images: [], selectedIds: [] });
-  const images = db.prepare(`SELECT id,char,style,author,dynasty,source_title,file_name,rel_path FROM images WHERE char_id=? AND enabled=1 ORDER BY CASE style WHEN '行' THEN 1 WHEN '行书' THEN 1 WHEN '楷' THEN 2 WHEN '楷书' THEN 2 WHEN '隶' THEN 3 WHEN '隶书' THEN 3 WHEN '篆' THEN 4 WHEN '篆书' THEN 4 WHEN '草' THEN 5 WHEN '草书' THEN 5 ELSE 99 END, style, dynasty, author, id`).all(charRow.id)
+  const images = db.prepare(`SELECT id,char,style,author,dynasty,source_title,file_name,rel_path,repair_updated_at FROM images WHERE char_id=? AND enabled=1 ORDER BY CASE style WHEN '行' THEN 1 WHEN '行书' THEN 1 WHEN '楷' THEN 2 WHEN '楷书' THEN 2 WHEN '隶' THEN 3 WHEN '隶书' THEN 3 WHEN '篆' THEN 4 WHEN '篆书' THEN 4 WHEN '草' THEN 5 WHEN '草书' THEN 5 ELSE 99 END, style, dynasty, author, id`).all(charRow.id)
     .map(img => ({ ...img, url: imageUrl(img, req) }));
   const selectedIds = db.prepare('SELECT image_id FROM selections WHERE user_id=? AND char_id=? ORDER BY id').all(req.user.id, charRow.id).map(r=>r.image_id);
   ok(res, { done: false, progress, char: { ...charRow, meta: charInfo(charRow.char), ...charVariants(charRow.char) }, images, selectedIds });
@@ -436,7 +507,7 @@ app.get('/api/task/next', authRequired, riskGuard('api'), (req, res) => {
 app.get('/api/task/char/:id', authRequired, riskGuard('api'), (req, res) => {
   const charRow = db.prepare('SELECT id,char FROM characters WHERE id=? AND enabled=1').get(Number(req.params.id));
   if (!charRow) return bad(res, '字不存在', 404);
-  const images = db.prepare(`SELECT id,char,style,author,dynasty,source_title,file_name,rel_path FROM images WHERE char_id=? AND enabled=1 ORDER BY CASE style WHEN '行' THEN 1 WHEN '行书' THEN 1 WHEN '楷' THEN 2 WHEN '楷书' THEN 2 WHEN '隶' THEN 3 WHEN '隶书' THEN 3 WHEN '篆' THEN 4 WHEN '篆书' THEN 4 WHEN '草' THEN 5 WHEN '草书' THEN 5 ELSE 99 END, style, dynasty, author, id`).all(charRow.id)
+  const images = db.prepare(`SELECT id,char,style,author,dynasty,source_title,file_name,rel_path,repair_updated_at FROM images WHERE char_id=? AND enabled=1 ORDER BY CASE style WHEN '行' THEN 1 WHEN '行书' THEN 1 WHEN '楷' THEN 2 WHEN '楷书' THEN 2 WHEN '隶' THEN 3 WHEN '隶书' THEN 3 WHEN '篆' THEN 4 WHEN '篆书' THEN 4 WHEN '草' THEN 5 WHEN '草书' THEN 5 ELSE 99 END, style, dynasty, author, id`).all(charRow.id)
     .map(img => ({ ...img, url: imageUrl(img, req) }));
   const selectedIds = db.prepare('SELECT image_id FROM selections WHERE user_id=? AND char_id=? ORDER BY id').all(req.user.id, charRow.id).map(r=>r.image_id);
   const progress = getOverallProgress(req.user.id);
@@ -528,6 +599,13 @@ app.post('/api/admin/login', rateLimit({ windowMs: 10 * 60_000, max: 30, key: 'a
   ok(res, { token, admin: { username: row.username, role: row.role } });
 });
 
+// 管理员图片会话自愈：服务重启后内存会话表会清空，已登录后台可凭 Bearer token 补发 cookie，
+// 否则旧 cookie 仍在浏览器里但服务端已不认，所有签名缩略图都会 403。
+app.post('/api/admin/img-session', adminRequired, (req, res) => {
+  issueImgSession(req, res, { id: req.user.id, role: 'admin' });
+  ok(res, { ok: true });
+});
+
 app.post('/api/admin/change-password', adminRequired, (req, res) => {
   const oldPassword = String(req.body?.oldPassword ?? '');
   const newPassword = String(req.body?.newPassword ?? '');
@@ -547,6 +625,116 @@ app.get('/api/admin/filters', adminRequired, (_req, res) => {
   const chars = db.prepare("SELECT DISTINCT char FROM selections ORDER BY char LIMIT 500").all().map(r=>r.char);
   ok(res, { styles, userTypes, ageGroups, chars, allUserTypes: USER_TYPES, allAgeGroups: ['≤12 少儿','13-17 青少年','18-25 青年','26-40 青壮年','41-59 中年','≥60 老年'] });
 });
+
+// --- 图片修复（单字粒度）---
+// 原图只读保存，修复结果另存为独立 PNG；前端以 sign URL 展示，可随时还原。
+app.get('/api/admin/images', adminRequired, (req, res) => {
+  const page = asInt(req.query.page, 1, 1, 100000);
+  const pageSize = asInt(req.query.pageSize, 24, 1, 60);
+  const q = cleanStr(req.query.q, 60);
+  const char = cleanStr(req.query.char, 10);
+  const style = cleanStr(req.query.style, 20);
+  const state = cleanStr(req.query.state, 10);
+  const where = ['i.enabled=1']; const args = [];
+  if (q) {
+    where.push('(i.char LIKE ? OR i.author LIKE ? OR i.dynasty LIKE ? OR i.source_title LIKE ? OR i.file_name LIKE ?)');
+    const like = `%${q}%`; args.push(like, like, like, like, like);
+  }
+  if (char) { where.push('i.char=?'); args.push(char); }
+  if (style) { where.push('i.style=?'); args.push(style); }
+  if (state === 'repaired') where.push("i.repair_file_name<>''");
+  else if (state === 'pending') where.push("(i.repair_file_name IS NULL OR i.repair_file_name='')");
+  const whereSql = where.join(' AND ');
+  const total = db.prepare(`SELECT COUNT(*) c FROM images i WHERE ${whereSql}`).get(...args).c;
+  const rows = db.prepare(`
+    SELECT i.id, i.char, i.style, i.author, i.dynasty, i.source_title, i.file_name,
+      i.repair_file_name, i.repair_updated_at, i.repair_count
+    FROM images i WHERE ${whereSql}
+    ORDER BY i.char, i.id LIMIT ? OFFSET ?`).all(...args, pageSize, (page - 1) * pageSize);
+  const items = rows.map(r => ({
+    ...r,
+    repaired: !!r.repair_file_name,
+    url: imageUrl(r, req),
+  }));
+  ok(res, { items, total, page, pageSize });
+});
+
+// 原图/当前修复图：编辑器用 Bearer 拉取 blob，避免依赖可枚举的静态目录
+app.get('/api/admin/images/:id/file', adminRequired, (req, res) => {
+  const id = asInt(req.params.id, 0, 1);
+  const row = db.prepare('SELECT id,file_name,repair_file_name FROM images WHERE id=?').get(id);
+  if (!row) return bad(res, '图片不存在', 404);
+  const variant = cleanStr(req.query.variant, 10) === 'original' ? 'original' : 'current';
+  const abs = variant === 'original'
+    ? resolveImgFile(row.file_name)
+    : (resolveRepairFile(row.repair_file_name) || resolveImgFile(row.file_name));
+  if (!abs) return bad(res, '图片不存在', 404);
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Type', IMG_MIME[path.extname(abs).toLowerCase()] || 'image/png');
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return res.sendFile(abs);
+});
+
+app.post('/api/admin/images/:id/repair', adminRequired, rateLimit({ windowMs: 10 * 60_000, max: 120, key: 'admin-repair' }),
+  express.raw({ type: ['image/png', 'image/jpeg'], limit: '16mb' }), (req, res) => {
+    const id = asInt(req.params.id, 0, 1);
+    const row = db.prepare('SELECT id,char,file_name,repair_file_name,repair_count FROM images WHERE id=?').get(id);
+    if (!row) return bad(res, '图片不存在', 404);
+    const png = parsePngInfo(req.body);
+    if (!png) return bad(res, '修复结果必须是有效的 PNG 图片（不超过 4096×4096）');
+    if (png.bitDepth !== 8 || (png.colorType !== 6 && png.colorType !== 2)) return bad(res, '仅支持 8 位 RGB/RGBA PNG');
+    const origAbs = resolveImgFile(row.file_name);
+    if (!origAbs) return bad(res, '原始图片不存在', 404);
+    const orig = readPngSize(origAbs);
+    if (!orig) return bad(res, '原始图片格式异常，无法校验', 500);
+    if (png.width !== orig.width || png.height !== orig.height) {
+      return bad(res, `尺寸不一致：原图 ${orig.width}×${orig.height}，修复图 ${png.width}×${png.height}`);
+    }
+    const fileName = `repair-${id}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.png`;
+    const abs = path.join(REPAIR_DIR, fileName);
+    const tmp = `${abs}.tmp`;
+    try {
+      fs.writeFileSync(tmp, req.body);
+      fs.renameSync(tmp, abs);
+      db.prepare("UPDATE images SET repair_file_name=?, repair_updated_at=datetime('now'), repair_count=repair_count+1 WHERE id=?")
+        .run(fileName, id);
+      if (row.repair_file_name && row.repair_file_name !== fileName) {
+        const old = path.join(REPAIR_DIR, path.basename(row.repair_file_name));
+        try { if (fs.existsSync(old)) fs.unlinkSync(old); } catch (e) { console.warn('[repair] 清理旧修复文件失败', old, e.message); }
+      }
+    } catch (e) {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore */ }
+      try { if (fs.existsSync(abs)) fs.unlinkSync(abs); } catch { /* ignore */ }
+      console.error('[repair] save failed', e);
+      return bad(res, '保存修复图片失败', 500);
+    }
+    const fresh = db.prepare('SELECT repair_updated_at,repair_count FROM images WHERE id=?').get(id);
+    audit(req, 'admin.image_repair', `image:${id}`, {
+      char: row.char, file_name: row.file_name, bytes: req.body.length,
+      width: png.width, height: png.height, repair_count: fresh?.repair_count || 0,
+    });
+    ok(res, {
+      ok: true,
+      url: imageUrl({ id, repair_updated_at: fresh?.repair_updated_at }, req),
+      repairedAt: fresh?.repair_updated_at || '',
+      repairCount: fresh?.repair_count || 0,
+    });
+  });
+
+app.delete('/api/admin/images/:id/repair', adminRequired, (req, res) => {
+  const id = asInt(req.params.id, 0, 1);
+  const row = db.prepare('SELECT id,char,file_name,repair_file_name FROM images WHERE id=?').get(id);
+  if (!row) return bad(res, '图片不存在', 404);
+  if (row.repair_file_name) {
+    const abs = path.join(REPAIR_DIR, path.basename(row.repair_file_name));
+    try { if (fs.existsSync(abs)) fs.unlinkSync(abs); } catch (e) { console.warn('[repair] 删除修复文件失败', abs, e.message); }
+  }
+  db.prepare("UPDATE images SET repair_file_name='', repair_updated_at='', repair_count=0 WHERE id=?").run(id);
+  audit(req, 'admin.image_restore', `image:${id}`, { char: row.char, file_name: row.file_name, previous: row.repair_file_name });
+  ok(res, { ok: true });
+});
+
 
 app.get('/api/admin/overview', adminRequired, (_req, res) => {
   const users = db.prepare('SELECT COUNT(*) c FROM users').get().c;
@@ -637,18 +825,21 @@ app.get('/api/admin/selections', adminRequired, (req, res) => {
   const whereSql = where.join(' AND ');
   const total = db.prepare(`SELECT COUNT(*) c FROM selections s JOIN users u ON u.id=s.user_id JOIN images i ON i.id=s.image_id WHERE ${whereSql}`).get(...args).c;
   const sql = `
-    SELECT s.id, s.user_id, s.created_at, s.duration_ms, u.nickname, u.name, u.age_group, u.user_type, s.char, i.style, i.author, i.dynasty, i.source_title, i.file_name
+    SELECT s.id, s.user_id, s.created_at, s.duration_ms, u.nickname, u.name, u.age_group, u.user_type, s.char, i.id AS image_id, i.style, i.author, i.dynasty, i.source_title, i.file_name, i.repair_updated_at
     FROM selections s
     JOIN users u ON u.id=s.user_id
     JOIN images i ON i.id=s.image_id
     WHERE ${whereSql}
     ORDER BY s.id DESC LIMIT ? OFFSET ?`;
-  ok(res, { items: db.prepare(sql).all(...args, pageSize, (page - 1) * pageSize), total, page, pageSize });
+  // 缩略图必须用服务端签名 URL：/images/ 静态目录已下线（403），前端不能再按 file_name 拼路径
+  const items = db.prepare(sql).all(...args, pageSize, (page - 1) * pageSize)
+    .map(r => ({ ...r, url: imageUrl({ id: r.image_id, repair_updated_at: r.repair_updated_at }, req) }));
+  ok(res, { items, total, page, pageSize });
 });
 
 app.get('/api/admin/stats', adminRequired, (req, res) => {
   const topImages = db.prepare(`
-    SELECT i.id, i.char, i.style, i.author, i.dynasty, i.source_title, i.file_name, COUNT(*) votes
+    SELECT i.id, i.char, i.style, i.author, i.dynasty, i.source_title, i.file_name, i.repair_updated_at, COUNT(*) votes
     FROM selections s JOIN images i ON i.id=s.image_id
     GROUP BY i.id ORDER BY votes DESC, i.char LIMIT 100`).all().map(r => ({ ...r, url: imageUrl(r, req) }));
   const byStyle = db.prepare(`

@@ -822,7 +822,7 @@ onUnmounted(() => {
       <div class="pv-stage" @contextmenu.prevent>
         <img :src="previewImg?.url" :alt="previewImg?.author || ''" draggable="false" @error="onImgError">
         <div v-if="watermarkText" class="pv-wm" aria-hidden="true">
-          <span v-for="n in 9" :key="n">{{ watermarkText }}</span>
+          <span v-for="n in 80" :key="n">{{ watermarkText }}</span>
         </div>
       </div>
       <button class="pv-nav" type="button" aria-label="下一张" @click="stepPreview(1)">›</button>
@@ -1561,29 +1561,35 @@ dialog.pv { width: min(980px, 94vw); }
   padding: 14px;
 }
 .pv-stage {
+  position: relative;
   display: grid; place-items: center;
   height: min(56vh, 480px);
   padding: 22px;
   background: var(--plate);
   border-radius: var(--r-sm);
+  overflow: hidden;
 }
-.pv-stage img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.pv-stage img { position: relative; z-index: 1; max-width: 100%; max-height: 100%; object-fit: contain; }
 .pv-wm {
   position: absolute;
   inset: 0;
+  z-index: 2;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  grid-auto-rows: 136px;
   place-items: center;
   overflow: hidden;
   pointer-events: none;
   user-select: none;
-  opacity: .55;
+  opacity: .6;
 }
 .pv-wm span {
-  font-size: 11px;
-  letter-spacing: .08em;
+  /* 原 11px 的三倍，密铺覆盖主体 */
+  font-size: 33px;
+  line-height: 1;
+  letter-spacing: .06em;
   white-space: nowrap;
-  color: rgba(128, 128, 128, .5);
+  color: rgba(118, 118, 118, .55);
   transform: rotate(-24deg);
 }
 .pv-nav {

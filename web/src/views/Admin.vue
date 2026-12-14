@@ -1,10 +1,12 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { adminApi, getAdminToken, setAdminToken, clearAdminToken } from '../api'
+import { autoFillHoles, removeSpecks, detectMode } from '../lib/imageRepair'
 
 const PAGE_META = {
   overview: { title: '数据总览', sub: '字库、选票、用户与审计的实时概览', crumb: '总览' },
   analytics: { title: '统计分析', sub: '覆盖、趋势、画像、质量与长尾的全量分析', crumb: '统计分析' },
+  repair: { title: '图片修复', sub: '逐字检查字迹，智能补洞与笔刷修补后另存修复版本', crumb: '图片修复' },
   selections: { title: '选票明细', sub: '按字、书体与人群筛选真实选票记录', crumb: '选票明细' },
   users: { title: '用户管理', sub: '真实注册用户与行为统计', crumb: '用户' },
   audits: { title: '审计日志', sub: '管理员操作记录，只读留存', crumb: '审计日志' },
@@ -19,6 +21,8 @@ const ACTION_LABELS = {
   'admin.enable_user': '启用用户',
   'admin.delete_user': '删除用户',
   'admin.export_csv': '导出CSV',
+  'admin.image_repair': '修复图片',
+  'admin.image_restore': '还原图片',
   'user.register': '用户注册',
   'user.change_password': '用户修改密码',
 }
@@ -56,6 +60,29 @@ const filterOptions = ref({ styles: [], chars: [], userTypes: [], ageGroups: [] 
 const users = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', userType: '', status: '' })
 const sels = ref({ items: [], total: 0, page: 1, pageSize: 25, q: '', char: '', style: '', user_type: '', age_group: '', user_id: 0, user_label: '' })
 const audits = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', action: '' })
+const repair = ref({
+  items: [], total: 0, page: 1, pageSize: 24, q: '', char: '', style: '', state: '',
+  loading: false, loadingImage: false, saving: false,
+  activeId: 0, active: null, mode: 'transparent',
+  dirty: false, tool: 'brush', size: 16,
+  maxHoleArea: 64, maxSpeckArea: 8,
+  zoom: 1, fit: true, showOriginal: false,
+  status: '从左侧选择一张字迹开始修复',
+})
+const repairCanvasEl = ref(null)
+const repairStageEl = ref(null)
+const repairHist = ref({ undo: 0, redo: 0 })
+const repairCanvasSize = ref({ w: 0, h: 0 })
+const repairCursor = ref({ show: false, x: 0, y: 0, d: 0 })
+const repairOriginalUrl = ref('')
+let repairCanvas = null
+let repairCtx = null
+let repairUndo = []
+let repairRedo = []
+let painting = false
+let lastPaintPt = null
+let originalObjectUrl = ''
+let repairTimer = null
 
 const userDrawerEl = ref(null)
 const auditDrawerEl = ref(null)
@@ -155,6 +182,7 @@ const meta = computed(() => PAGE_META[page.value] || PAGE_META.overview)
 const userPages = computed(() => Math.max(1, Math.ceil((users.value.total || 0) / (users.value.pageSize || 1))))
 const selPages = computed(() => Math.max(1, Math.ceil((sels.value.total || 0) / (sels.value.pageSize || 1))))
 const auditPages = computed(() => Math.max(1, Math.ceil((audits.value.total || 0) / (audits.value.pageSize || 1))))
+const repairPages = computed(() => Math.max(1, Math.ceil((repair.value.total || 0) / (repair.value.pageSize || 1))))
 const topImages = computed(() => (stats.value?.topImages || []).slice(0, 8))
 const styleDist = computed(() => (stats.value?.byStyle || []).filter(x => x.votes > 0))
 const styleMax = computed(() => Math.max(1, ...styleDist.value.map(x => x.votes || 0)))
@@ -242,6 +270,19 @@ const selChips = computed(() => {
   return out
 })
 const imageCurrent = computed(() => imageList.value[imageIndex.value] || null)
+const canUndo = computed(() => repairHist.value.undo > 0)
+const canRedo = computed(() => repairHist.value.redo > 0)
+const brushCursorStyle = computed(() => {
+  const c = repairCursor.value
+  if (!c.show) return { display: 'none' }
+  return {
+    left: c.x + 'px',
+    top: c.y + 'px',
+    width: c.d + 'px',
+    height: c.d + 'px',
+    borderColor: repair.value.tool === 'eraser' ? '#A33A26' : '#1D1B18',
+  }
+})
 const pwScore = computed(() => {
   const v = pwForm.value.newPassword
   if (!v) return 0
@@ -435,6 +476,7 @@ function goPage(p) {
   exportOpen.value = false
   if (p === 'overview') loadOverview()
   else if (p === 'analytics') loadAnalytics()
+  else if (p === 'repair') { loadRepairImages(repair.value.page); nextTick(() => { if (repair.value.fit) fitRepair() }) }
   else if (p === 'users') loadUsers(1)
   else if (p === 'selections') loadSelections(1)
   else if (p === 'audits') loadAudits(1)
@@ -443,6 +485,7 @@ function goPage(p) {
 function refreshPage() {
   if (page.value === 'overview') loadOverview()
   else if (page.value === 'analytics') loadAnalytics()
+  else if (page.value === 'repair') loadRepairImages(repair.value.page)
   else if (page.value === 'users') loadUsers(users.value.page)
   else if (page.value === 'selections') loadSelections(sels.value.page)
   else if (page.value === 'audits') loadAudits(audits.value.page)
@@ -558,6 +601,332 @@ function imageNext() { if (imageIndex.value < imageList.value.length - 1) imageI
 function closeImage() { if (imgDlgEl.value?.open) imgDlgEl.value.close() }
 function onImageClose() { imageList.value = []; imageIndex.value = 0 }
 
+/* ---------- image repair ---------- */
+function repairQuery() {
+  const p = new URLSearchParams()
+  p.set('page', repair.value.page)
+  p.set('pageSize', repair.value.pageSize)
+  for (const k of ['q', 'char', 'style', 'state']) if (repair.value[k]) p.set(k, repair.value[k])
+  return p.toString()
+}
+function onRepairSearch() {
+  clearTimeout(repairTimer)
+  repairTimer = setTimeout(() => { repair.value.page = 1; loadRepairImages() }, 320)
+}
+function applyRepairFilter() { repair.value.page = 1; loadRepairImages() }
+function changeRepairPageSize() { repair.value.page = 1; loadRepairImages() }
+async function loadRepairImages(p) {
+  if (p) repair.value.page = p
+  repair.value.loading = true
+  try {
+    const d = await adminApi.images(repairQuery())
+    repair.value.items = d.items || []
+    repair.value.total = d.total || 0
+    repair.value.page = d.page || repair.value.page
+    repair.value.pageSize = d.pageSize || repair.value.pageSize
+  } catch (e) {
+    if (!handleUnauthorized(e)) toast('加载字迹失败：' + e.message)
+  } finally {
+    repair.value.loading = false
+  }
+}
+function findRepairItem(id) {
+  return repair.value.items.find(x => x.id === id) || null
+}
+function releaseOriginalUrl() {
+  if (originalObjectUrl) { URL.revokeObjectURL(originalObjectUrl); originalObjectUrl = '' }
+  repairOriginalUrl.value = ''
+}
+function updateRepairHist() {
+  repairHist.value = { undo: repairUndo.length, redo: repairRedo.length }
+}
+function snapshotRepair() {
+  if (!repairCtx || !repairCanvas) return false
+  try {
+    repairUndo.push(repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height))
+    if (repairUndo.length > 16) repairUndo.shift()
+    repairRedo = []
+    updateRepairHist()
+    return true
+  } catch { return false }
+}
+function undoRepair() {
+  if (!repairCtx || !repairUndo.length) return
+  repairRedo.push(repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height))
+  repairCtx.putImageData(repairUndo.pop(), 0, 0)
+  repair.value.dirty = true
+  repair.value.status = '已撤销上一步修改'
+  updateRepairHist()
+}
+function redoRepair() {
+  if (!repairCtx || !repairRedo.length) return
+  repairUndo.push(repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height))
+  repairCtx.putImageData(repairRedo.pop(), 0, 0)
+  repair.value.dirty = true
+  repair.value.status = '已重做修改'
+  updateRepairHist()
+}
+function applyRepairZoom() {
+  if (!repairCanvas) return
+  repairCanvas.style.width = Math.max(1, Math.round(repairCanvas.width * repair.value.zoom)) + 'px'
+  repairCanvas.style.height = Math.max(1, Math.round(repairCanvas.height * repair.value.zoom)) + 'px'
+}
+function fitRepair() {
+  if (!repairCanvas || !repairStageEl.value) return
+  const stage = repairStageEl.value
+  const availW = Math.max(60, stage.clientWidth - 40)
+  const availH = Math.max(60, stage.clientHeight - 40)
+  const z = Math.min(availW / repairCanvas.width, availH / repairCanvas.height)
+  repair.value.zoom = Math.max(0.1, Math.min(z, 4))
+  repair.value.fit = true
+  applyRepairZoom()
+}
+function zoomRepair(dir) {
+  if (!repairCanvas) return
+  repair.value.fit = false
+  repair.value.zoom = Math.max(0.1, Math.min(8, repair.value.zoom * (dir > 0 ? 1.25 : 0.8)))
+  applyRepairZoom()
+}
+async function openRepair(item, { force = false } = {}) {
+  if (!item?.id) return
+  if (!force && repair.value.activeId === item.id) return
+  if (!force && repair.value.dirty) {
+    const ok = await askConfirm({ title: '放弃未保存修改', text: '当前字迹的修改尚未保存，切换后修改将丢失。', okLabel: '放弃修改' })
+    if (!ok) return
+  }
+  repair.value.loadingImage = true
+  repair.value.showOriginal = false
+  releaseOriginalUrl()
+  try {
+    const blob = await adminApi.imageBlob(item.id, 'current')
+    const bmp = await createImageBitmap(blob)
+    const bw = bmp.width, bh = bmp.height
+    const canvas = repairCanvasEl.value
+    if (!canvas) throw new Error('编辑器尚未就绪')
+    canvas.width = bw
+    canvas.height = bh
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    ctx.clearRect(0, 0, bw, bh)
+    ctx.drawImage(bmp, 0, 0)
+    if (bmp.close) bmp.close()
+    repairCanvas = canvas
+    repairCtx = ctx
+    try {
+      repair.value.mode = detectMode(ctx.getImageData(0, 0, canvas.width, canvas.height))
+    } catch { repair.value.mode = 'transparent' }
+    repairUndo = []
+    repairRedo = []
+    updateRepairHist()
+    repairCanvasSize.value = { w: bw, h: bh }
+    const fresh = findRepairItem(item.id) || item
+    repair.value.activeId = item.id
+    repair.value.active = { ...fresh }
+    repair.value.dirty = false
+    repair.value.fit = true
+    repair.value.zoom = 1
+    repair.value.status = `已载入 ${bw}×${bh}，可使用「智能补洞」或笔刷`
+    await nextTick()
+    fitRepair()
+  } catch (e) {
+    if (!handleUnauthorized(e)) toast('载入失败：' + e.message)
+  } finally {
+    repair.value.loadingImage = false
+  }
+}
+function canvasPoint(ev) {
+  const rect = repairCanvas.getBoundingClientRect()
+  return {
+    x: (ev.clientX - rect.left) * repairCanvas.width / Math.max(1, rect.width),
+    y: (ev.clientY - rect.top) * repairCanvas.height / Math.max(1, rect.height),
+  }
+}
+function withBrush(fn) {
+  if (!repairCtx) return
+  const ctx = repairCtx
+  const erasing = repair.value.tool === 'eraser'
+  const mode = repair.value.mode || 'transparent'
+  ctx.save()
+  if (erasing && mode === 'transparent') {
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.fillStyle = '#000'
+    ctx.strokeStyle = '#000'
+  } else {
+    // 白纸/黑纸图片没有透明通道可用，擦除改用与底色一致的实色覆盖
+    const color = erasing ? (mode === 'light' ? '#fff' : mode === 'dark' ? '#000' : '#000') : (mode === 'dark' ? '#fff' : '#000')
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.fillStyle = color
+    ctx.strokeStyle = color
+  }
+  ctx.lineWidth = repair.value.size
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  fn(ctx)
+  ctx.restore()
+}
+function paintDot(p) {
+  withBrush(ctx => { ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0.5, repair.value.size / 2), 0, Math.PI * 2); ctx.fill() })
+}
+function paintLine(a, b) {
+  withBrush(ctx => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke() })
+}
+function onRepairPointerDown(ev) {
+  if (!repairCtx || !repair.value.activeId || ev.button !== 0) return
+  if (!snapshotRepair()) return
+  ev.preventDefault()
+  painting = true
+  repair.value.dirty = true
+  try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+  const p = canvasPoint(ev)
+  lastPaintPt = p
+  paintDot(p)
+}
+function onRepairPointerMove(ev) {
+  if (!repairCtx) return
+  const rect = repairCanvas.getBoundingClientRect()
+  const wrapRect = repairCanvas.parentElement?.getBoundingClientRect() || rect
+  const scale = rect.width / Math.max(1, repairCanvas.width)
+  repairCursor.value = {
+    show: ev.pointerType !== 'touch',
+    x: ev.clientX - wrapRect.left,
+    y: ev.clientY - wrapRect.top,
+    d: Math.max(4, repair.value.size * scale),
+  }
+  if (!painting) return
+  ev.preventDefault()
+  const coalesced = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : []
+  const list = coalesced.length ? coalesced : [ev]
+  for (const e of list) {
+    const p = canvasPoint(e)
+    if (lastPaintPt) paintLine(lastPaintPt, p)
+    else paintDot(p)
+    lastPaintPt = p
+  }
+}
+function onRepairPointerUp(ev) {
+  if (!painting) return
+  painting = false
+  lastPaintPt = null
+  try { repairCanvas.releasePointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+  updateRepairHist()
+}
+function onRepairPointerLeave() {
+  repairCursor.value.show = false
+  if (painting) {
+    painting = false
+    lastPaintPt = null
+    updateRepairHist()
+  }
+}
+function runAutoFill() {
+  if (!repairCtx) return
+  if (!snapshotRepair()) return
+  const img = repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height)
+  const stats = autoFillHoles(img, { maxHoleArea: repair.value.maxHoleArea })
+  if (!stats.filledHoles && !stats.whitePixels) {
+    repairUndo.pop(); updateRepairHist()
+    toast('未发现可修补的小空洞')
+    return
+  }
+  repairCtx.putImageData(img, 0, 0)
+  repair.value.dirty = true
+  repair.value.status = `已补 ${stats.filledHoles} 处空洞 / ${stats.filledPixels} 像素`
+  toast(repair.value.status + (stats.whitePixels ? `，另校正 ${stats.whitePixels} 个白点` : ''))
+}
+function runRemoveSpecks() {
+  if (!repairCtx) return
+  if (!snapshotRepair()) return
+  const img = repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height)
+  const stats = removeSpecks(img, { maxArea: repair.value.maxSpeckArea })
+  if (!stats.removed) {
+    repairUndo.pop(); updateRepairHist()
+    toast('未发现可去除的小黑点')
+    return
+  }
+  repairCtx.putImageData(img, 0, 0)
+  repair.value.dirty = true
+  repair.value.status = `已去除 ${stats.removed} 个杂点 / ${stats.removedPixels} 像素`
+  toast(repair.value.status)
+}
+async function reloadRepair() {
+  const item = findRepairItem(repair.value.activeId) || repair.value.active
+  if (!item?.id) return
+  if (repair.value.dirty) {
+    const ok = await askConfirm({ title: '重置修改', text: '将丢弃当前未保存的修改，并重新载入服务器上的图片。', okLabel: '重新载入' })
+    if (!ok) return
+  }
+  await openRepair(item, { force: true })
+}
+async function toggleOriginal() {
+  if (!repair.value.activeId) return
+  if (repair.value.showOriginal) { repair.value.showOriginal = false; return }
+  if (!repairOriginalUrl.value) {
+    try {
+      const blob = await adminApi.imageBlob(repair.value.activeId, 'original')
+      releaseOriginalUrl()
+      originalObjectUrl = URL.createObjectURL(blob)
+      repairOriginalUrl.value = originalObjectUrl
+    } catch (e) {
+      if (!handleUnauthorized(e)) toast('原图加载失败：' + e.message)
+      return
+    }
+  }
+  repair.value.showOriginal = true
+}
+function canvasToBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('导出图片失败')), 'image/png')
+  })
+}
+async function saveRepair() {
+  if (!repairCtx || !repair.value.activeId || repair.value.saving) return
+  repair.value.saving = true
+  try {
+    const blob = await canvasToBlob(repairCanvas)
+    const d = await adminApi.saveImageRepair(repair.value.activeId, blob)
+    repair.value.dirty = false
+    if (repair.value.active) {
+      repair.value.active.repaired = true
+      repair.value.active.repair_updated_at = d.repairedAt || ''
+      repair.value.active.repair_count = d.repairCount || 0
+      if (d.url) repair.value.active.url = d.url
+    }
+    repair.value.status = '修复已保存；原图仍保留，可随时还原'
+    toast('修复已保存')
+    await loadRepairImages(repair.value.page)
+    const fresh = findRepairItem(repair.value.activeId)
+    if (fresh && repair.value.active) repair.value.active = { ...repair.value.active, ...fresh }
+  } catch (e) {
+    if (!handleUnauthorized(e)) toast('保存失败：' + e.message)
+  } finally {
+    repair.value.saving = false
+  }
+}
+async function restoreRepair() {
+  const id = repair.value.activeId
+  if (!id || repair.value.saving) return
+  const ok = await askConfirm({
+    title: '还原原图',
+    text: '将删除该字迹的修复版本并恢复使用原始图片；原始文件不受影响。',
+    okLabel: '还原原图',
+  })
+  if (!ok) return
+  repair.value.saving = true
+  try {
+    await adminApi.restoreImageRepair(id)
+    toast('已还原为原图')
+    await loadRepairImages(repair.value.page)
+    const item = findRepairItem(id)
+    if (item) await openRepair(item, { force: true })
+  } catch (e) {
+    if (!handleUnauthorized(e)) toast('还原失败：' + e.message)
+  } finally {
+    repair.value.saving = false
+  }
+}
+function onRepairResize() {
+  if (page.value === 'repair' && repair.value.fit) fitRepair()
+}
+
 /* ---------- audits ---------- */
 function openAudit(a) {
   activeAudit.value = a
@@ -656,7 +1025,10 @@ function onKey(e) {
 onMounted(async () => {
   document.addEventListener('click', onDocClick)
   window.addEventListener('keydown', onKey)
+  window.addEventListener('resize', onRepairResize)
   if (authed.value) {
+    // 服务重启会让内存里的图片会话失效，先用现有管理员 token 补发 cookie，避免缩略图 403
+    await adminApi.imgSession().catch(() => {})
     await Promise.all([loadFilters(), loadOverview()])
   }
   booting.value = false
@@ -664,9 +1036,12 @@ onMounted(async () => {
 onUnmounted(() => {
   document.removeEventListener('click', onDocClick)
   window.removeEventListener('keydown', onKey)
+  window.removeEventListener('resize', onRepairResize)
   clearTimeout(userTimer)
   clearTimeout(selTimer)
   clearTimeout(auditTimer)
+  clearTimeout(repairTimer)
+  releaseOriginalUrl()
 })
 </script>
 
@@ -679,6 +1054,7 @@ onUnmounted(() => {
       <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.4"/><path d="m4 17 5.2-5.2 4.1 4.1 2.6-2.6L20 17"/></symbol>
       <symbol id="i-log" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="1.6"/></symbol>
       <symbol id="i-cog" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h8M16 17h4"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="14" cy="17" r="2"/></symbol>
+      <symbol id="i-brush" viewBox="0 0 24 24"><path d="m14.5 4.5 5 5L10 19H5v-5L14.5 4.5Z"/><path d="m13 6 5 5"/><path d="M5 19c-1.5.4-2.6 1-3.2 2.1 2.2 1 4.2.8 5.2-.6"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
       <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></symbol>
@@ -736,6 +1112,7 @@ onUnmounted(() => {
               <button class="nav-item" :class="{ on: page === 'overview' }" type="button" @click="goPage('overview')"><svg class="i"><use href="#i-grid"/></svg>总览</button>
               <button class="nav-item" :class="{ on: page === 'analytics' }" type="button" @click="goPage('analytics')"><svg class="i"><use href="#i-chart"/></svg>统计分析</button>
               <button class="nav-item" :class="{ on: page === 'selections' }" type="button" @click="goPage('selections')"><svg class="i"><use href="#i-image"/></svg>选票明细<span class="nav-count">{{ navSelCount }}</span></button>
+              <button class="nav-item" :class="{ on: page === 'repair' }" type="button" @click="goPage('repair')"><svg class="i"><use href="#i-brush"/></svg>图片修复</button>
             </div>
             <div class="nav-group">
               <span class="nav-label">管理</span>
@@ -1086,6 +1463,129 @@ onUnmounted(() => {
               </div>
 
               <p class="source-note">说明：以上分析全部基于服务器真实数据库实时聚合，样本较小时比例仅作参考。</p>
+            </section>
+
+            <!-- repair -->
+            <section v-show="page === 'repair'" class="view" aria-label="图片修复">
+              <div class="toolbar">
+                <div class="search"><svg class="i i-sm"><use href="#i-search"/></svg><input v-model="repair.q" type="search" placeholder="搜索字、作者、朝代或来源" aria-label="搜索字迹" @input="onRepairSearch"></div>
+                <select v-model="repair.char" class="select" aria-label="按字筛选" @change="applyRepairFilter">
+                  <option value="">全部字</option>
+                  <option v-for="c in filterOptions.chars" :key="c" :value="c">{{ c }}</option>
+                </select>
+                <select v-model="repair.style" class="select" aria-label="按书体筛选" @change="applyRepairFilter">
+                  <option value="">全部书体</option>
+                  <option v-for="s in filterOptions.styles" :key="s" :value="s">{{ s }}</option>
+                </select>
+                <select v-model="repair.state" class="select" aria-label="按修复状态筛选" @change="applyRepairFilter">
+                  <option value="">全部状态</option>
+                  <option value="pending">未修复</option>
+                  <option value="repaired">已修复</option>
+                </select>
+                <span class="tool-count">共 {{ fmt(repair.total) }} 张</span>
+                <span class="size">每页<select v-model.number="repair.pageSize" class="select" aria-label="每页张数" @change="changeRepairPageSize"><option :value="12">12</option><option :value="24">24</option><option :value="36">36</option></select></span>
+              </div>
+
+              <div class="repair-layout">
+                <aside class="card repair-list" aria-label="字迹列表">
+                  <div class="repair-list-scroll">
+                    <button
+                      v-for="it in repair.items" :key="it.id" type="button"
+                      class="repair-item" :class="{ on: repair.activeId === it.id }"
+                      @click="openRepair(it)">
+                      <span class="repair-thumb"><img :src="it.url" alt="" loading="lazy" decoding="async"></span>
+                      <span class="repair-meta">
+                        <b>{{ it.char }}</b>
+                        <span>{{ it.style || '书体未标注' }} · {{ it.author || '佚名' }}</span>
+                        <span>{{ it.dynasty || '—' }} · {{ it.source_title || '无出处' }}</span>
+                      </span>
+                      <span v-if="it.repaired" class="repair-flag" title="已有修复版本">已修复</span>
+                    </button>
+                    <div v-if="!repair.items.length" class="empty">{{ repair.loading ? '加载中…' : '没有匹配的字迹' }}</div>
+                  </div>
+                  <div class="pager">
+                    <span class="pager-info">共 <b>{{ fmt(repair.total) }}</b> 张 · 第 {{ repair.page }} / {{ repairPages }} 页</span>
+                    <div class="pager-btns">
+                      <button class="pg" type="button" :disabled="repair.page <= 1" @click="loadRepairImages(repair.page - 1)">上一页</button>
+                      <span class="pg-cur">{{ repair.page }} / {{ repairPages }}</span>
+                      <button class="pg" type="button" :disabled="repair.page >= repairPages" @click="loadRepairImages(repair.page + 1)">下一页</button>
+                    </div>
+                  </div>
+                </aside>
+
+                <section class="card repair-editor" aria-label="修复编辑器">
+                  <header class="repair-head">
+                    <div class="repair-title">
+                      <div class="repair-kicker">字迹 #{{ repair.active?.id || '—' }}<template v-if="repair.active?.repair_count"> · 已修复 {{ repair.active.repair_count }} 次</template></div>
+                      <h2>{{ repair.active ? `${repair.active.char} · ${repair.active.style || '书体未标注'}` : '选择一个字迹' }}</h2>
+                      <p>{{ repair.active ? `${repair.active.author || '佚名'} · ${repair.active.dynasty || '—'} · ${repair.active.source_title || '无出处'}` : '在左侧列表中选择字迹，然后使用智能补洞或笔刷修补' }}</p>
+                    </div>
+                    <div class="repair-head-actions">
+                      <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" :class="{ 'is-on': repair.showOriginal }" @click="toggleOriginal">
+                        <svg class="i i-sm"><use href="#i-eye"/></svg>{{ repair.showOriginal ? '隐藏原图' : '对比原图' }}
+                      </button>
+                      <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId || repair.loadingImage" @click="reloadRepair">重新载入</button>
+                      <button class="btn btn-danger-quiet btn-sm" type="button" :disabled="!repair.active?.repaired || repair.saving" @click="restoreRepair">还原原图</button>
+                      <button class="btn btn-primary btn-sm" type="button" :disabled="!repair.activeId || !repair.dirty || repair.saving" @click="saveRepair">{{ repair.saving ? '保存中…' : '保存修复' }}</button>
+                    </div>
+                  </header>
+
+                  <div class="repair-tools">
+                    <div class="seg" role="group" aria-label="画笔工具">
+                      <button class="seg-btn" :class="{ on: repair.tool === 'brush' }" type="button" @click="repair.tool = 'brush'">补笔</button>
+                      <button class="seg-btn" :class="{ on: repair.tool === 'eraser' }" type="button" @click="repair.tool = 'eraser'">擦除</button>
+                    </div>
+                    <label class="repair-range">笔刷 <input v-model.number="repair.size" type="range" min="2" max="80" step="1" aria-label="笔刷粗细"><b>{{ repair.size }}px</b></label>
+                    <span class="repair-divider" aria-hidden="true"></span>
+                    <label class="repair-range">补洞上限 <input v-model.number="repair.maxHoleArea" type="range" min="4" max="400" step="4" aria-label="补洞面积上限"><b>{{ repair.maxHoleArea }}px</b></label>
+                    <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" @click="runAutoFill">智能补洞</button>
+                    <span class="repair-divider" aria-hidden="true"></span>
+                    <label class="repair-range">杂点上限 <input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" aria-label="杂点面积上限"><b>{{ repair.maxSpeckArea }}px</b></label>
+                    <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" @click="runRemoveSpecks">去除杂点</button>
+                    <span class="repair-divider" aria-hidden="true"></span>
+                    <button class="btn btn-ghost btn-sm" type="button" :disabled="!canUndo" @click="undoRepair">撤销</button>
+                    <button class="btn btn-ghost btn-sm" type="button" :disabled="!canRedo" @click="redoRepair">重做</button>
+                    <div class="repair-zoom">
+                      <button class="pg" type="button" aria-label="缩小" :disabled="!repair.activeId" @click="zoomRepair(-1)">−</button>
+                      <span class="repair-zoom-val">{{ Math.round(repair.zoom * 100) }}%</span>
+                      <button class="pg" type="button" aria-label="放大" :disabled="!repair.activeId" @click="zoomRepair(1)">+</button>
+                      <button class="pg" type="button" :disabled="!repair.activeId" @click="fitRepair">适应</button>
+                    </div>
+                  </div>
+
+                  <div ref="repairStageEl" class="repair-stage">
+                    <div class="repair-stage-inner">
+                      <div v-show="repair.activeId" class="repair-canvas-wrap">
+                        <canvas
+                          ref="repairCanvasEl"
+                          @pointerdown="onRepairPointerDown"
+                          @pointermove="onRepairPointerMove"
+                          @pointerup="onRepairPointerUp"
+                          @pointercancel="onRepairPointerUp"
+                          @pointerleave="onRepairPointerLeave"
+                          @contextmenu.prevent></canvas>
+                        <span class="repair-cursor" :style="brushCursorStyle" aria-hidden="true"></span>
+                        <img v-if="repair.showOriginal" class="repair-original" :src="repairOriginalUrl" alt="原图对比">
+                        <span v-if="repair.showOriginal" class="repair-original-tag">原图</span>
+                      </div>
+                      <div v-if="!repair.activeId" class="repair-placeholder">
+                        <svg class="i"><use href="#i-brush"/></svg>
+                        <p>选择左侧任意字迹开始修复</p>
+                        <span>透明底色可直接补笔；「智能补洞」只处理封闭小空洞，不会破坏口、日等大留白。</span>
+                      </div>
+                    </div>
+                    <div v-if="repair.loadingImage" class="repair-loading">正在载入图片…</div>
+                  </div>
+
+                  <footer class="repair-foot">
+                    <span class="repair-state-dot" :class="{ dirty: repair.dirty, clean: repair.activeId && !repair.dirty }" aria-hidden="true"></span>
+                    <span class="repair-status-text">{{ repair.status }}</span>
+                    <span v-if="repair.dirty" class="repair-unsaved">未保存</span>
+                    <span class="repair-hint">原图始终保留；保存后全站即时使用修复版本</span>
+                    <span v-if="repairCanvasSize.w" class="repair-dims">{{ repairCanvasSize.w }} × {{ repairCanvasSize.h }}</span>
+                  </footer>
+                </section>
+              </div>
             </section>
 
             <!-- users -->

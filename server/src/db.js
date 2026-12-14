@@ -105,6 +105,10 @@ export function initDb() {
     "ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE progress ADD COLUMN skip_reason TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE audit_logs ADD COLUMN actor_ip TEXT DEFAULT ''",
+    // 图片修复版本：原图始终保持不变，修复结果另存为独立文件，可随时还原
+    "ALTER TABLE images ADD COLUMN repair_file_name TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE images ADD COLUMN repair_updated_at TEXT DEFAULT ''",
+    "ALTER TABLE images ADD COLUMN repair_count INTEGER NOT NULL DEFAULT 0",
   ]) {
     try { db.exec(sql); } catch { /* column/table may already exist */ }
   }

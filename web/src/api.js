@@ -41,6 +41,7 @@ export const adminClient = makeClient(true);
 
 export const adminApi = {
   login: (d) => request('/api/admin/login', { method:'POST', body: JSON.stringify(d), admin:false }),
+  imgSession: () => request('/api/admin/img-session', { method:'POST', body: JSON.stringify({}), admin:true }),
   filters: () => request('/api/admin/filters', { admin:true }),
   overview: () => request('/api/admin/overview', { admin:true }),
   users: (q='') => request('/api/admin/users' + (q?`?${q}`:''), { admin:true }),
@@ -53,4 +54,41 @@ export const adminApi = {
   audits: (q='') => request('/api/admin/audits' + (q?`?${q}`:''), { admin:true }),
   exportUrl: (mode='masked') => `/api/admin/export.csv?mode=${encodeURIComponent(mode)}`,
   changePassword: (d) => request('/api/admin/change-password', { method:'POST', body: JSON.stringify(d), admin:true }),
+
+  // 图片修复
+  images: (q='') => request('/api/admin/images' + (q?`?${q}`:''), { admin:true }),
+  imageBlob: async (id, variant='current') => {
+    const token = getAdminToken();
+    const res = await fetch(`/api/admin/images/${id}/file?variant=${encodeURIComponent(variant)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const err = new Error(data.error || `图片加载失败(${res.status})`);
+      err.response = { status: res.status, data };
+      throw err;
+    }
+    return res.blob();
+  },
+  saveImageRepair: async (id, blob) => {
+    const token = getAdminToken();
+    const res = await fetch(`/api/admin/images/${id}/repair`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'image/png',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: blob,
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `保存失败(${res.status})`);
+      err.response = { status: res.status, data };
+      throw err;
+    }
+    return data;
+  },
+  restoreImageRepair: (id) => request(`/api/admin/images/${id}/repair`, { method:'DELETE', admin:true }),
 };

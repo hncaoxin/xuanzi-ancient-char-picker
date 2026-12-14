@@ -14,6 +14,8 @@ services:
       IMG_ACCEL: "1"
       IMG_URL_TTL: ${IMG_URL_TTL:-3600}
       IMG_SIGN_KEY: ${IMG_SIGN_KEY:-}
+      # 修复版本写入可持久化卷（原图目录只读）
+      REPAIR_DIR: /app/data/repairs
     volumes:
       - api_data:/app/data
       - ../../app/cache/img:/app/images:ro
