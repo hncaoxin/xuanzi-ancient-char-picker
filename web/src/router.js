@@ -10,7 +10,7 @@ const router = createRouter({
   routes: [
     { path: '/login', component: Login },
     { path: '/', component: Pick, meta: { auth: true } },
-    { path: '/admin', component: Admin },
+    { path: '/admin', alias: '/admin-app', component: Admin },
     { path: '/terms', component: Terms },
   ]
 })

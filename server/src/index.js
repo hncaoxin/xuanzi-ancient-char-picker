@@ -146,12 +146,9 @@ function parsePngInfo(buf) {
 }
 function readPngSize(file) {
   try {
-    const fd = fs.openSync(file, 'r');
-    const head = Buffer.alloc(33);
-    const n = fs.readSync(fd, head, 0, head.length, 0);
-    fs.closeSync(fd);
-    if (n < 33) return null;
-    return parsePngInfo(head);
+    // 必须读完整文件：pngStructureOk 要一直解析到 IEND，
+    // 只读 33 字节会导致所有合法 PNG 都被判为结构异常。
+    return parsePngInfo(fs.readFileSync(file));
   } catch {
     return null;
   }
