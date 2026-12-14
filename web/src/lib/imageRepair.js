@@ -307,3 +307,133 @@ export function removeSpecks(imageData, { maxArea = 8 } = {}) {
 
   return res
 }
+
+/**
+ * 按「覆盖率」重算主体轮廓边界像素，消除硬边锯齿（1px 抗锯齿）。
+ * - 只改轮廓 1px 范围：主体内部与背景保持原样，不做高斯模糊，不会柔化笔画。
+ * - 透明底：边界像素按覆盖率写 alpha，RGB 取邻近墨色，避免黑边/白边。
+ * - 浅底/暗底：边界像素按覆盖率在「局部墨色 ↔ 底色」之间插值。
+ * @param {ImageData} imageData
+ * @returns {{pixels:number}}
+ */
+export function smoothEdges(imageData) {
+  const res = { pixels: 0 }
+  if (!imageData || !imageData.data) return res
+  const { data, width, height } = imageData
+  if (!width || !height) return res
+  const total = width * height
+
+  const mode = detectMode(imageData)
+  // 核心主体遮罩：只取“确定是笔画”的像素，边界过渡交给覆盖率计算
+  const core = new Uint8Array(total)
+  for (let p = 0; p < total; p++) {
+    const i = p * 4
+    if (data[i + 3] < 16) { core[p] = 0; continue }
+    if (mode === 'transparent') core[p] = data[i + 3] >= 160 ? 1 : 0
+    else if (mode === 'light') core[p] = luma(data[i], data[i + 1], data[i + 2]) < 128 ? 1 : 0
+    else core[p] = luma(data[i], data[i + 1], data[i + 2]) >= 128 ? 1 : 0
+  }
+
+  // 覆盖率：对二值遮罩做双线性重建后，统计每个像素框内的平均覆盖率。
+  // 45° 锯齿会得到两侧各约 0.5 的过渡（真正平滑的对角线），
+  // 而水平/垂直的直边是“本来就直”的边，直接跳过，避免整条边被加一层灰（柔化）。
+  const S = total > 1500000 ? 2 : 4
+  const sub = []
+  for (let s = 0; s < S; s++) sub.push((s + 0.5) / S - 0.5)
+  const cov = new Uint8Array(total)
+  for (let y = 0; y < height; y++) {
+    const row = y * width
+    for (let x = 0; x < width; x++) {
+      const p = row + x
+      const v = core[p]
+      const l = p > 0 ? core[p - 1] : v
+      const r = p + 1 < total ? core[p + 1] : v
+      const u = y > 0 ? core[p - width] : v
+      const d = y < height - 1 ? core[p + width] : v
+      const lOut = l !== v, rOut = r !== v, uOut = u !== v, dOut = d !== v
+      if (!lOut && !rOut && !uOut && !dOut) continue // 内部或背景
+      // 只在左右或只在上下存在差异 → 轴对齐直边，不处理
+      if ((!uOut && !dOut) || (!lOut && !rOut)) continue
+      let acc = 0
+      for (let sy = 0; sy < S; sy++) {
+        const fy = y + sub[sy]
+        let y0 = Math.floor(fy)
+        let ty = fy - y0
+        if (y0 < 0) { y0 = 0; ty = 0 }
+        else if (y0 > height - 2) { y0 = Math.max(0, height - 2); ty = 1 }
+        const r0 = y0 * width
+        const r1 = Math.min(height - 1, y0 + 1) * width
+        for (let sx = 0; sx < S; sx++) {
+          const fx = x + sub[sx]
+          let x0 = Math.floor(fx)
+          let tx = fx - x0
+          if (x0 < 0) { x0 = 0; tx = 0 }
+          else if (x0 > width - 2) { x0 = Math.max(0, width - 2); tx = 1 }
+          const x1 = Math.min(width - 1, x0 + 1)
+          acc +=
+            core[r0 + x0] * (1 - tx) * (1 - ty) +
+            core[r0 + x1] * tx * (1 - ty) +
+            core[r1 + x0] * (1 - tx) * ty +
+            core[r1 + x1] * tx * ty
+        }
+      }
+      cov[p] = Math.round((acc / (S * S)) * 255)
+    }
+  }
+  const inv = 1 / 255
+
+  // 邻近墨色（核心遮罩内像素的平均 RGB），给新增的半透明像素上色
+  function inkNear(x, y) {
+    let r = 0, g = 0, b = 0, n = 0
+    for (let dy = -1; dy <= 1; dy++) {
+      const yy = y + dy
+      if (yy < 0 || yy >= height) continue
+      for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx
+        if (xx < 0 || xx >= width) continue
+        const q = yy * width + xx
+        if (!core[q]) continue
+        const i = q * 4
+        r += data[i]
+        g += data[i + 1]
+        b += data[i + 2]
+        n++
+      }
+    }
+    if (!n) return null
+    return [r / n, g / n, b / n]
+  }
+
+  const bg = mode === 'light' ? [255, 255, 255] : mode === 'dark' ? [0, 0, 0] : null
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width
+    for (let x = 0; x < width; x++) {
+      const p = row + x
+      const c = cov[p] * inv
+      // 只处理边界像素：完全在内 / 完全在外都保持原样
+      if (c <= 0.06 || c >= 0.94) continue
+      const i = p * 4
+      if (mode === 'transparent') {
+        const ink = inkNear(x, y)
+        if (!ink) continue
+        const a = Math.round(c * 255)
+        if (a === data[i + 3] && data[i] === Math.round(ink[0]) && data[i + 1] === Math.round(ink[1]) && data[i + 2] === Math.round(ink[2])) continue
+        data[i + 3] = a
+        data[i] = Math.round(ink[0])
+        data[i + 1] = Math.round(ink[1])
+        data[i + 2] = Math.round(ink[2])
+      } else {
+        const ink = inkNear(x, y)
+        if (!ink) continue
+        data[i] = Math.round(ink[0] * c + bg[0] * (1 - c))
+        data[i + 1] = Math.round(ink[1] * c + bg[1] * (1 - c))
+        data[i + 2] = Math.round(ink[2] * c + bg[2] * (1 - c))
+        data[i + 3] = 255
+      }
+      res.pixels++
+    }
+  }
+
+  return res
+}

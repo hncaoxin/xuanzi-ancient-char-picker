@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { adminApi, getAdminToken, setAdminToken, clearAdminToken } from '../api'
-import { autoFillHoles, removeSpecks, detectMode } from '../lib/imageRepair'
+import { autoFillHoles, removeSpecks, smoothEdges, detectMode } from '../lib/imageRepair'
 
 const PAGE_META = {
   overview: { title: '数据总览', sub: '字库、选票、用户与审计的实时概览', crumb: '总览' },
@@ -71,6 +71,10 @@ const repair = ref({
 })
 const repairCanvasEl = ref(null)
 const repairStageEl = ref(null)
+const repairMenuOpen = ref(false)
+const spaceHeld = ref(false)
+const panning = ref(false)
+let panStart = null
 const repairHist = ref({ undo: 0, redo: 0 })
 const repairCanvasSize = ref({ w: 0, h: 0 })
 const repairCursor = ref({ show: false, x: 0, y: 0, d: 0 })
@@ -83,6 +87,8 @@ let painting = false
 let lastPaintPt = null
 let originalObjectUrl = ''
 let repairTimer = null
+let repairRO = null
+let repairFitRaf = 0
 
 const userDrawerEl = ref(null)
 const auditDrawerEl = ref(null)
@@ -178,7 +184,6 @@ function toast(msg) {
 }
 
 /* ---------- derived ---------- */
-const meta = computed(() => PAGE_META[page.value] || PAGE_META.overview)
 const userPages = computed(() => Math.max(1, Math.ceil((users.value.total || 0) / (users.value.pageSize || 1))))
 const selPages = computed(() => Math.max(1, Math.ceil((sels.value.total || 0) / (sels.value.pageSize || 1))))
 const auditPages = computed(() => Math.max(1, Math.ceil((audits.value.total || 0) / (audits.value.pageSize || 1))))
@@ -476,7 +481,7 @@ function goPage(p) {
   exportOpen.value = false
   if (p === 'overview') loadOverview()
   else if (p === 'analytics') loadAnalytics()
-  else if (p === 'repair') { loadRepairImages(repair.value.page); nextTick(() => { if (repair.value.fit) fitRepair() }) }
+  else if (p === 'repair') { loadRepairImages(repair.value.page); nextTick(() => requestAnimationFrame(() => { if (repair.value.fit) fitRepair() })) }
   else if (p === 'users') loadUsers(1)
   else if (p === 'selections') loadSelections(1)
   else if (p === 'audits') loadAudits(1)
@@ -674,12 +679,17 @@ function applyRepairZoom() {
 function fitRepair() {
   if (!repairCanvas || !repairStageEl.value) return
   const stage = repairStageEl.value
-  const availW = Math.max(60, stage.clientWidth - 40)
-  const availH = Math.max(60, stage.clientHeight - 40)
-  const z = Math.min(availW / repairCanvas.width, availH / repairCanvas.height)
-  repair.value.zoom = Math.max(0.1, Math.min(z, 4))
+  // 扣掉 stage-inner 的 16px 内边距与 2px 余量，确保整张图完整可见、不出现滚动条
+  const availW = Math.max(40, stage.clientWidth - 36)
+  const availH = Math.max(40, stage.clientHeight - 36)
+  // 只用到 90% 的可用空间：四周留出可点击的空白，贴边笔画才画得到
+  const z = Math.min(availW / repairCanvas.width, availH / repairCanvas.height) * 0.9
+  // 向下取整到千分位，避免四舍五入造成 1px 溢出而被裁切
+  repair.value.zoom = Math.max(0.05, Math.floor(Math.min(z, 4) * 1000) / 1000)
   repair.value.fit = true
   applyRepairZoom()
+  stage.scrollLeft = 0
+  stage.scrollTop = 0
 }
 // 缩放以画布上一个锚点为基准，保证该点在视口内不漂移。
 // anchor: { cx, cy } 为画布内相对坐标 0~1，{ clientX, clientY } 为当前视口坐标。
@@ -711,9 +721,18 @@ function zoomRepair(dir) {
   setRepairZoom(repair.value.zoom * (dir > 0 ? 1.25 : 0.8))
 }
 function onRepairWheel(ev) {
-  if (!repair.value.activeId || !repairCanvas) return
-  // Ctrl/⌘ + 滚轮缩放；普通滚轮保持原生滚动，避免误缩放
-  if (!(ev.ctrlKey || ev.metaKey)) return
+  if (!repair.value.activeId || !repairCanvas || !repairStageEl.value) return
+  const stage = repairStageEl.value
+  // 不同设备 deltaMode 的行/页单位换算成像素
+  const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? Math.max(120, stage.clientHeight) : 1
+  // Shift + 滚轮：横向平移；Alt + 滚轮：纵向平移（不想缩放时用）
+  if ((ev.shiftKey || ev.altKey) && !(ev.ctrlKey || ev.metaKey)) {
+    ev.preventDefault()
+    if (ev.shiftKey) stage.scrollLeft += (ev.deltaY || ev.deltaX) * unit
+    else stage.scrollTop += ev.deltaY * unit
+    return
+  }
+  // 普通滚轮 / Ctrl / ⌘ / 触控板捏合：以光标为锚点缩放
   ev.preventDefault()
   const rect = repairCanvas.getBoundingClientRect()
   const cx = (ev.clientX - rect.left) / Math.max(1, rect.width)
@@ -724,6 +743,44 @@ function onRepairWheel(ev) {
     clientX: ev.clientX,
     clientY: ev.clientY,
   })
+}
+// 平移：空格 + 左键拖动、或中键拖动；不干扰补笔/擦除
+function stagePanStart(ev) {
+  if (!repair.value.activeId || !repairStageEl.value) return false
+  const middle = ev.button === 1
+  const spaceLeft = ev.button === 0 && spaceHeld.value
+  if (!middle && !spaceLeft) return false
+  ev.preventDefault()
+  panning.value = true
+  panStart = {
+    x: ev.clientX,
+    y: ev.clientY,
+    sl: repairStageEl.value.scrollLeft,
+    st: repairStageEl.value.scrollTop,
+    id: ev.pointerId,
+  }
+  try { repairStageEl.value.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+  return true
+}
+function onStagePointerDown(ev) { stagePanStart(ev) }
+function onStagePointerMove(ev) {
+  if (!panning.value || !panStart || !repairStageEl.value) return
+  ev.preventDefault()
+  repairStageEl.value.scrollLeft = panStart.sl - (ev.clientX - panStart.x)
+  repairStageEl.value.scrollTop = panStart.st - (ev.clientY - panStart.y)
+}
+function onStagePointerUp(ev) {
+  if (!panning.value) return
+  panning.value = false
+  const id = panStart?.id
+  panStart = null
+  if (id != null) {
+    try { repairStageEl.value?.releasePointerCapture?.(id) } catch { /* ignore */ }
+  }
+}
+// 中键在部分浏览器会触发自动滚动，这里连同 auxclick 一起拦掉
+function onStageMouseDown(ev) {
+  if (ev.button === 1 || (ev.button === 0 && spaceHeld.value)) ev.preventDefault()
 }
 async function openRepair(item, { force = false } = {}) {
   if (!item?.id) return
@@ -765,6 +822,8 @@ async function openRepair(item, { force = false } = {}) {
     repair.value.status = `已载入 ${bw}×${bh}，可使用「智能补洞」或笔刷`
     await nextTick()
     fitRepair()
+    // 图片切换后布局/滚动条可能还在收敛，下一帧再按整图适配一次
+    requestAnimationFrame(() => { if (repair.value.activeId && repair.value.fit) fitRepair() })
   } catch (e) {
     if (!handleUnauthorized(e)) toast('载入失败：' + e.message)
   } finally {
@@ -830,6 +889,7 @@ function hardPaint(a, b, fill) {
 function paintDot(p) { hardPaint(p, p, brushFill()) }
 function paintLine(a, b) { hardPaint(a, b, brushFill()) }
 function onRepairPointerDown(ev) {
+  if (spaceHeld.value) return
   if (!repairCtx || !repair.value.activeId || ev.button !== 0) return
   if (repair.value.active && repair.value.active.enabled === 0) { toast('该图片已移出选字库，恢复后才能编辑'); return }
   if (!snapshotRepair()) return
@@ -906,6 +966,21 @@ function runRemoveSpecks() {
   repairCtx.putImageData(img, 0, 0)
   repair.value.dirty = true
   repair.value.status = `已去除 ${stats.removed} 个杂点 / ${stats.removedPixels} 像素`
+  toast(repair.value.status)
+}
+function runSmoothEdges() {
+  if (!repairCtx) return
+  if (!snapshotRepair()) return
+  const img = repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height)
+  const stats = smoothEdges(img)
+  if (!stats.pixels) {
+    repairUndo.pop(); updateRepairHist()
+    toast('边缘已经很干净，无需平滑')
+    return
+  }
+  repairCtx.putImageData(img, 0, 0)
+  repair.value.dirty = true
+  repair.value.status = `已平滑 ${stats.pixels} 个边缘像素（仅轮廓抗锯齿）`
   toast(repair.value.status)
 }
 async function reloadRepair() {
@@ -1122,17 +1197,50 @@ async function changeAdminPassword() {
 /* ---------- global listeners ---------- */
 function onDocClick(e) {
   if (exportOpen.value && exportWrap.value && !exportWrap.value.contains(e.target)) exportOpen.value = false
+  // 更多菜单内的点击都带了 .stop，走到这里的都是外部点击
+  if (repairMenuOpen.value) repairMenuOpen.value = false
 }
 function onKey(e) {
   if (e.key === 'Escape') {
     exportOpen.value = false
+    repairMenuOpen.value = false
     railOpen.value = false
   }
+  if (page.value !== 'repair') return
+  const t = e.target
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  if (e.ctrlKey || e.metaKey) {
+    const k = e.key.toLowerCase()
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); undoRepair() }
+    else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redoRepair() }
+    else if (k === 's') { e.preventDefault(); if (repair.value.dirty && !repair.value.saving) saveRepair() }
+    return
+  }
+  if (e.key === '[' || e.key === ']') {
+    e.preventDefault()
+    const next = repair.value.size + (e.key === ']' ? 4 : -4)
+    repair.value.size = Math.max(2, Math.min(80, next))
+    return
+  }
+  // 空格：按住即进入拖拽平移（避免页面滚动与按钮被激活）
+  if (e.code === 'Space' || e.key === ' ') {
+    e.preventDefault()
+    spaceHeld.value = true
+  }
+}
+function onKeyUp(e) {
+  if (e.code === 'Space' || e.key === ' ') spaceHeld.value = false
+}
+function onBlurWindow() {
+  spaceHeld.value = false
+  if (panning.value) { panning.value = false; panStart = null }
 }
 
 onMounted(async () => {
   document.addEventListener('click', onDocClick)
   window.addEventListener('keydown', onKey)
+  window.addEventListener('keyup', onKeyUp)
+  window.addEventListener('blur', onBlurWindow)
   window.addEventListener('resize', onRepairResize)
   if (authed.value) {
     // 服务重启会让内存里的图片会话失效，先用现有管理员 token 补发 cookie，避免缩略图 403
@@ -1140,11 +1248,25 @@ onMounted(async () => {
     await Promise.all([loadFilters(), loadOverview()])
   }
   booting.value = false
+  await nextTick()
+  // 舞台尺寸变化（侧栏收起、窗口缩放、分页高度变化）时保持整图完整可见
+  if (repairStageEl.value && typeof ResizeObserver !== 'undefined') {
+    repairRO = new ResizeObserver(() => {
+      if (page.value !== 'repair' || !repair.value.activeId || !repair.value.fit) return
+      cancelAnimationFrame(repairFitRaf)
+      repairFitRaf = requestAnimationFrame(() => { if (repair.value.fit) fitRepair() })
+    })
+    repairRO.observe(repairStageEl.value)
+  }
 })
 onUnmounted(() => {
   document.removeEventListener('click', onDocClick)
   window.removeEventListener('keydown', onKey)
+  window.removeEventListener('keyup', onKeyUp)
+  window.removeEventListener('blur', onBlurWindow)
   window.removeEventListener('resize', onRepairResize)
+  if (repairRO) { repairRO.disconnect(); repairRO = null }
+  cancelAnimationFrame(repairFitRaf)
   clearTimeout(userTimer)
   clearTimeout(selTimer)
   clearTimeout(auditTimer)
@@ -1167,6 +1289,12 @@ onUnmounted(() => {
       <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></symbol>
       <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="i-eraser" viewBox="0 0 24 24"><path d="m15.5 3.5 5 5-8.2 8.2a2.2 2.2 0 0 1-3.1 0l-3.4-3.4a2.2 2.2 0 0 1 0-3.1l9.7-6.7Z"/><path d="m8.5 6.5 9 9"/><path d="M4 21h16"/></symbol>
+      <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 7 4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 6 6"/></symbol>
+      <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 7 5 5-5 5"/><path d="M20 12h-9a6 6 0 0 0-6 6"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.1" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-restore" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 5v6h6"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/></symbol>
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
       <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
       <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 20h18L12 4Z"/><path d="M12 10v5"/><circle cx="12" cy="17.6" r=".6"/></symbol>
@@ -1203,7 +1331,7 @@ onUnmounted(() => {
     </div>
 
     <template v-else>
-      <div class="shell">
+      <div class="shell" :class="{ 'fit-repair': page === 'repair' }">
         <aside class="rail" aria-label="后台导航">
           <div class="rail-head">
             <button class="brand" type="button" @click="goPage('overview')">
@@ -1234,6 +1362,16 @@ onUnmounted(() => {
               <span class="avatar">{{ initials(me?.username) }}</span>
               <div><b>{{ me?.username || 'admin' }}</b><span>管理员</span></div>
             </div>
+            <button class="rail-link" type="button" @click="refreshPage"><svg class="i i-sm"><use href="#i-refresh"/></svg>刷新数据</button>
+            <div ref="exportWrap" class="menu-wrap">
+              <button class="rail-link" type="button" aria-haspopup="menu" :aria-expanded="exportOpen" @click.stop="exportOpen = !exportOpen">
+                <svg class="i i-sm"><use href="#i-download"/></svg>导出选票<svg class="i i-sm rail-chev"><use href="#i-chev"/></svg>
+              </button>
+              <div v-if="exportOpen" class="menu rail-menu" role="menu" @click.stop>
+                <button role="menuitem" type="button" @click="runExport('masked')"><b>脱敏导出</b><span>隐去账号与 IP，适合对外分享</span></button>
+                <button role="menuitem" type="button" @click="runExport('full')"><b>完整导出</b><span>含全部字段，仅限内部使用</span></button>
+              </div>
+            </div>
             <a class="rail-link" href="/" target="_blank" rel="noopener"><svg class="i i-sm"><use href="#i-out"/></svg>查看选字端</a>
             <button class="rail-link" type="button" @click="logout"><svg class="i i-sm"><use href="#i-shield"/></svg>退出登录</button>
             <div class="rail-ver">v1.4.2</div>
@@ -1241,26 +1379,7 @@ onUnmounted(() => {
         </aside>
 
         <main class="main">
-          <header class="topbar">
-            <button class="icon-btn rail-btn" type="button" aria-label="展开导航" @click="railOpen = true"><svg class="i"><use href="#i-menu"/></svg></button>
-            <div class="crumb">
-              <div class="crumb-line"><span>管理后台</span><span class="sep">/</span><span>{{ meta.crumb }}</span></div>
-              <h1 class="page-title">{{ meta.title }}</h1>
-              <p class="page-sub">{{ meta.sub }}</p>
-            </div>
-            <div class="topbar-actions">
-              <button class="icon-btn ring" type="button" aria-label="刷新数据" title="刷新" @click="refreshPage"><svg class="i i-sm"><use href="#i-refresh"/></svg></button>
-              <div ref="exportWrap" class="menu-wrap">
-                <button class="btn btn-quiet btn-sm" type="button" aria-haspopup="menu" :aria-expanded="exportOpen" @click="exportOpen = !exportOpen">
-                  <svg class="i i-sm"><use href="#i-download"/></svg><span class="btn-label">导出</span><svg class="i i-sm"><use href="#i-chev"/></svg>
-                </button>
-                <div v-if="exportOpen" class="menu" role="menu">
-                  <button role="menuitem" type="button" @click="runExport('masked')"><b>脱敏导出</b><span>隐去账号与 IP，适合对外分享</span></button>
-                  <button role="menuitem" type="button" @click="runExport('full')"><b>完整导出</b><span>含全部字段，仅限内部使用</span></button>
-                </div>
-              </div>
-            </div>
-          </header>
+          <button class="rail-fab" type="button" aria-label="展开导航" @click="railOpen = true"><svg class="i"><use href="#i-menu"/></svg></button>
 
           <div class="content">
             <!-- overview -->
@@ -1574,42 +1693,51 @@ onUnmounted(() => {
             </section>
 
             <!-- repair -->
-            <section v-show="page === 'repair'" class="view" aria-label="图片修复">
-              <div class="toolbar">
+            <section v-show="page === 'repair'" class="view repair-view" aria-label="图片修复">
+              <div class="toolbar repair-filterbar">
                 <div class="search"><svg class="i i-sm"><use href="#i-search"/></svg><input v-model="repair.q" type="search" placeholder="搜索字、作者、朝代或来源" aria-label="搜索字迹" @input="onRepairSearch"></div>
-                <select v-model="repair.char" class="select" aria-label="按字筛选" @change="applyRepairFilter">
-                  <option value="">全部字</option>
-                  <option v-for="c in filterOptions.chars" :key="c" :value="c">{{ c }}</option>
-                </select>
-                <select v-model="repair.style" class="select" aria-label="按书体筛选" @change="applyRepairFilter">
-                  <option value="">全部书体</option>
-                  <option v-for="s in filterOptions.styles" :key="s" :value="s">{{ s }}</option>
-                </select>
-                <select v-model="repair.state" class="select" aria-label="按修复状态筛选" @change="applyRepairFilter">
-                  <option value="">全部状态</option>
-                  <option value="pending">未修复</option>
-                  <option value="repaired">已修复</option>
-                  <option value="removed">已移除</option>
-                </select>
+                <div class="repair-filters">
+                  <select v-model="repair.char" class="select" aria-label="按字筛选" @change="applyRepairFilter">
+                    <option value="">全部字</option>
+                    <option v-for="c in filterOptions.chars" :key="c" :value="c">{{ c }}</option>
+                  </select>
+                  <select v-model="repair.style" class="select" aria-label="按书体筛选" @change="applyRepairFilter">
+                    <option value="">全部书体</option>
+                    <option v-for="s in filterOptions.styles" :key="s" :value="s">{{ s }}</option>
+                  </select>
+                  <select v-model="repair.state" class="select" aria-label="按修复状态筛选" @change="applyRepairFilter">
+                    <option value="">全部状态</option>
+                    <option value="pending">未修复</option>
+                    <option value="repaired">已修复</option>
+                    <option value="removed">已移除</option>
+                  </select>
+                </div>
                 <span class="tool-count">共 {{ fmt(repair.total) }} 张</span>
                 <span class="size">每页<select v-model.number="repair.pageSize" class="select" aria-label="每页张数" @change="changeRepairPageSize"><option :value="12">12</option><option :value="24">24</option><option :value="36">36</option></select></span>
               </div>
 
               <div class="repair-layout">
                 <aside class="card repair-list" aria-label="字迹列表">
+                  <header class="repair-list-head">
+                    <span class="repair-list-title">字迹库</span>
+                  </header>
                   <div class="repair-list-scroll">
                     <button
                       v-for="it in repair.items" :key="it.id" type="button"
-                      class="repair-item" :class="{ on: repair.activeId === it.id }"
+                      class="repair-item" :class="{ on: repair.activeId === it.id, removed: !it.enabled }"
+                      :aria-current="repair.activeId === it.id ? 'true' : undefined"
                       @click="openRepair(it)">
                       <span class="repair-thumb"><img :src="it.url" alt="" loading="lazy" decoding="async"></span>
                       <span class="repair-meta">
-                        <b>{{ it.char }}</b>
-                        <span>{{ it.style || '书体未标注' }} · {{ it.author || '佚名' }}</span>
-                        <span>{{ it.dynasty || '—' }} · {{ it.source_title || '无出处' }}</span>
+                        <span class="repair-meta-line">
+                          <b>{{ it.char }}</b>
+                          <i v-if="it.style" class="repair-style">{{ it.style }}</i>
+                          <i v-if="it.repaired && it.enabled" class="repair-dot" title="已有修复版本" aria-label="已修复"></i>
+                        </span>
+                        <span class="repair-meta-sub">{{ it.author || '佚名' }}<template v-if="it.dynasty"> · {{ it.dynasty }}</template></span>
+                        <span class="repair-meta-sub is-faint">{{ it.source_title || '无出处' }}</span>
                       </span>
                       <span v-if="!it.enabled" class="repair-flag is-removed" title="已移出选字库">已移除</span>
-                      <span v-else-if="it.repaired" class="repair-flag" title="已有修复版本">已修复</span>
                     </button>
                     <div v-if="!repair.items.length" class="empty">{{ repair.loading ? '加载中…' : '没有匹配的字迹' }}</div>
                   </div>
@@ -1626,47 +1754,95 @@ onUnmounted(() => {
                 <section class="card repair-editor" aria-label="修复编辑器">
                   <header class="repair-head">
                     <div class="repair-title">
-                      <div class="repair-kicker">字迹 #{{ repair.active?.id || '—' }}<template v-if="repair.active?.repair_count"> · 已修复 {{ repair.active.repair_count }} 次</template></div>
-                      <h2>{{ repair.active ? `${repair.active.char} · ${repair.active.style || '书体未标注'}` : '选择一个字迹' }}</h2>
-                      <p>{{ repair.active ? `${repair.active.author || '佚名'} · ${repair.active.dynasty || '—'} · ${repair.active.source_title || '无出处'}` : '在左侧列表中选择字迹，然后使用智能补洞或笔刷修补' }}</p>
+                      <div class="repair-kicker">
+                        <span>字迹 #{{ repair.active?.id || '—' }}<template v-if="repair.active?.repair_count"> · 已修复 {{ repair.active.repair_count }} 次</template></span>
+                        <span v-if="repair.active && repair.active.enabled === 0" class="repair-removed-tag">已移出选字库</span>
+                      </div>
+                      <div class="repair-title-line">
+                        <span v-if="repair.active" class="repair-char" aria-hidden="true">{{ repair.active.char }}</span>
+                        <div class="repair-heading">
+                          <h2>{{ repair.active ? (repair.active.style || '书体未标注') : '选择一个字迹' }}</h2>
+                          <p>{{ repair.active ? `${repair.active.author || '佚名'} · ${repair.active.dynasty || '—'} · ${repair.active.source_title || '无出处'}` : '从左侧字迹库选择图片，即可开始补笔或擦除' }}</p>
+                        </div>
+                      </div>
                     </div>
                     <div class="repair-head-actions">
-                      <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" :class="{ 'is-on': repair.showOriginal }" @click="toggleOriginal">
+                      <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" :class="{ 'is-on': repair.showOriginal }" :aria-pressed="repair.showOriginal" @click="toggleOriginal">
                         <svg class="i i-sm"><use href="#i-eye"/></svg>{{ repair.showOriginal ? '隐藏原图' : '对比原图' }}
                       </button>
-                      <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId || repair.loadingImage" @click="reloadRepair">重新载入</button>
-                      <button class="btn btn-danger-quiet btn-sm" type="button" :disabled="!repair.active?.repaired || repair.saving" @click="restoreRepair">还原原图</button>
-                      <button v-if="repair.active && repair.active.enabled === 0" class="btn btn-quiet btn-sm" type="button" :disabled="repair.saving" @click="restoreRemovedImage">恢复图片</button>
-                      <button v-else class="btn btn-danger-quiet btn-sm" type="button" :disabled="!repair.activeId || repair.saving" @click="deleteRepairImage">删除图片</button>
                       <button class="btn btn-primary btn-sm" type="button" :disabled="!repair.activeId || !repair.dirty || repair.saving" @click="saveRepair">{{ repair.saving ? '保存中…' : '保存修复' }}</button>
+                      <div class="menu-wrap">
+                        <button class="btn btn-quiet btn-sm repair-more" type="button" aria-haspopup="menu" :aria-expanded="repairMenuOpen" @click.stop="repairMenuOpen = !repairMenuOpen">
+                          更多<svg class="i i-sm"><use href="#i-chev"/></svg>
+                        </button>
+                        <div v-if="repairMenuOpen" class="menu repair-menu" role="menu" @click.stop>
+                          <button role="menuitem" type="button" :disabled="!repair.activeId || repair.loadingImage" @click="repairMenuOpen = false; reloadRepair()">
+                            <b>重新载入</b><span>丢弃未保存修改，重新读取服务器图片</span>
+                          </button>
+                          <button role="menuitem" type="button" :disabled="!repair.active?.repaired || repair.saving" @click="repairMenuOpen = false; restoreRepair()">
+                            <b>还原原图</b><span>删除修复版本，恢复使用原始图片</span>
+                          </button>
+                          <span class="menu-sep" aria-hidden="true"></span>
+                          <button v-if="!repair.active || repair.active.enabled !== 0" class="is-danger" role="menuitem" type="button" :disabled="!repair.activeId || repair.saving" @click="repairMenuOpen = false; deleteRepairImage()">
+                            <b>删除图片</b><span>移出选字库，可在「已移除」中恢复</span>
+                          </button>
+                          <button v-else role="menuitem" type="button" :disabled="repair.saving" @click="repairMenuOpen = false; restoreRemovedImage()">
+                            <b>恢复图片</b><span>重新放回选字库</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </header>
 
                   <div class="repair-tools">
-                    <div class="seg" role="group" aria-label="画笔工具">
-                      <button class="seg-btn" :class="{ on: repair.tool === 'brush' }" type="button" @click="repair.tool = 'brush'">补笔</button>
-                      <button class="seg-btn" :class="{ on: repair.tool === 'eraser' }" type="button" @click="repair.tool = 'eraser'">擦除</button>
+                    <div class="tool-cluster">
+                      <span class="tool-label">笔刷</span>
+                      <div class="tool-row">
+                        <div class="tool-seg" role="group" aria-label="画笔工具">
+                          <button class="tool-btn" :class="{ on: repair.tool === 'brush' }" type="button" @click="repair.tool = 'brush'">
+                            <svg class="i i-sm"><use href="#i-brush"/></svg>补笔
+                          </button>
+                          <button class="tool-btn" :class="{ on: repair.tool === 'eraser' }" type="button" @click="repair.tool = 'eraser'">
+                            <svg class="i i-sm"><use href="#i-eraser"/></svg>擦除
+                          </button>
+                        </div>
+                        <input v-model.number="repair.size" class="tool-range" type="range" min="2" max="80" step="1" aria-label="笔刷粗细">
+                        <b class="tool-value">{{ repair.size }}px</b>
+                        <div class="brush-presets" role="group" aria-label="笔刷预设">
+                          <button v-for="p in [6, 12, 20, 32, 48]" :key="p" type="button" :class="{ on: repair.size === p }" :title="`${p} 像素笔刷`" @click="repair.size = p">{{ p }}</button>
+                        </div>
+                      </div>
                     </div>
-                    <label class="repair-range">笔刷 <input v-model.number="repair.size" type="range" min="2" max="80" step="1" aria-label="笔刷粗细"><b>{{ repair.size }}px</b></label>
-                    <span class="repair-divider" aria-hidden="true"></span>
-                    <label class="repair-range">补洞上限 <input v-model.number="repair.maxHoleArea" type="range" min="4" max="400" step="4" aria-label="补洞面积上限"><b>{{ repair.maxHoleArea }}px</b></label>
-                    <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" @click="runAutoFill">智能补洞</button>
-                    <span class="repair-divider" aria-hidden="true"></span>
-                    <label class="repair-range">杂点上限 <input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" aria-label="杂点面积上限"><b>{{ repair.maxSpeckArea }}px</b></label>
-                    <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" @click="runRemoveSpecks">去除杂点</button>
-                    <span class="repair-divider" aria-hidden="true"></span>
-                    <button class="btn btn-ghost btn-sm" type="button" :disabled="!canUndo" @click="undoRepair">撤销</button>
-                    <button class="btn btn-ghost btn-sm" type="button" :disabled="!canRedo" @click="redoRepair">重做</button>
-                    <div class="repair-zoom">
-                      <button class="pg" type="button" aria-label="缩小" :disabled="!repair.activeId" @click="zoomRepair(-1)">−</button>
-                      <span class="repair-zoom-val">{{ Math.round(repair.zoom * 100) }}%</span>
-                      <button class="pg" type="button" aria-label="放大" :disabled="!repair.activeId" @click="zoomRepair(1)">+</button>
-                      <button class="pg" type="button" :disabled="!repair.activeId" @click="fitRepair">适应</button>
-                      <button class="pg" type="button" :disabled="!repair.activeId" @click="setRepairZoom(1)">1:1</button>
+                    <div class="tool-cluster">
+                      <span class="tool-label">智能修补</span>
+                      <div class="tool-row">
+                        <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" @click="runAutoFill">智能补洞</button>
+                        <label class="tool-mini">上限<input v-model.number="repair.maxHoleArea" type="range" min="4" max="400" step="4" aria-label="补洞面积上限"><b>{{ repair.maxHoleArea }}</b></label>
+                        <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" title="按覆盖率重算轮廓 1px 边界像素，消除锯齿但不模糊笔画" @click="runSmoothEdges">消锯齿</button>
+                        <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" @click="runRemoveSpecks">去除杂点</button>
+                        <label class="tool-mini">上限<input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" aria-label="杂点面积上限"><b>{{ repair.maxSpeckArea }}</b></label>
+                      </div>
+                    </div>
+                    <div class="tool-cluster">
+                      <span class="tool-label">历史</span>
+                      <div class="tool-row">
+                        <button class="icon-btn ring" type="button" :disabled="!canUndo" title="撤销（Ctrl+Z）" aria-label="撤销" @click="undoRepair"><svg class="i i-sm"><use href="#i-undo"/></svg></button>
+                        <button class="icon-btn ring" type="button" :disabled="!canRedo" title="重做（Ctrl+Shift+Z）" aria-label="重做" @click="redoRepair"><svg class="i i-sm"><use href="#i-redo"/></svg></button>
+                      </div>
                     </div>
                   </div>
 
-                  <div ref="repairStageEl" class="repair-stage" @wheel="onRepairWheel">
+                  <div
+                    ref="repairStageEl"
+                    class="repair-stage"
+                    :class="{ 'pan-ready': spaceHeld && repair.activeId, 'is-panning': panning }"
+                    @wheel="onRepairWheel"
+                    @pointerdown="onStagePointerDown"
+                    @pointermove="onStagePointerMove"
+                    @pointerup="onStagePointerUp"
+                    @pointercancel="onStagePointerUp"
+                    @mousedown="onStageMouseDown"
+                    @auxclick.prevent>
                     <div class="repair-stage-inner">
                       <div v-show="repair.activeId" class="repair-canvas-wrap" :class="{ crisp: repair.zoom >= 1 }">
                         <canvas
@@ -1684,9 +1860,10 @@ onUnmounted(() => {
                       <div v-if="!repair.activeId" class="repair-placeholder">
                         <svg class="i"><use href="#i-brush"/></svg>
                         <p>选择左侧任意字迹开始修复</p>
-                        <span>透明底色可直接补笔；「智能补洞」只处理封闭小空洞，不会破坏口、日等大留白。Ctrl/⌘ + 滚轮可缩放，缩放后像素为硬边显示。</span>
+                        <span>透明底色可直接补笔；「智能补洞」只处理封闭小空洞，不会破坏口、日等大留白。图像默认整张完整显示：滚轮缩放，按住空格或中键拖动平移。</span>
                       </div>
                     </div>
+                    <span v-if="repair.activeId && !repair.loadingImage" class="repair-navhint" aria-hidden="true">滚轮缩放 · 空格/中键拖动平移</span>
                     <div v-if="repair.loadingImage" class="repair-loading">正在载入图片…</div>
                   </div>
 
@@ -1694,8 +1871,15 @@ onUnmounted(() => {
                     <span class="repair-state-dot" :class="{ dirty: repair.dirty, clean: repair.activeId && !repair.dirty }" aria-hidden="true"></span>
                     <span class="repair-status-text">{{ repair.status }}</span>
                     <span v-if="repair.dirty" class="repair-unsaved">未保存</span>
-                    <span class="repair-hint">原图始终保留；保存后全站即时使用修复版本</span>
+                    <span class="repair-foot-hint">原图始终保留 · 保存后全站即时生效</span>
                     <span v-if="repairCanvasSize.w" class="repair-dims">{{ repairCanvasSize.w }} × {{ repairCanvasSize.h }}</span>
+                    <div v-if="repair.activeId" class="repair-zoom">
+                      <button class="pg" type="button" aria-label="缩小" @click="zoomRepair(-1)">−</button>
+                      <span class="repair-zoom-val">{{ Math.round(repair.zoom * 100) }}%</span>
+                      <button class="pg" type="button" aria-label="放大" @click="zoomRepair(1)">+</button>
+                      <button class="pg" type="button" title="整图完整显示" @click="fitRepair">适应</button>
+                      <button class="pg" type="button" title="按原始像素显示" @click="setRepairZoom(1)">1:1</button>
+                    </div>
                   </footer>
                 </section>
               </div>
