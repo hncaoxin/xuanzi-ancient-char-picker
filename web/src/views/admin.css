@@ -539,6 +539,8 @@ select.select {
 .repair-stage-inner { width: max-content; min-width: 100%; height: max-content; min-height: 100%; display: flex; align-items: center; justify-content: center; padding: 18px; }
 .repair-canvas-wrap { position: relative; display: inline-block; line-height: 0; box-shadow: 0 0 0 1px rgba(29, 27, 24, .08), 0 2px 12px rgba(29, 27, 24, .08); }
 .repair-canvas-wrap canvas { display: block; touch-action: none; cursor: crosshair; }
+.repair-canvas-wrap.crisp canvas { image-rendering: pixelated; }
+.repair-flag.is-removed { color: var(--ink-3); background: var(--surface-3); border-color: var(--line); }
 .repair-cursor { position: absolute; border: 1px solid var(--ink); border-radius: 50%; pointer-events: none; transform: translate(-50%, -50%); box-shadow: 0 0 0 1px rgba(255, 255, 255, .6); }
 .repair-original { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #fff; }
 .repair-original-tag { position: absolute; left: 8px; top: 8px; font-size: 10.5px; padding: 1px 7px; border-radius: 999px; background: rgba(29, 27, 24, .78); color: #fff; }

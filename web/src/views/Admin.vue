@@ -681,11 +681,49 @@ function fitRepair() {
   repair.value.fit = true
   applyRepairZoom()
 }
+// 缩放以画布上一个锚点为基准，保证该点在视口内不漂移。
+// anchor: { cx, cy } 为画布内相对坐标 0~1，{ clientX, clientY } 为当前视口坐标。
+function setRepairZoom(z, anchor) {
+  if (!repairCanvas || !repairStageEl.value) return
+  const stage = repairStageEl.value
+  const next = Math.max(0.05, Math.min(16, z))
+  if (Math.abs(next - repair.value.zoom) < 1e-4) return
+  const stageRect = stage.getBoundingClientRect()
+  const before = repairCanvas.getBoundingClientRect()
+  const a = anchor || {
+    cx: Math.min(1, Math.max(0, (stageRect.left + stage.clientWidth / 2 - before.left) / Math.max(1, before.width))),
+    cy: Math.min(1, Math.max(0, (stageRect.top + stage.clientHeight / 2 - before.top) / Math.max(1, before.height))),
+    clientX: stageRect.left + stage.clientWidth / 2,
+    clientY: stageRect.top + stage.clientHeight / 2,
+  }
+  repair.value.zoom = next
+  repair.value.fit = false
+  applyRepairZoom()
+  const after = repairCanvas.getBoundingClientRect()
+  // 画布内容区在滚动容器内的偏移
+  const contentLeft = after.left - stageRect.left + stage.scrollLeft
+  const contentTop = after.top - stageRect.top + stage.scrollTop
+  stage.scrollLeft = contentLeft + a.cx * after.width - (a.clientX - stageRect.left)
+  stage.scrollTop = contentTop + a.cy * after.height - (a.clientY - stageRect.top)
+}
 function zoomRepair(dir) {
   if (!repairCanvas) return
-  repair.value.fit = false
-  repair.value.zoom = Math.max(0.1, Math.min(8, repair.value.zoom * (dir > 0 ? 1.25 : 0.8)))
-  applyRepairZoom()
+  setRepairZoom(repair.value.zoom * (dir > 0 ? 1.25 : 0.8))
+}
+function onRepairWheel(ev) {
+  if (!repair.value.activeId || !repairCanvas) return
+  // Ctrl/⌘ + 滚轮缩放；普通滚轮保持原生滚动，避免误缩放
+  if (!(ev.ctrlKey || ev.metaKey)) return
+  ev.preventDefault()
+  const rect = repairCanvas.getBoundingClientRect()
+  const cx = (ev.clientX - rect.left) / Math.max(1, rect.width)
+  const cy = (ev.clientY - rect.top) / Math.max(1, rect.height)
+  setRepairZoom(repair.value.zoom * (ev.deltaY < 0 ? 1.15 : 1 / 1.15), {
+    cx: Math.min(1, Math.max(0, cx)),
+    cy: Math.min(1, Math.max(0, cy)),
+    clientX: ev.clientX,
+    clientY: ev.clientY,
+  })
 }
 async function openRepair(item, { force = false } = {}) {
   if (!item?.id) return
@@ -740,37 +778,60 @@ function canvasPoint(ev) {
     y: (ev.clientY - rect.top) * repairCanvas.height / Math.max(1, rect.height),
   }
 }
-function withBrush(fn) {
-  if (!repairCtx) return
-  const ctx = repairCtx
-  const erasing = repair.value.tool === 'eraser'
+// 补笔与擦除都必须是「硬边」，不能留抗锯齿的半透明过渡。
+// canvas 的路径填充/描边天然带 AA，所以两者都直接改 ImageData：
+// 以笔刷半径做硬判定（像素中心在半径内 = 完全写入），不产生任何柔化像素。
+function brushFill() {
   const mode = repair.value.mode || 'transparent'
-  ctx.save()
-  if (erasing && mode === 'transparent') {
-    ctx.globalCompositeOperation = 'destination-out'
-    ctx.fillStyle = '#000'
-    ctx.strokeStyle = '#000'
-  } else {
-    // 白纸/黑纸图片没有透明通道可用，擦除改用与底色一致的实色覆盖
-    const color = erasing ? (mode === 'light' ? '#fff' : mode === 'dark' ? '#000' : '#000') : (mode === 'dark' ? '#fff' : '#000')
-    ctx.globalCompositeOperation = 'source-over'
-    ctx.fillStyle = color
-    ctx.strokeStyle = color
+  if (repair.value.tool === 'eraser') {
+    // 透明底直接抹成透明；白纸/黑纸没有透明通道，用底色覆盖
+    return mode === 'light' ? [255, 255, 255, 255] : mode === 'dark' ? [0, 0, 0, 255] : [0, 0, 0, 0]
   }
-  ctx.lineWidth = repair.value.size
-  ctx.lineCap = 'round'
-  ctx.lineJoin = 'round'
-  fn(ctx)
-  ctx.restore()
+  // 补笔：透明底/白底写黑，黑底写白
+  return mode === 'dark' ? [255, 255, 255, 255] : [0, 0, 0, 255]
 }
-function paintDot(p) {
-  withBrush(ctx => { ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0.5, repair.value.size / 2), 0, Math.PI * 2); ctx.fill() })
+function hardPaint(a, b, fill) {
+  const ctx = repairCtx
+  if (!ctx) return
+  const r = Math.max(0.5, repair.value.size / 2)
+  const W = repairCanvas.width
+  const H = repairCanvas.height
+  const x0 = Math.max(0, Math.floor(Math.min(a.x, b.x) - r - 1))
+  const y0 = Math.max(0, Math.floor(Math.min(a.y, b.y) - r - 1))
+  const x1 = Math.min(W, Math.ceil(Math.max(a.x, b.x) + r + 1))
+  const y1 = Math.min(H, Math.ceil(Math.max(a.y, b.y) + r + 1))
+  const w = x1 - x0
+  const h = y1 - y0
+  if (w <= 0 || h <= 0) return
+  const img = ctx.getImageData(x0, y0, w, h)
+  const data = img.data
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const len2 = dx * dx + dy * dy
+  const r2 = r * r
+  for (let y = 0; y < h; y++) {
+    const py = y0 + y + 0.5
+    for (let x = 0; x < w; x++) {
+      const px = x0 + x + 0.5
+      let t = len2 > 0 ? ((px - a.x) * dx + (py - a.y) * dy) / len2 : 0
+      t = t < 0 ? 0 : t > 1 ? 1 : t
+      const cx = a.x + t * dx - px
+      const cy = a.y + t * dy - py
+      if (cx * cx + cy * cy > r2) continue
+      const i = (y * w + x) * 4
+      data[i] = fill[0]
+      data[i + 1] = fill[1]
+      data[i + 2] = fill[2]
+      data[i + 3] = fill[3]
+    }
+  }
+  ctx.putImageData(img, x0, y0)
 }
-function paintLine(a, b) {
-  withBrush(ctx => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke() })
-}
+function paintDot(p) { hardPaint(p, p, brushFill()) }
+function paintLine(a, b) { hardPaint(a, b, brushFill()) }
 function onRepairPointerDown(ev) {
   if (!repairCtx || !repair.value.activeId || ev.button !== 0) return
+  if (repair.value.active && repair.value.active.enabled === 0) { toast('该图片已移出选字库，恢复后才能编辑'); return }
   if (!snapshotRepair()) return
   ev.preventDefault()
   painting = true
@@ -919,6 +980,53 @@ async function restoreRepair() {
     if (item) await openRepair(item, { force: true })
   } catch (e) {
     if (!handleUnauthorized(e)) toast('还原失败：' + e.message)
+  } finally {
+    repair.value.saving = false
+  }
+}
+async function deleteRepairImage() {
+  const id = repair.value.activeId
+  if (!id || repair.value.saving) return
+  const it = repair.value.active || {}
+  const ok = await askConfirm({
+    title: '删除图片',
+    text: `确认将「${it.char || '该'} · ${it.style || '书体未标注'}」移出选字库？已有选票与统计会保留，原图文件不删除，可在「已移除」筛选中恢复。`,
+    okLabel: '删除图片',
+  })
+  if (!ok) return
+  repair.value.saving = true
+  try {
+    await adminApi.deleteImage(id)
+    repair.value.items = repair.value.items.filter(x => x.id !== id)
+    repair.value.total = Math.max(0, repair.value.total - 1)
+    if (repair.value.active) {
+      repair.value.active.enabled = 0
+      repair.value.active.removed = true
+    }
+    repair.value.dirty = false
+    repair.value.status = '已移出选字库；可在「已移除」筛选中恢复'
+    toast('图片已删除')
+  } catch (e) {
+    if (!handleUnauthorized(e)) toast('删除失败：' + e.message)
+  } finally {
+    repair.value.saving = false
+  }
+}
+async function restoreRemovedImage() {
+  const id = repair.value.activeId
+  if (!id || repair.value.saving) return
+  repair.value.saving = true
+  try {
+    await adminApi.enableImage(id)
+    if (repair.value.active) {
+      repair.value.active.enabled = 1
+      repair.value.active.removed = false
+    }
+    repair.value.status = '已恢复到选字库'
+    toast('图片已恢复')
+    await loadRepairImages(repair.value.page)
+  } catch (e) {
+    if (!handleUnauthorized(e)) toast('恢复失败：' + e.message)
   } finally {
     repair.value.saving = false
   }
@@ -1481,6 +1589,7 @@ onUnmounted(() => {
                   <option value="">全部状态</option>
                   <option value="pending">未修复</option>
                   <option value="repaired">已修复</option>
+                  <option value="removed">已移除</option>
                 </select>
                 <span class="tool-count">共 {{ fmt(repair.total) }} 张</span>
                 <span class="size">每页<select v-model.number="repair.pageSize" class="select" aria-label="每页张数" @change="changeRepairPageSize"><option :value="12">12</option><option :value="24">24</option><option :value="36">36</option></select></span>
@@ -1499,7 +1608,8 @@ onUnmounted(() => {
                         <span>{{ it.style || '书体未标注' }} · {{ it.author || '佚名' }}</span>
                         <span>{{ it.dynasty || '—' }} · {{ it.source_title || '无出处' }}</span>
                       </span>
-                      <span v-if="it.repaired" class="repair-flag" title="已有修复版本">已修复</span>
+                      <span v-if="!it.enabled" class="repair-flag is-removed" title="已移出选字库">已移除</span>
+                      <span v-else-if="it.repaired" class="repair-flag" title="已有修复版本">已修复</span>
                     </button>
                     <div v-if="!repair.items.length" class="empty">{{ repair.loading ? '加载中…' : '没有匹配的字迹' }}</div>
                   </div>
@@ -1526,6 +1636,8 @@ onUnmounted(() => {
                       </button>
                       <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId || repair.loadingImage" @click="reloadRepair">重新载入</button>
                       <button class="btn btn-danger-quiet btn-sm" type="button" :disabled="!repair.active?.repaired || repair.saving" @click="restoreRepair">还原原图</button>
+                      <button v-if="repair.active && repair.active.enabled === 0" class="btn btn-quiet btn-sm" type="button" :disabled="repair.saving" @click="restoreRemovedImage">恢复图片</button>
+                      <button v-else class="btn btn-danger-quiet btn-sm" type="button" :disabled="!repair.activeId || repair.saving" @click="deleteRepairImage">删除图片</button>
                       <button class="btn btn-primary btn-sm" type="button" :disabled="!repair.activeId || !repair.dirty || repair.saving" @click="saveRepair">{{ repair.saving ? '保存中…' : '保存修复' }}</button>
                     </div>
                   </header>
@@ -1550,12 +1662,13 @@ onUnmounted(() => {
                       <span class="repair-zoom-val">{{ Math.round(repair.zoom * 100) }}%</span>
                       <button class="pg" type="button" aria-label="放大" :disabled="!repair.activeId" @click="zoomRepair(1)">+</button>
                       <button class="pg" type="button" :disabled="!repair.activeId" @click="fitRepair">适应</button>
+                      <button class="pg" type="button" :disabled="!repair.activeId" @click="setRepairZoom(1)">1:1</button>
                     </div>
                   </div>
 
-                  <div ref="repairStageEl" class="repair-stage">
+                  <div ref="repairStageEl" class="repair-stage" @wheel="onRepairWheel">
                     <div class="repair-stage-inner">
-                      <div v-show="repair.activeId" class="repair-canvas-wrap">
+                      <div v-show="repair.activeId" class="repair-canvas-wrap" :class="{ crisp: repair.zoom >= 1 }">
                         <canvas
                           ref="repairCanvasEl"
                           @pointerdown="onRepairPointerDown"
@@ -1571,7 +1684,7 @@ onUnmounted(() => {
                       <div v-if="!repair.activeId" class="repair-placeholder">
                         <svg class="i"><use href="#i-brush"/></svg>
                         <p>选择左侧任意字迹开始修复</p>
-                        <span>透明底色可直接补笔；「智能补洞」只处理封闭小空洞，不会破坏口、日等大留白。</span>
+                        <span>透明底色可直接补笔；「智能补洞」只处理封闭小空洞，不会破坏口、日等大留白。Ctrl/⌘ + 滚轮可缩放，缩放后像素为硬边显示。</span>
                       </div>
                     </div>
                     <div v-if="repair.loadingImage" class="repair-loading">正在载入图片…</div>

@@ -632,25 +632,31 @@ app.get('/api/admin/images', adminRequired, (req, res) => {
   const char = cleanStr(req.query.char, 10);
   const style = cleanStr(req.query.style, 20);
   const state = cleanStr(req.query.state, 10);
-  const where = ['i.enabled=1']; const args = [];
+  const where = []; const args = [];
+  if (state === 'removed') {
+    where.push('i.enabled=0');
+  } else {
+    where.push('i.enabled=1');
+    if (state === 'repaired') where.push("i.repair_file_name<>''");
+    else if (state === 'pending') where.push("(i.repair_file_name IS NULL OR i.repair_file_name='')");
+  }
   if (q) {
     where.push('(i.char LIKE ? OR i.author LIKE ? OR i.dynasty LIKE ? OR i.source_title LIKE ? OR i.file_name LIKE ?)');
     const like = `%${q}%`; args.push(like, like, like, like, like);
   }
   if (char) { where.push('i.char=?'); args.push(char); }
   if (style) { where.push('i.style=?'); args.push(style); }
-  if (state === 'repaired') where.push("i.repair_file_name<>''");
-  else if (state === 'pending') where.push("(i.repair_file_name IS NULL OR i.repair_file_name='')");
   const whereSql = where.join(' AND ');
   const total = db.prepare(`SELECT COUNT(*) c FROM images i WHERE ${whereSql}`).get(...args).c;
   const rows = db.prepare(`
-    SELECT i.id, i.char, i.style, i.author, i.dynasty, i.source_title, i.file_name,
+    SELECT i.id, i.char, i.style, i.author, i.dynasty, i.source_title, i.file_name, i.enabled,
       i.repair_file_name, i.repair_updated_at, i.repair_count
     FROM images i WHERE ${whereSql}
     ORDER BY i.char, i.id LIMIT ? OFFSET ?`).all(...args, pageSize, (page - 1) * pageSize);
   const items = rows.map(r => ({
     ...r,
     repaired: !!r.repair_file_name,
+    removed: !r.enabled,
     url: imageUrl(r, req),
   }));
   ok(res, { items, total, page, pageSize });
@@ -730,6 +736,28 @@ app.delete('/api/admin/images/:id/repair', adminRequired, (req, res) => {
   db.prepare("UPDATE images SET repair_file_name='', repair_updated_at='', repair_count=0 WHERE id=?").run(id);
   audit(req, 'admin.image_restore', `image:${id}`, { char: row.char, file_name: row.file_name, previous: row.repair_file_name });
   ok(res, { ok: true });
+});
+
+// 图片删除：软删除（enabled=0）。选字端与修复列表立即不再出现，
+// 已有选票/统计/审计保持完整，原图与修复文件均保留，可随时恢复。
+app.delete('/api/admin/images/:id', adminRequired, (req, res) => {
+  const id = asInt(req.params.id, 0, 1);
+  const row = db.prepare('SELECT id,char,file_name,enabled FROM images WHERE id=?').get(id);
+  if (!row) return bad(res, '图片不存在', 404);
+  if (!row.enabled) return ok(res, { ok: true, enabled: 0, already: true });
+  db.prepare('UPDATE images SET enabled=0 WHERE id=?').run(id);
+  audit(req, 'admin.image_delete', `image:${id}`, { char: row.char, file_name: row.file_name });
+  ok(res, { ok: true, enabled: 0 });
+});
+
+app.post('/api/admin/images/:id/enable', adminRequired, (req, res) => {
+  const id = asInt(req.params.id, 0, 1);
+  const row = db.prepare('SELECT id,char,file_name,enabled FROM images WHERE id=?').get(id);
+  if (!row) return bad(res, '图片不存在', 404);
+  if (row.enabled) return ok(res, { ok: true, enabled: 1, already: true });
+  db.prepare('UPDATE images SET enabled=1 WHERE id=?').run(id);
+  audit(req, 'admin.image_enable', `image:${id}`, { char: row.char, file_name: row.file_name });
+  ok(res, { ok: true, enabled: 1 });
 });
 
 

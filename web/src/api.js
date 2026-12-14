@@ -91,4 +91,6 @@ export const adminApi = {
     return data;
   },
   restoreImageRepair: (id) => request(`/api/admin/images/${id}/repair`, { method:'DELETE', admin:true }),
+  deleteImage: (id) => request(`/api/admin/images/${id}`, { method:'DELETE', admin:true }),
+  enableImage: (id) => request(`/api/admin/images/${id}/enable`, { method:'POST', admin:true }),
 };
