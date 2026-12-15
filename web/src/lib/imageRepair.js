@@ -515,25 +515,47 @@ export function smoothEdges(imageData, options) {
       outX[i] = src[i * 2]
       outY[i] = src[i * 2 + 1]
     }
-    // 角点（含首尾）原地不动，中间点用高斯在弧长上重新定位
-    const smoothSeg = (start, span) => {
+    // 角点（含首尾）原地不动，中间点沿弧长做 Taubin 平滑：
+    // 先正向高斯去掉像素台阶/锯齿，再微反向恢复被磨掉的弧线饱满度。
+    // 毛笔边缘特征：弧线要圆润饱满（不是瘪掉的直线），角点/笔锋要硬。
+    // 端点按段内镜像取样，不把角点拖进弧线。
+    const laplaceSeg = (ax, ay, start, span, sign) => {
       if (span < 3) return
+      const bx = new Float64Array(span + 1)
+      const by = new Float64Array(span + 1)
+      for (let t = 0; t <= span; t++) {
+        const idx = (start + t) % n
+        bx[t] = ax[idx]
+        by[t] = ay[idx]
+      }
       for (let t = 1; t < span; t++) {
         let sx = 0
         let sy = 0
+        let sw = 0
         for (let d = -radius; d <= radius; d++) {
           let u = t + d
+          if (u < 0) u = -u
+          if (u > span) u = span - (u - span)
           if (u < 0) u = 0
-          else if (u > span) u = span
-          const idx = (start + u) % n
+          if (u > span) u = span
           const wgt = gw[d + radius]
-          sx += src[idx * 2] * wgt
-          sy += src[idx * 2 + 1] * wgt
+          sx += bx[u] * wgt
+          sy += by[u] * wgt
+          sw += wgt
         }
+        sx /= sw
+        sy /= sw
+        // sign=+1 正向平滑，sign<0 反向（Taubin 去收缩），恢复弧线体量
         const idx = (start + t) % n
-        outX[idx] = sx
-        outY[idx] = sy
+        ax[idx] = bx[t] + sign * (sx - bx[t])
+        ay[idx] = by[t] + sign * (sy - by[t])
       }
+    }
+    const smoothSeg = (start, span) => {
+      if (span < 3) return
+      laplaceSeg(outX, outY, start, span, 1)
+      // 反向量略小于正向，去掉高斯收缩但不制造新锯齿
+      laplaceSeg(outX, outY, start, span, -0.35)
     }
     const m = cornerIdx.length
     if (m === 0) {
