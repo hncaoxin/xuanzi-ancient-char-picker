@@ -677,22 +677,15 @@ function applyRepairZoom() {
   repairCanvas.style.height = Math.max(1, Math.round(repairCanvas.height * repair.value.zoom)) + 'px'
 }
 function fitRepair() {
-  if (!repairCanvas || !repairStageEl.value) return
-  const stage = repairStageEl.value
-  // 扣掉 stage-inner 的 16px 内边距与 2px 余量，确保整张图完整可见、不出现滚动条
-  const availW = Math.max(40, stage.clientWidth - 36)
-  const availH = Math.max(40, stage.clientHeight - 36)
-  // 只用到 90% 的可用空间：四周留出可点击的空白，贴边笔画才画得到
-  const z = Math.min(availW / repairCanvas.width, availH / repairCanvas.height) * 0.9
-  // 向下取整到千分位，避免四舍五入造成 1px 溢出而被裁切
-  repair.value.zoom = Math.max(0.05, Math.floor(Math.min(z, 4) * 1000) / 1000)
-  repair.value.fit = true
+  if (!repairCanvas) return
+  // 规则：画布显示尺寸 = 图片原始尺寸的 1.25 倍（水平/垂直各 1.25）
+  repair.value.fit = false
+  const z = 1.25
+  repair.value.zoom = z
+  repair.value.pan = { x: 0, y: 0 }
   applyRepairZoom()
-  stage.scrollLeft = 0
-  stage.scrollTop = 0
 }
-// 缩放以画布上一个锚点为基准，保证该点在视口内不漂移。
-// anchor: { cx, cy } 为画布内相对坐标 0~1，{ clientX, clientY } 为当前视口坐标。
+
 function setRepairZoom(z, anchor) {
   if (!repairCanvas || !repairStageEl.value) return
   const stage = repairStageEl.value
