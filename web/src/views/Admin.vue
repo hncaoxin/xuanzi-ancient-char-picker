@@ -77,6 +77,8 @@ const panning = ref(false)
 let panStart = null
 const repairHist = ref({ undo: 0, redo: 0 })
 const repairCanvasSize = ref({ w: 0, h: 0 })
+// 原图在工作板内的偏移；工作板按原图 1.25 倍留白，保存时裁掉留白
+const repairCrop = ref({ x: 0, y: 0 })
 const repairCursor = ref({ show: false, x: 0, y: 0, d: 0 })
 const repairOriginalUrl = ref('')
 let repairCanvas = null
@@ -791,17 +793,33 @@ async function openRepair(item, { force = false } = {}) {
     const bw = bmp.width, bh = bmp.height
     const canvas = repairCanvasEl.value
     if (!canvas) throw new Error('编辑器尚未就绪')
-    canvas.width = bw
-    canvas.height = bh
+    // 工作板 = 原图尺寸 × 1.25：原图居中，四周各留 12.5% 空白。
+    // 笔画原本紧贴图边，留白后才能把笔刷移动到笔画外侧；保存时裁回原图尺寸。
+    const padX = Math.round(bw * 0.125)
+    const padY = Math.round(bh * 0.125)
+    const boardW = bw + padX * 2
+    const boardH = bh + padY * 2
+    canvas.width = boardW
+    canvas.height = boardH
     const ctx = canvas.getContext('2d', { willReadFrequently: true })
-    ctx.clearRect(0, 0, bw, bh)
-    ctx.drawImage(bmp, 0, 0)
+    ctx.clearRect(0, 0, boardW, boardH)
+    ctx.drawImage(bmp, padX, padY)
+    let mode = 'transparent'
+    try { mode = detectMode(ctx.getImageData(padX, padY, bw, bh)) } catch { /* 保持透明底 */ }
+    // 留白底色与原图一致，保证 detectMode / 修复算法仍按正确底色工作
+    if (mode !== 'transparent') {
+      const bg = mode === 'light' ? '#ffffff' : '#000000'
+      ctx.fillStyle = bg
+      ctx.fillRect(0, 0, boardW, padY)
+      ctx.fillRect(0, boardH - padY, boardW, padY)
+      ctx.fillRect(0, padY, padX, bh)
+      ctx.fillRect(boardW - padX, padY, padX, bh)
+    }
     if (bmp.close) bmp.close()
     repairCanvas = canvas
     repairCtx = ctx
-    try {
-      repair.value.mode = detectMode(ctx.getImageData(0, 0, canvas.width, canvas.height))
-    } catch { repair.value.mode = 'transparent' }
+    repairCrop.value = { x: padX, y: padY }
+    repair.value.mode = mode
     repairUndo = []
     repairRedo = []
     updateRepairHist()
@@ -1010,7 +1028,14 @@ async function saveRepair() {
   if (!repairCtx || !repair.value.activeId || repair.value.saving) return
   repair.value.saving = true
   try {
-    const blob = await canvasToBlob(repairCanvas)
+    // 工作板带留白，导出时只裁剪原图区域，保持线上图片尺寸不变
+    const crop = repairCrop.value
+    const out = document.createElement('canvas')
+    out.width = repairCanvasSize.value.w
+    out.height = repairCanvasSize.value.h
+    out.getContext('2d').drawImage(repairCanvas,
+      crop.x, crop.y, out.width, out.height, 0, 0, out.width, out.height)
+    const blob = await canvasToBlob(out)
     const d = await adminApi.saveImageRepair(repair.value.activeId, blob)
     repair.value.dirty = false
     if (repair.value.active) {
@@ -1847,7 +1872,8 @@ onUnmounted(() => {
                           @pointerleave="onRepairPointerLeave"
                           @contextmenu.prevent></canvas>
                         <span class="repair-cursor" :style="brushCursorStyle" aria-hidden="true"></span>
-                        <img v-if="repair.showOriginal" class="repair-original" :src="repairOriginalUrl" alt="原图对比">
+                        <img v-if="repair.showOriginal" class="repair-original" :src="repairOriginalUrl" alt="原图对比"
+                             :style="{ left: repairCrop.x * repair.zoom + 'px', top: repairCrop.y * repair.zoom + 'px', right: 'auto', bottom: 'auto', width: repairCanvasSize.w * repair.zoom + 'px', height: repairCanvasSize.h * repair.zoom + 'px' }">
                         <span v-if="repair.showOriginal" class="repair-original-tag">原图</span>
                       </div>
                       <div v-if="!repair.activeId" class="repair-placeholder">
