@@ -913,20 +913,56 @@ function syncCurveCanvas() {
   repairCurveCanvas = overlay
   repairCurveCtx = overlay.getContext('2d')
 }
-// 每段曲线是两个相邻锚点之间的三次贝塞尔：端点就是锚点，控制点由相邻锚点决定，保证连续、圆润且过点。
+// 每段曲线是两个相邻锚点之间的三次贝塞尔：端点就是锚点，相邻段共享同一锚点切线，保证过点且无折角。
 function curveSegmentControls(pts, i, smooth) {
   const n = pts.length
-  const p0 = pts[(i - 1 + n) % n]
-  const p1 = pts[i]
-  const p2 = pts[(i + 1) % n]
-  const p3 = pts[(i + 2) % n]
   // 不再提供“直线”档：即使滑到最小也保持正常曲率。1→0.16，4→0.37。
   const v = Math.max(0, Math.min(4, smooth ?? 0))
   const k = 0.16 + Math.max(0, v - 1) * 0.07
+  // 基础切线：相邻单位方向之和决定方向，长度受较短边限制；角点取角平分线，避免过冲。
+  const T = []
+  for (let a = 0; a < n; a++) {
+    const prev = pts[(a - 1 + n) % n], cur = pts[a], next = pts[(a + 1) % n]
+    const ax = cur[0] - prev[0], ay = cur[1] - prev[1]
+    const bx = next[0] - cur[0], by = next[1] - cur[1]
+    const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by)
+    const ma = la || 1, mb = lb || 1
+    let dx = ax / ma + bx / mb
+    let dy = ay / ma + by / mb
+    let dl = Math.hypot(dx, dy)
+    if (dl < 1e-9) { dx = bx / mb; dy = by / mb; dl = 1 }
+    const len = Math.min(la || lb || 1, lb || la || 1)
+    T.push([(dx / dl) * len * k, (dy / dl) * len * k])
+  }
+  // 逐段校正：让一段的两个控制点落在弦的同侧且垂直分量达到下限。
+  // 校正写回锚点切线，因此相邻段共享结果，仍保持 C1 连续；迭代收敛避免互相破坏。
+  for (let pass = 0; pass < 4; pass++) {
+    for (let s = 0; s < n; s++) {
+      const j = (s + 1) % n
+      const a = pts[s], b = pts[j]
+      const cx = b[0] - a[0], cy = b[1] - a[1]
+      const cl = Math.hypot(cx, cy) || 1
+      const px = -cy / cl, py = cx / cl
+      const c1 = T[s][0] * px + T[s][1] * py
+      const c2 = -(T[j][0] * px + T[j][1] * py)
+      const prevLen = Math.hypot(a[0] - pts[(s - 1 + n) % n][0], a[1] - pts[(s - 1 + n) % n][1]) || cl
+      const h = Math.max(1.5, 0.08 * Math.min(prevLen, cl))
+      // 固定交替符号，避免近共线抖动时正负来回震荡；相邻段自然形成圆润波浪而非直线。
+      const sign = s % 2 === 0 ? 1 : -1
+      const target = sign * h
+      T[s][0] += px * (target - c1)
+      T[s][1] += py * (target - c1)
+      // c2 = -dot(T[j], perp)，要让 c2=target，需 dot(T[j],perp)=-target。
+      const t2perp = -c2
+      T[j][0] += px * (-target - t2perp)
+      T[j][1] += py * (-target - t2perp)
+    }
+  }
+  const p1 = pts[i], p2 = pts[(i + 1) % n]
   return [
     p1,
-    [p1[0] + (p2[0] - p0[0]) * k, p1[1] + (p2[1] - p0[1]) * k],
-    [p2[0] - (p3[0] - p1[0]) * k, p2[1] - (p3[1] - p1[1]) * k],
+    [p1[0] + T[i][0], p1[1] + T[i][1]],
+    [p2[0] - T[(i + 1) % n][0], p2[1] - T[(i + 1) % n][1]],
     p2,
   ]
 }
@@ -1050,23 +1086,53 @@ function drawRepairCurves() {
   })
   ctx.setTransform(1, 0, 0, 1, 0, 0)
 }
+// 角点附近自动补锚点：锐角处两侧各插入一个近邻锚点，让圆角半径更小、更贴合原笔画。
+// 插入点仍落在原边缘上，且曲线经过所有锚点；手动“加点”继续可用于局部微调。
+function densifyCorners(strokes) {
+  const SHARP = 110
+  const RATIO = 0.22
+  function densify(pts) {
+    if (!pts || pts.length < 3) return pts
+    const out = []
+    for (let i = 0; i < pts.length; i++) {
+      const prev = pts[(i - 1 + pts.length) % pts.length]
+      const cur = pts[i]
+      const next = pts[(i + 1) % pts.length]
+      const ax = cur[0] - prev[0], ay = cur[1] - prev[1]
+      const bx = next[0] - cur[0], by = next[1] - cur[1]
+      const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by)
+      const cos = la && lb ? (ax * bx + ay * by) / (la * lb) : 1
+      const angle = Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI
+      if (angle > 1 && angle < SHARP && la > 8 && lb > 8) {
+        out.push([prev[0] + ax * (1 - RATIO), prev[1] + ay * (1 - RATIO)])
+        out.push(cur)
+        out.push([cur[0] + bx * RATIO, cur[1] + by * RATIO])
+      } else {
+        out.push(cur)
+      }
+    }
+    return out
+  }
+  return (strokes || []).map(s => ({ ...s, outer: densify(s.outer), holes: s.holes.map(densify) }))
+}
 function generateCurves() {
   if (!curveEditable.value) { toast('请先切换到“曲线”工具再生成曲线'); return 0 }
   if (!repairCtx || !repairCanvas) return 0
   const img = repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height)
   const data = extractStrokeCurves(img, { mode: repair.value.mode, epsilon: 2.8, minHoleArea: 16 })
-  repair.value.curves.strokes = data.strokes
+  const strokes = densifyCorners(data.strokes)
+  repair.value.curves.strokes = strokes
   bumpCurveVersion()
   repair.value.curves.dragging = null
   repair.value.curves.selectedAnchor = null
   repair.value.activeStroke = 0
-  repair.value.showCurves = data.strokes.length > 0
+  repair.value.showCurves = strokes.length > 0
   syncCurveCanvas()
   applyRepairZoom()
   drawRepairCurves()
-  const holes = data.strokes.reduce((n, s) => n + s.holes.length, 0)
-  repair.value.status = data.strokes.length
-    ? `已生成 ${data.strokes.length} 条外曲线 / ${holes} 条内曲线，可拖动锚点调整`
+  const holes = strokes.reduce((n, s) => n + s.holes.length, 0)
+  repair.value.status = strokes.length
+    ? `已生成 ${strokes.length} 条外曲线 / ${holes} 条内曲线，可拖动锚点调整`
     : '未识别到可圈选的笔画'
   toast(repair.value.status)
   return data.strokes.length
