@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { adminApi, getAdminToken, setAdminToken, clearAdminToken } from '../api'
-import { autoFillHoles, removeSpecks, smoothEdges, detectMode } from '../lib/imageRepair'
+import { autoFillHoles, removeSpecks, smoothEdges, detectMode, extractStrokeCurves, pointInPolygon } from '../lib/imageRepair'
 
 const PAGE_META = {
   overview: { title: '数据总览', sub: '字库、选票、用户与审计的实时概览', crumb: '总览' },
@@ -65,11 +65,15 @@ const repair = ref({
   loading: false, loadingImage: false, saving: false,
   activeId: 0, active: null, mode: 'transparent',
   dirty: false, tool: 'brush', size: 16,
+  // 边缘曲线：外曲线逐笔画，内曲线为笔画内空白；activeStroke 为当前选中笔画下标
+  curves: { strokes: [], dragging: null, selectedAnchor: null, version: 0 },
+  activeStroke: 0, showCurves: false, curveSmooth: 2, curveAddMode: false, hideImageForCurve: false,
   maxHoleArea: 64, maxSpeckArea: 8,
   zoom: 1, fit: true, showOriginal: false,
   status: '从左侧选择一张字迹开始修复',
 })
 const repairCanvasEl = ref(null)
+const repairCurveEl = ref(null)
 const repairStageEl = ref(null)
 const repairMenuOpen = ref(false)
 const spaceHeld = ref(false)
@@ -83,6 +87,8 @@ const repairCursor = ref({ show: false, x: 0, y: 0, d: 0 })
 const repairOriginalUrl = ref('')
 let repairCanvas = null
 let repairCtx = null
+let repairCurveCanvas = null
+let repairCurveCtx = null
 let repairUndo = []
 let repairRedo = []
 let painting = false
@@ -289,6 +295,18 @@ const brushCursorStyle = computed(() => {
     height: c.d + 'px',
     borderColor: repair.value.tool === 'eraser' ? '#A33A26' : '#1D1B18',
   }
+})
+const activeCurve = computed(() => {
+  const s = repair.value.curves.strokes
+  return s.length ? s[Math.min(repair.value.activeStroke, s.length - 1)] : null
+})
+// 曲线只在“曲线”工具下可编辑；补笔/擦除时曲线仅作为参考显示，不响应锚点/加点操作。
+const curveEditable = computed(() => repair.value.tool === 'curve')
+const curveSummary = computed(() => {
+  const n = repair.value.curves.strokes.length
+  if (!n) return '无曲线'
+  const s = activeCurve.value
+  return `第 ${repair.value.activeStroke + 1}/${n} 笔 · 内曲线 ${s ? s.holes.length : 0}`
 })
 const pwScore = computed(() => {
   const v = pwForm.value.newPassword
@@ -657,12 +675,23 @@ function snapshotRepair() {
     return true
   } catch { return false }
 }
+function invalidateCurves(message) {
+  if (!repair.value.curves.strokes.length) return
+  repair.value.curves.strokes = []
+  repair.value.curves.dragging = null
+  repair.value.curves.selectedAnchor = null
+  repair.value.activeStroke = 0
+  repair.value.showCurves = false
+  drawRepairCurves()
+  if (message) repair.value.status = message
+}
 function undoRepair() {
   if (!repairCtx || !repairUndo.length) return
   repairRedo.push(repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height))
   repairCtx.putImageData(repairUndo.pop(), 0, 0)
   repair.value.dirty = true
   repair.value.status = '已撤销上一步修改'
+  invalidateCurves('已撤销上一步修改，曲线已清除，请按需重新生成')
   updateRepairHist()
 }
 function redoRepair() {
@@ -671,12 +700,19 @@ function redoRepair() {
   repairCtx.putImageData(repairRedo.pop(), 0, 0)
   repair.value.dirty = true
   repair.value.status = '已重做修改'
+  invalidateCurves('已重做修改，曲线已清除，请按需重新生成')
   updateRepairHist()
 }
 function applyRepairZoom() {
   if (!repairCanvas) return
-  repairCanvas.style.width = Math.max(1, Math.round(repairCanvas.width * repair.value.zoom)) + 'px'
-  repairCanvas.style.height = Math.max(1, Math.round(repairCanvas.height * repair.value.zoom)) + 'px'
+  const w = Math.max(1, Math.round(repairCanvas.width * repair.value.zoom)) + 'px'
+  const h = Math.max(1, Math.round(repairCanvas.height * repair.value.zoom)) + 'px'
+  repairCanvas.style.width = w
+  repairCanvas.style.height = h
+  if (repairCurveEl.value) {
+    syncCurveCanvas()
+    drawRepairCurves()
+  }
 }
 function fitRepair() {
   if (!repairCanvas) return
@@ -820,6 +856,11 @@ async function openRepair(item, { force = false } = {}) {
     repairCtx = ctx
     repairCrop.value = { x: padX, y: padY }
     repair.value.mode = mode
+    repair.value.curves.strokes = []
+    repair.value.curves.dragging = null
+    repair.value.curves.selectedAnchor = null
+    repair.value.activeStroke = 0
+    repair.value.showCurves = false
     repairUndo = []
     repairRedo = []
     updateRepairHist()
@@ -832,6 +873,7 @@ async function openRepair(item, { force = false } = {}) {
     repair.value.zoom = 1
     repair.value.status = `已载入 ${bw}×${bh}，可使用「智能补洞」或笔刷`
     await nextTick()
+    syncCurveCanvas()
     fitRepair()
     // 图片切换后布局/滚动条可能还在收敛，下一帧再按整图适配一次
     requestAnimationFrame(() => { if (repair.value.activeId && repair.value.fit) fitRepair() })
@@ -848,6 +890,335 @@ function canvasPoint(ev) {
     y: (ev.clientY - rect.top) * repairCanvas.height / Math.max(1, rect.height),
   }
 }
+// ---- 边缘曲线：外曲线逐笔画，内曲线为笔画内空白（飞白/留白） ----
+function curveOverlayMetrics() {
+  if (!repairCanvas) return null
+  const z = repair.value.zoom || 1
+  const dpr = window.devicePixelRatio || 1
+  const cssW = Math.max(1, Math.round(repairCanvas.width * z))
+  const cssH = Math.max(1, Math.round(repairCanvas.height * z))
+  const pxW = Math.max(1, Math.round(cssW * dpr))
+  const pxH = Math.max(1, Math.round(cssH * dpr))
+  return { z, dpr, cssW, cssH, pxW, pxH }
+}
+function syncCurveCanvas() {
+  const overlay = repairCurveEl.value
+  if (!overlay || !repairCanvas) return
+  const m = curveOverlayMetrics()
+  if (!m) return
+  overlay.width = m.pxW
+  overlay.height = m.pxH
+  overlay.style.width = m.cssW + 'px'
+  overlay.style.height = m.cssH + 'px'
+  repairCurveCanvas = overlay
+  repairCurveCtx = overlay.getContext('2d')
+}
+// 每段曲线是两个相邻锚点之间的三次贝塞尔：端点就是锚点，控制点由相邻锚点决定，保证连续、圆润且过点。
+function curveSegmentControls(pts, i, smooth) {
+  const n = pts.length
+  const p0 = pts[(i - 1 + n) % n]
+  const p1 = pts[i]
+  const p2 = pts[(i + 1) % n]
+  const p3 = pts[(i + 2) % n]
+  // 不再提供“直线”档：即使滑到最小也保持正常曲率。1→0.16，4→0.37。
+  const v = Math.max(0, Math.min(4, smooth ?? 0))
+  const k = 0.16 + Math.max(0, v - 1) * 0.07
+  return [
+    p1,
+    [p1[0] + (p2[0] - p0[0]) * k, p1[1] + (p2[1] - p0[1]) * k],
+    [p2[0] - (p3[0] - p1[0]) * k, p2[1] - (p3[1] - p1[1]) * k],
+    p2,
+  ]
+}
+function bezierPoint(b, t) {
+  const mt = 1 - t
+  const a = mt * mt * mt
+  const c = 3 * mt * mt * t
+  const d = 3 * mt * t * t
+  const e = t * t * t
+  return [a * b[0][0] + c * b[1][0] + d * b[2][0] + e * b[3][0], a * b[0][1] + c * b[1][1] + d * b[2][1] + e * b[3][1]]
+}
+function curveRenderPts(pts, smooth) {
+  if (!pts || pts.length < 2) return pts || []
+  if (pts.length < 3) return pts.map(p => [p[0], p[1]])
+  const out = []
+  const segs = 10
+  for (let i = 0; i < pts.length; i++) {
+    const b = curveSegmentControls(pts, i, smooth)
+    for (let j = 0; j < segs; j++) out.push(bezierPoint(b, j / segs))
+  }
+  return out
+}
+function drawCurvePath(ctx, pts) {
+  if (!pts || pts.length < 3) return
+  ctx.moveTo(pts[0][0], pts[0][1])
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1])
+  ctx.closePath()
+}
+function drawSmoothCurvePath(ctx, pts) {
+  if (!pts || pts.length < 3) return
+  ctx.moveTo(pts[0][0], pts[0][1])
+  for (let i = 0; i < pts.length; i++) {
+    const b = curveSegmentControls(pts, i, repair.value.curveSmooth)
+    ctx.bezierCurveTo(b[1][0], b[1][1], b[2][0], b[2][1], b[3][0], b[3][1])
+  }
+  ctx.closePath()
+}
+
+// 曲线约束在补笔/擦除时是逐像素调用：采样多边形必须缓存，不能在热路径里反复重建。
+const curvePolyCache = new WeakMap()
+function bumpCurveVersion() {
+  repair.value.curves.version = (repair.value.curves.version || 0) + 1
+}
+function polyBBox(pts) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const p of pts) {
+    if (p[0] < minX) minX = p[0]
+    if (p[1] < minY) minY = p[1]
+    if (p[0] > maxX) maxX = p[0]
+    if (p[1] > maxY) maxY = p[1]
+  }
+  return [minX, minY, maxX, maxY]
+}
+function inPolyBBox(p, box) {
+  return box && p.x >= box[0] && p.x <= box[2] && p.y >= box[1] && p.y <= box[3]
+}
+function cachedCurvePolys(s) {
+  const sm = repair.value.curveSmooth
+  const ver = repair.value.curves.version || 0
+  const hit = curvePolyCache.get(s)
+  if (hit && hit.sm === sm && hit.ver === ver) return hit.data
+  const outer = curveRenderPts(s.outer, sm)
+  const holes = s.holes.map(h => curveRenderPts(h, sm))
+  const data = {
+    outer, holes,
+    outerBox: polyBBox(outer),
+    holeBoxes: holes.map(polyBBox),
+  }
+  curvePolyCache.set(s, { sm, ver, data })
+  return data
+}
+function drawRepairCurves() {
+  const ctx = repairCurveCtx
+  if (!ctx || !repairCurveCanvas) return
+  const m = curveOverlayMetrics()
+  if (!m) return
+  // 确保 overlay 分辨率匹配当前缩放/DPR，避免马赛克
+  if (repairCurveCanvas.width !== m.pxW || repairCurveCanvas.height !== m.pxH) {
+    repairCurveCanvas.width = m.pxW
+    repairCurveCanvas.height = m.pxH
+    repairCurveCanvas.style.width = m.cssW + 'px'
+    repairCurveCanvas.style.height = m.cssH + 'px'
+  }
+  const scale = m.dpr * m.z
+  ctx.setTransform(scale, 0, 0, scale, 0, 0)
+  ctx.clearRect(0, 0, repairCanvas.width, repairCanvas.height)
+  if (!repair.value.showCurves) { ctx.setTransform(1, 0, 0, 1, 0, 0); return }
+  const strokes = repair.value.curves.strokes
+  const sel = repair.value.curves.selectedAnchor
+  strokes.forEach((s, idx) => {
+    const active = idx === repair.value.activeStroke
+    ctx.save()
+    ctx.lineJoin = 'round'
+    ctx.lineCap = 'round'
+    ctx.lineWidth = 2.2 / scale
+    ctx.setLineDash([])
+    // 外曲线：品红（黑/白字上都清晰）；内曲线：青绿，实线显示
+    ctx.strokeStyle = active ? '#E23B7A' : 'rgba(226,59,122,.55)'
+    ctx.beginPath(); drawSmoothCurvePath(ctx, s.outer); ctx.stroke()
+    ctx.strokeStyle = active ? '#14A37A' : 'rgba(20,163,122,.5)'
+    for (const h of s.holes) { ctx.beginPath(); drawSmoothCurvePath(ctx, h); ctx.stroke() }
+    if (active && curveEditable.value) {
+      const rr = 5.2 / scale
+      const drawPt = (pt, color, key) => {
+        const selected = sel && sel.stroke === idx && sel.key === key
+        // 锚点中心使用锚点坐标本身（曲线经过锚点）
+        ctx.beginPath(); ctx.arc(pt[0], pt[1], selected ? rr * 1.5 : rr, 0, Math.PI * 2)
+        ctx.fillStyle = color
+        ctx.fill()
+        ctx.strokeStyle = selected ? '#111' : 'rgba(255,255,255,.96)'
+        ctx.lineWidth = 1.6 / scale
+        ctx.stroke()
+      }
+      for (let i = 0; i < s.outer.length; i++) drawPt(s.outer[i], '#E23B7A', `o-${i}`)
+      for (let hi = 0; hi < s.holes.length; hi++) {
+        const h = s.holes[hi]
+        for (let i = 0; i < h.length; i++) drawPt(h[i], '#14A37A', `h-${hi}-${i}`)
+      }
+    }
+    ctx.restore()
+  })
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+}
+function generateCurves() {
+  if (!curveEditable.value) { toast('请先切换到“曲线”工具再生成曲线'); return 0 }
+  if (!repairCtx || !repairCanvas) return 0
+  const img = repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height)
+  const data = extractStrokeCurves(img, { mode: repair.value.mode, epsilon: 2.8, minHoleArea: 16 })
+  repair.value.curves.strokes = data.strokes
+  bumpCurveVersion()
+  repair.value.curves.dragging = null
+  repair.value.curves.selectedAnchor = null
+  repair.value.activeStroke = 0
+  repair.value.showCurves = data.strokes.length > 0
+  syncCurveCanvas()
+  applyRepairZoom()
+  drawRepairCurves()
+  const holes = data.strokes.reduce((n, s) => n + s.holes.length, 0)
+  repair.value.status = data.strokes.length
+    ? `已生成 ${data.strokes.length} 条外曲线 / ${holes} 条内曲线，可拖动锚点调整`
+    : '未识别到可圈选的笔画'
+  toast(repair.value.status)
+  return data.strokes.length
+}
+function selectTool(tool) {
+  repair.value.tool = tool
+  painting = false
+  lastPaintPt = null
+  if (tool === 'curve') {
+    if (repair.value.curves.strokes.length && !repair.value.showCurves) repair.value.showCurves = true
+    repair.value.status = repair.value.curves.strokes.length
+      ? '曲线编辑：拖动锚点调形，加点模式可新增锚点'
+      : '曲线编辑：可先点击“生成曲线”'
+  } else {
+    // 切到补笔/擦除时，曲线操作全部锁定，避免误选锚点。
+    repair.value.curveAddMode = false
+    repair.value.hideImageForCurve = false
+    repair.value.curves.dragging = null
+    repair.value.curves.selectedAnchor = null
+    repair.value.status = tool === 'eraser' ? '擦除中：曲线已锁定为参考' : '补笔中：曲线已锁定为参考'
+  }
+  drawRepairCurves()
+}
+function toggleCurveDisplay() {
+  if (!repair.value.curves.strokes.length) return
+  repair.value.showCurves = !repair.value.showCurves
+  drawRepairCurves()
+}
+function switchStroke(delta) {
+  const n = repair.value.curves.strokes.length
+  if (!n) return
+  repair.value.activeStroke = (repair.value.activeStroke + delta + n) % n
+  repair.value.curves.selectedAnchor = null
+  drawRepairCurves()
+  repair.value.status = `已切换到第 ${repair.value.activeStroke + 1}/${n} 笔`
+}
+function pointInStrokeBody(p, s) {
+  if (!s) return true
+  const poly = cachedCurvePolys(s)
+  if (!inPolyBBox(p, poly.outerBox)) return false
+  if (!pointInPolygon(p.x, p.y, poly.outer)) return false
+  for (let i = 0; i < poly.holes.length; i++) {
+    if (inPolyBBox(p, poly.holeBoxes[i]) && pointInPolygon(p.x, p.y, poly.holes[i])) return false
+  }
+  return true
+}
+// 补笔：只在曲线主体内、且不进入内曲线；无曲线时不受限
+function brushAllowed(p) {
+  const strokes = repair.value.curves.strokes
+  if (!strokes.length) return true
+  return strokes.some(s => pointInStrokeBody(p, s))
+}
+// 擦除：有曲线时自动保护当前笔画主体，其他不相连笔画由操作者自行注意
+function eraserAllowed(p) {
+  const s = activeCurve.value
+  if (!s) return true
+  return !pointInStrokeBody(p, s)
+}
+function hitCurveAnchor(p) {
+  const s = activeCurve.value
+  if (!s || !repair.value.showCurves || !curveEditable.value) return null
+  const tol = Math.max(10, 18 / (repair.value.zoom || 1))
+  const lists = [{ pts: s.outer, type: 'outer', i: -1, keyPrefix: 'o' }, ...s.holes.map((h, hi) => ({ pts: h, type: 'hole', i: hi, keyPrefix: `h-${hi}` }))]
+  let best = null
+  for (const list of lists) {
+    for (let i = 0; i < list.pts.length; i++) {
+      const d = Math.hypot(list.pts[i][0] - p.x, list.pts[i][1] - p.y)
+      if (d <= tol && (!best || d < best.d)) best = { ...list, anchor: i, d, key: `${list.keyPrefix}-${i}` }
+    }
+  }
+  return best
+}
+
+function sampleCurveSegment(pts, i, smooth) {
+  if (!pts || pts.length < 2) return []
+  const b = curveSegmentControls(pts, i, smooth)
+  const out = []
+  const segs = 12
+  for (let j = 0; j <= segs; j++) out.push(bezierPoint(b, j / segs))
+  return out
+}
+
+function hitCurveSegment(p) {
+  const s = activeCurve.value
+  if (!s || !repair.value.showCurves || !curveEditable.value) return null
+  // 命中容差加大，方便新增锚点
+  const tol = Math.max(12, 22 / (repair.value.zoom || 1))
+  const lists = [{ pts: s.outer, type: 'outer', i: -1 }, ...s.holes.map((h, hi) => ({ pts: h, type: 'hole', i: hi }))]
+  let best = null
+  for (const list of lists) {
+    const pts = list.pts
+    if (!pts || pts.length < 2) continue
+    const sm = repair.value.curveSmooth
+    for (let i = 0; i < pts.length; i++) {
+      const b = curveSegmentControls(pts, i, sm)
+      const seg = sampleCurveSegment(pts, i, sm)
+      for (let j = 0; j < seg.length - 1; j++) {
+        const a = seg[j], b2 = seg[j + 1]
+        const dx = b2[0] - a[0], dy = b2[1] - a[1]
+        const len2 = dx * dx + dy * dy || 1
+        let t = ((p.x - a[0]) * dx + (p.y - a[1]) * dy) / len2
+        t = Math.max(0, Math.min(1, t))
+        const u = (j + t) / (seg.length - 1)
+        // 新增点取贝塞尔曲线上的精确位置，保证“锚点中心在曲线上”
+        const point = bezierPoint(b, u)
+        const d = Math.hypot(p.x - point[0], p.y - point[1])
+        if (d <= tol && (!best || d < best.d)) {
+          best = { ...list, insertAt: i + 1, point, d }
+        }
+      }
+    }
+  }
+  return best
+}
+
+function addCurveAnchor(hit) {
+  if (!hit) return
+  const s = activeCurve.value
+  if (!s) return
+  const pts = hit.type === 'outer' ? s.outer : s.holes[hit.i]
+  if (!pts) return
+  pts.splice(hit.insertAt, 0, hit.point)
+  bumpCurveVersion()
+  const keyPrefix = hit.type === 'outer' ? 'o' : `h-${hit.i}`
+  repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: `${keyPrefix}-${hit.insertAt}` }
+  drawRepairCurves()
+  repair.value.status = '已新增锚点（可拖动调整弧度）'
+}
+
+function deleteSelectedAnchor() {
+  const sel = repair.value.curves.selectedAnchor
+  const s = activeCurve.value
+  if (!sel || !s || sel.stroke !== repair.value.activeStroke) { toast('请先点击选择一个锚点'); return }
+  const [kind, idxStr, subStr] = String(sel.key).split('-')
+  if (kind === 'o') {
+    const idx = Number(idxStr)
+    if (s.outer.length <= 4) { toast('外曲线至少保留 4 个锚点'); return }
+    s.outer.splice(idx, 1)
+  } else if (kind === 'h') {
+    const hi = Number(idxStr)
+    const idx = Number(subStr)
+    const hole = s.holes[hi]
+    if (!hole) return
+    if (hole.length <= 3) { toast('内曲线至少保留 3 个锚点'); return }
+    hole.splice(idx, 1)
+  } else return
+  bumpCurveVersion()
+  repair.value.curves.selectedAnchor = null
+  drawRepairCurves()
+  repair.value.status = '已删除锚点'
+}
+
 // 补笔与擦除都必须是「硬边」，不能留抗锯齿的半透明过渡。
 // canvas 的路径填充/描边天然带 AA，所以两者都直接改 ImageData：
 // 以笔刷半径做硬判定（像素中心在半径内 = 完全写入），不产生任何柔化像素。
@@ -860,7 +1231,7 @@ function brushFill() {
   // 补笔：透明底/白底写黑，黑底写白
   return mode === 'dark' ? [255, 255, 255, 255] : [0, 0, 0, 255]
 }
-function hardPaint(a, b, fill) {
+function hardPaint(a, b, fill, allowed) {
   const ctx = repairCtx
   if (!ctx) return
   const r = Math.max(0.5, repair.value.size / 2)
@@ -888,6 +1259,8 @@ function hardPaint(a, b, fill) {
       const cx = a.x + t * dx - px
       const cy = a.y + t * dy - py
       if (cx * cx + cy * cy > r2) continue
+      // 曲线约束：补笔/擦除只在允许的区域内落笔，保护主体与内曲线留白
+      if (allowed && !allowed({ x: px, y: py })) continue
       const i = (y * w + x) * 4
       data[i] = fill[0]
       data[i + 1] = fill[1]
@@ -897,31 +1270,82 @@ function hardPaint(a, b, fill) {
   }
   ctx.putImageData(img, x0, y0)
 }
-function paintDot(p) { hardPaint(p, p, brushFill()) }
-function paintLine(a, b) { hardPaint(a, b, brushFill()) }
+function paintAllowed() {
+  return repair.value.tool === 'eraser' ? eraserAllowed : brushAllowed
+}
+function paintDot(p) { hardPaint(p, p, brushFill(), paintAllowed()) }
+function paintLine(a, b) { hardPaint(a, b, brushFill(), paintAllowed()) }
 function onRepairPointerDown(ev) {
   if (spaceHeld.value) return
   if (!repairCtx || !repair.value.activeId || ev.button !== 0) return
   if (repair.value.active && repair.value.active.enabled === 0) { toast('该图片已移出选字库，恢复后才能编辑'); return }
+  const p = canvasPoint(ev)
+  // 曲线锚点拖动优先于绘制；不改动像素，不进入撤销栈
+  const anchor = hitCurveAnchor(p)
+  if (anchor) {
+    // 加点模式下：点击锚点视为选中，不拖拽
+    if (repair.value.curveAddMode) {
+      ev.preventDefault()
+      repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
+      drawRepairCurves()
+      return
+    }
+    ev.preventDefault()
+    repair.value.curves.dragging = anchor
+    repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
+    drawRepairCurves()
+    try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+    return
+  }
+  // 新增锚点：开启“加点”后单击曲线即可插入；双击曲线也可插入（兼容）
+  if (repair.value.curveAddMode || ev.detail >= 2) {
+    const seg = hitCurveSegment(p)
+    if (seg) {
+      ev.preventDefault()
+      addCurveAnchor(seg)
+      return
+    }
+    if (repair.value.curveAddMode) {
+      ev.preventDefault()
+      repair.value.status = '加点模式：请单击曲线线条（不是锚点）来新增锚点'
+      return
+    }
+  }
+  // 曲线工具只负责编辑锚点，不落笔；补笔/擦除工具下前面已锁定曲线命中。
+  if (curveEditable.value) { ev.preventDefault(); return }
   if (!snapshotRepair()) return
   ev.preventDefault()
   painting = true
   repair.value.dirty = true
   try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
-  const p = canvasPoint(ev)
   lastPaintPt = p
   paintDot(p)
 }
 function onRepairPointerMove(ev) {
   if (!repairCtx) return
+  const p = canvasPoint(ev)
   const rect = repairCanvas.getBoundingClientRect()
   const wrapRect = repairCanvas.parentElement?.getBoundingClientRect() || rect
   const scale = rect.width / Math.max(1, repairCanvas.width)
   repairCursor.value = {
-    show: ev.pointerType !== 'touch',
+    show: ev.pointerType !== 'touch' && !curveEditable.value,
     x: ev.clientX - wrapRect.left,
     y: ev.clientY - wrapRect.top,
     d: Math.max(4, repair.value.size * scale),
+  }
+  const drag = repair.value.curves.dragging
+  if (drag) {
+    ev.preventDefault()
+    const s = activeCurve.value
+    if (s) {
+      const pts = drag.type === 'outer' ? s.outer : s.holes[drag.i]
+      if (pts && pts[drag.anchor]) {
+        pts[drag.anchor] = [p.x, p.y]
+        bumpCurveVersion()
+        drawRepairCurves()
+      }
+    }
+    return
   }
   if (!painting) return
   ev.preventDefault()
@@ -935,6 +1359,11 @@ function onRepairPointerMove(ev) {
   }
 }
 function onRepairPointerUp(ev) {
+  if (repair.value.curves.dragging) {
+    repair.value.curves.dragging = null
+    try { repairCanvas.releasePointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+    return
+  }
   if (!painting) return
   painting = false
   lastPaintPt = null
@@ -943,6 +1372,7 @@ function onRepairPointerUp(ev) {
 }
 function onRepairPointerLeave() {
   repairCursor.value.show = false
+  if (repair.value.curves.dragging) repair.value.curves.dragging = null
   if (painting) {
     painting = false
     lastPaintPt = null
@@ -961,8 +1391,9 @@ function runAutoFill() {
   }
   repairCtx.putImageData(img, 0, 0)
   repair.value.dirty = true
-  repair.value.status = `已补 ${stats.filledHoles} 处空洞 / ${stats.filledPixels} 像素`
-  toast(repair.value.status + (stats.whitePixels ? `，另校正 ${stats.whitePixels} 个白点` : ''))
+  invalidateCurves()
+  repair.value.status = `已补 ${stats.filledHoles} 处空洞 / ${stats.filledPixels} 像素（曲线已清除，请按需重新生成）`
+  toast(`已补 ${stats.filledHoles} 处空洞 / ${stats.filledPixels} 像素` + (stats.whitePixels ? `，另校正 ${stats.whitePixels} 个白点` : ''))
 }
 function runRemoveSpecks() {
   if (!repairCtx) return
@@ -976,8 +1407,9 @@ function runRemoveSpecks() {
   }
   repairCtx.putImageData(img, 0, 0)
   repair.value.dirty = true
-  repair.value.status = `已去除 ${stats.removed} 个杂点 / ${stats.removedPixels} 像素`
-  toast(repair.value.status)
+  invalidateCurves()
+  repair.value.status = `已去除 ${stats.removed} 个杂点 / ${stats.removedPixels} 像素（曲线已清除，请按需重新生成）`
+  toast(`已去除 ${stats.removed} 个杂点 / ${stats.removedPixels} 像素`)
 }
 function runSmoothEdges() {
   if (!repairCtx) return
@@ -991,8 +1423,9 @@ function runSmoothEdges() {
   }
   repairCtx.putImageData(img, 0, 0)
   repair.value.dirty = true
-  repair.value.status = `已平滑 ${stats.pixels} 个边缘像素（仅轮廓抗锯齿）`
-  toast(repair.value.status)
+  invalidateCurves()
+  repair.value.status = `已平滑 ${stats.pixels} 个边缘像素（仅轮廓抗锯齿，曲线已清除，请按需重新生成）`
+  toast(`已平滑 ${stats.pixels} 个边缘像素（仅轮廓抗锯齿）`)
 }
 async function reloadRepair() {
   const item = findRepairItem(repair.value.activeId) || repair.value.active
@@ -1240,6 +1673,11 @@ function onKey(e) {
     repair.value.size = Math.max(2, Math.min(80, next))
     return
   }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && curveEditable.value && repair.value.curves.selectedAnchor) {
+    e.preventDefault()
+    deleteSelectedAnchor()
+    return
+  }
   // 空格：按住即进入拖拽平移（避免页面滚动与按钮被激活）
   if (e.code === 'Space' || e.key === ' ') {
     e.preventDefault()
@@ -1303,6 +1741,7 @@ onUnmounted(() => {
       <symbol id="i-log" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="1.6"/></symbol>
       <symbol id="i-cog" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h8M16 17h4"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="14" cy="17" r="2"/></symbol>
       <symbol id="i-brush" viewBox="0 0 24 24"><path d="m14.5 4.5 5 5L10 19H5v-5L14.5 4.5Z"/><path d="m13 6 5 5"/><path d="M5 19c-1.5.4-2.6 1-3.2 2.1 2.2 1 4.2.8 5.2-.6"/></symbol>
+      <symbol id="i-curve" viewBox="0 0 24 24"><path d="M3 18c5 0 4-12 9-12s4 12 9 12"/><circle cx="3" cy="18" r="1.4"/><circle cx="12" cy="6" r="1.4"/><circle cx="21" cy="18" r="1.4"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
       <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></symbol>
@@ -1813,47 +2252,80 @@ onUnmounted(() => {
                   </header>
 
                   <div class="repair-tools">
-                    <div class="tool-cluster">
-                      <span class="tool-label">笔刷</span>
-                      <div class="tool-row">
-                        <div class="tool-seg" role="group" aria-label="画笔工具">
-                          <button class="tool-btn" :class="{ on: repair.tool === 'brush' }" type="button" @click="repair.tool = 'brush'">
-                            <svg class="i i-sm"><use href="#i-brush"/></svg>补笔
-                          </button>
-                          <button class="tool-btn" :class="{ on: repair.tool === 'eraser' }" type="button" @click="repair.tool = 'eraser'">
-                            <svg class="i i-sm"><use href="#i-eraser"/></svg>擦除
-                          </button>
-                        </div>
-                        <input v-model.number="repair.size" class="tool-range" type="range" min="2" max="80" step="1" aria-label="笔刷粗细">
-                        <b class="tool-value">{{ repair.size }}px</b>
-                        <div class="brush-presets" role="group" aria-label="笔刷预设">
-                          <button v-for="p in [6, 12, 20, 32, 48]" :key="p" type="button" :class="{ on: repair.size === p }" :title="`${p} 像素笔刷`" @click="repair.size = p">{{ p }}</button>
-                        </div>
-                      </div>
+                    <div class="tool-seg" role="group" aria-label="工具">
+                      <button class="tool-btn" :class="{ on: repair.tool === 'brush' }" type="button" title="补笔（曲线锁定为参考）" @click="selectTool('brush')">
+                        <svg class="i i-sm"><use href="#i-brush"/></svg><span class="rt-txt">补笔</span>
+                      </button>
+                      <button class="tool-btn" :class="{ on: repair.tool === 'eraser' }" type="button" title="擦除（曲线锁定为参考）" @click="selectTool('eraser')">
+                        <svg class="i i-sm"><use href="#i-eraser"/></svg><span class="rt-txt">擦除</span>
+                      </button>
+                      <button class="tool-btn" :class="{ on: repair.tool === 'curve' }" type="button" title="曲线编辑：拖动锚点、加点、删点" @click="selectTool('curve')">
+                        <svg class="i i-sm"><use href="#i-curve"/></svg><span class="rt-txt">曲线</span>
+                      </button>
                     </div>
-                    <div class="tool-cluster">
-                      <span class="tool-label">智能修补</span>
-                      <div class="tool-row">
-                        <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" @click="runAutoFill">智能补洞</button>
-                        <label class="tool-mini">上限<input v-model.number="repair.maxHoleArea" type="range" min="4" max="400" step="4" aria-label="补洞面积上限"><b>{{ repair.maxHoleArea }}</b></label>
-                        <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" title="按覆盖率重算轮廓 1px 边界像素，消除锯齿但不模糊笔画" @click="runSmoothEdges">消锯齿</button>
-                        <button class="btn btn-quiet btn-sm" type="button" :disabled="!repair.activeId" @click="runRemoveSpecks">去除杂点</button>
-                        <label class="tool-mini">上限<input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" aria-label="杂点面积上限"><b>{{ repair.maxSpeckArea }}</b></label>
+
+                    <template v-if="repair.tool === 'brush'">
+                      <span class="rt-sep" aria-hidden="true"></span>
+                      <div class="rt-group" aria-label="补笔笔刷">
+                        <input v-model.number="repair.size" class="tool-range rt-range" type="range" min="2" max="80" step="1" aria-label="补笔粗细" title="补笔粗细">
+                        <b class="tool-value">{{ repair.size }}</b>
+                        <div class="brush-presets" role="group" aria-label="补笔预设">
+                          <button v-for="p in [6, 16, 32]" :key="p" type="button" :class="{ on: repair.size === p }" :title="`${p}px`" @click="repair.size = p">{{ p }}</button>
+                        </div>
                       </div>
-                    </div>
-                    <div class="tool-cluster">
-                      <span class="tool-label">历史</span>
-                      <div class="tool-row">
-                        <button class="icon-btn ring" type="button" :disabled="!canUndo" title="撤销（Ctrl+Z）" aria-label="撤销" @click="undoRepair"><svg class="i i-sm"><use href="#i-undo"/></svg></button>
-                        <button class="icon-btn ring" type="button" :disabled="!canRedo" title="重做（Ctrl+Shift+Z）" aria-label="重做" @click="redoRepair"><svg class="i i-sm"><use href="#i-redo"/></svg></button>
+                      <span class="rt-sep" aria-hidden="true"></span>
+                      <div class="rt-group" aria-label="补洞">
+                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.activeId" title="智能补洞（封闭小空洞）" @click="runAutoFill">补洞</button>
+                        <label class="tool-mini rt-mini" title="补洞面积上限">上限<input v-model.number="repair.maxHoleArea" type="range" min="4" max="400" step="4" aria-label="补洞面积上限"><b>{{ repair.maxHoleArea }}</b></label>
                       </div>
+                    </template>
+
+                    <template v-else-if="repair.tool === 'eraser'">
+                      <span class="rt-sep" aria-hidden="true"></span>
+                      <div class="rt-group" aria-label="擦除笔刷">
+                        <input v-model.number="repair.size" class="tool-range rt-range" type="range" min="2" max="80" step="1" aria-label="擦除粗细" title="擦除粗细">
+                        <b class="tool-value">{{ repair.size }}</b>
+                        <div class="brush-presets" role="group" aria-label="擦除预设">
+                          <button v-for="p in [6, 16, 32]" :key="p" type="button" :class="{ on: repair.size === p }" :title="`${p}px`" @click="repair.size = p">{{ p }}</button>
+                        </div>
+                      </div>
+                      <span class="rt-sep" aria-hidden="true"></span>
+                      <div class="rt-group" aria-label="清理">
+                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.activeId" title="去除杂点" @click="runRemoveSpecks">去杂</button>
+                        <label class="tool-mini rt-mini" title="杂点面积上限">上限<input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" aria-label="杂点面积上限"><b>{{ repair.maxSpeckArea }}</b></label>
+                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.activeId" title="按覆盖率重算轮廓边界像素，消除锯齿但不模糊笔画" @click="runSmoothEdges">消锯齿</button>
+                      </div>
+                    </template>
+
+                    <template v-else>
+                      <span class="rt-sep" aria-hidden="true"></span>
+                      <div class="rt-group rt-group-curve" aria-label="边缘曲线">
+                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.activeId" title="生成边缘曲线（品红=外曲线，青绿=内曲线）" @click="generateCurves">生成曲线</button>
+                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.curves.strokes.length" :title="repair.showCurves ? '隐藏曲线' : '显示曲线'" @click="toggleCurveDisplay">{{ repair.showCurves ? '隐曲线' : '显曲线' }}</button>
+                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.curves.strokes.length" :title="repair.hideImageForCurve ? '显示底图' : '隐藏底图，只显示曲线（方便看完整形态）'" @click="repair.hideImageForCurve = !repair.hideImageForCurve">
+                          <svg class="i i-sm"><use :href="repair.hideImageForCurve ? '#i-eye' : '#i-eye-off'"/></svg>{{ repair.hideImageForCurve ? '显图' : '隐图' }}
+                        </button>
+                        <div class="curve-switch" role="group" aria-label="切换笔画">
+                          <button class="pg" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="上一笔" title="上一笔" @click="switchStroke(-1)">‹</button>
+                          <span class="curve-switch-val" :title="curveSummary">{{ curveSummary }}</span>
+                          <button class="pg" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="下一笔" title="下一笔" @click="switchStroke(1)">›</button>
+                        </div>
+                        <label class="tool-mini rt-mini" title="弧度（越大越圆润）">弧度<input v-model.number="repair.curveSmooth" type="range" min="1" max="4" step="1" aria-label="曲线弧度" :disabled="!repair.curves.strokes.length" @input="drawRepairCurves()"><b>{{ repair.curveSmooth }}</b></label>
+                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!activeCurve" :class="{ 'is-on': repair.curveAddMode }" :title="repair.curveAddMode ? '加点中：单击曲线新增锚点（再点退出）' : '加点模式：单击曲线新增锚点'" @click="repair.curveAddMode = !repair.curveAddMode">{{ repair.curveAddMode ? '加点中' : '加点' }}</button>
+                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.curves.selectedAnchor" title="删除选中锚点（Delete/Backspace）" @click="deleteSelectedAnchor">删点</button>
+                      </div>
+                    </template>
+
+                    <div class="rt-group rt-group-right" aria-label="历史">
+                      <button class="icon-btn ring rt-icon" type="button" :disabled="!canUndo" title="撤销（Ctrl+Z）" aria-label="撤销" @click="undoRepair"><svg class="i i-sm"><use href="#i-undo"/></svg></button>
+                      <button class="icon-btn ring rt-icon" type="button" :disabled="!canRedo" title="重做（Ctrl+Shift+Z）" aria-label="重做" @click="redoRepair"><svg class="i i-sm"><use href="#i-redo"/></svg></button>
                     </div>
                   </div>
 
                   <div
                     ref="repairStageEl"
                     class="repair-stage"
-                    :class="{ 'pan-ready': spaceHeld && repair.activeId, 'is-panning': panning }"
+                    :class="{ 'pan-ready': spaceHeld && repair.activeId, 'is-panning': panning, 'curve-mode': curveEditable }"
                     @wheel="onRepairWheel"
                     @pointerdown="onStagePointerDown"
                     @pointermove="onStagePointerMove"
@@ -1862,7 +2334,7 @@ onUnmounted(() => {
                     @mousedown="onStageMouseDown"
                     @auxclick.prevent>
                     <div class="repair-stage-inner">
-                      <div v-show="repair.activeId" class="repair-canvas-wrap" :class="{ crisp: repair.zoom >= 1 }">
+                      <div v-show="repair.activeId" class="repair-canvas-wrap" :class="{ crisp: repair.zoom >= 1, 'hide-image': repair.hideImageForCurve }">
                         <canvas
                           ref="repairCanvasEl"
                           @pointerdown="onRepairPointerDown"
@@ -1871,10 +2343,11 @@ onUnmounted(() => {
                           @pointercancel="onRepairPointerUp"
                           @pointerleave="onRepairPointerLeave"
                           @contextmenu.prevent></canvas>
+                        <canvas ref="repairCurveEl" class="repair-curve-layer" aria-hidden="true"></canvas>
                         <span class="repair-cursor" :style="brushCursorStyle" aria-hidden="true"></span>
-                        <img v-if="repair.showOriginal" class="repair-original" :src="repairOriginalUrl" alt="原图对比"
+                        <img v-if="repair.showOriginal && !repair.hideImageForCurve" class="repair-original" :src="repairOriginalUrl" alt="原图对比"
                              :style="{ left: repairCrop.x * repair.zoom + 'px', top: repairCrop.y * repair.zoom + 'px', right: 'auto', bottom: 'auto', width: repairCanvasSize.w * repair.zoom + 'px', height: repairCanvasSize.h * repair.zoom + 'px' }">
-                        <span v-if="repair.showOriginal" class="repair-original-tag">原图</span>
+                        <span v-if="repair.showOriginal && !repair.hideImageForCurve" class="repair-original-tag">原图</span>
                       </div>
                       <div v-if="!repair.activeId" class="repair-placeholder">
                         <svg class="i"><use href="#i-brush"/></svg>

@@ -753,3 +753,252 @@ export function smoothEdges(imageData, options) {
 
   return res
 }
+
+// ---------------------------------------------------------------------------
+// 边缘曲线：外曲线 = 每个连通笔画的外轮廓；内曲线 = 笔画内部被围住的空白区域。
+// 坐标统一为输入 ImageData 的像素角点坐标（与画布 backing store 一致），
+// 便于叠加显示、拖动锚点、做点在多边形内的绘制拦截。
+// ---------------------------------------------------------------------------
+
+/** 与 smoothEdges 一致的核心前景遮罩：只取确定是笔画的像素。 */
+function buildCurveCore(data, width, height, mode) {
+  const core = new Uint8Array(width * height)
+  for (let p = 0; p < core.length; p++) {
+    const i = p * 4
+    if (data[i + 3] < 16) continue
+    if (mode === 'transparent') core[p] = data[i + 3] >= 128 ? 1 : 0
+    else if (mode === 'light') core[p] = luma(data[i], data[i + 1], data[i + 2]) < 128 ? 1 : 0
+    else core[p] = luma(data[i], data[i + 1], data[i + 2]) >= 128 ? 1 : 0
+  }
+  return core
+}
+
+/** 8 邻域连通域标记，返回 labels 与每个连通域的像素数、bbox。 */
+function labelCurveComponents(core, width, height) {
+  const total = width * height
+  const labels = new Int32Array(total).fill(-1)
+  const comps = []
+  const stack = new Int32Array(total)
+  for (let s = 0; s < total; s++) {
+    if (!core[s] || labels[s] >= 0) continue
+    const id = comps.length
+    let sp = 0
+    stack[sp++] = s
+    labels[s] = id
+    let count = 0
+    let x0 = width, y0 = height, x1 = -1, y1 = -1
+    while (sp > 0) {
+      const p = stack[--sp]
+      count++
+      const x = p % width
+      const y = (p - x) / width
+      if (x < x0) x0 = x
+      if (x > x1) x1 = x
+      if (y < y0) y0 = y
+      if (y > y1) y1 = y
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy
+        if (yy < 0 || yy >= height) continue
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue
+          const xx = x + dx
+          if (xx < 0 || xx >= width) continue
+          const q = yy * width + xx
+          if (core[q] && labels[q] < 0) {
+            labels[q] = id
+            stack[sp++] = q
+          }
+        }
+      }
+    }
+    comps.push({ id, count, bbox: { x0, y0, x1, y1 } })
+  }
+  return { labels, comps }
+}
+
+/** 追踪单个连通域的边界环；内部在左侧，外环与洞环方向相反。 */
+function traceCurveLoops(core, labels, width, height, compId) {
+  const W2 = width + 2
+  const keyOf = (x, y) => y * W2 + x
+  const keyX = (k) => k % W2
+  const keyY = (k) => (k - (k % W2)) / W2
+  const eA = []
+  const eB = []
+  const outAt = new Map()
+  const addEdge = (x1, y1, x2, y2) => {
+    const a = keyOf(x1, y1)
+    const id = eA.length
+    eA.push(a)
+    eB.push(keyOf(x2, y2))
+    const list = outAt.get(a)
+    if (list) list.push(id)
+    else outAt.set(a, [id])
+  }
+  const owned = (x, y) => x >= 0 && y >= 0 && x < width && y < height && labels[y * width + x] === compId
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (labels[y * width + x] !== compId) continue
+      if (!owned(x, y - 1)) addEdge(x, y, x + 1, y)
+      if (!owned(x + 1, y)) addEdge(x + 1, y, x + 1, y + 1)
+      if (!owned(x, y + 1)) addEdge(x + 1, y + 1, x, y + 1)
+      if (!owned(x - 1, y)) addEdge(x, y + 1, x, y)
+    }
+  }
+  if (!eA.length) return []
+  const used = new Uint8Array(eA.length)
+  const loops = []
+  for (let s = 0; s < eA.length; s++) {
+    if (used[s]) continue
+    const flat = []
+    let cur = s
+    while (cur >= 0 && !used[cur]) {
+      used[cur] = 1
+      const a = eA[cur]
+      const b = eB[cur]
+      flat.push(keyX(a), keyY(a))
+      let next = -1
+      const cands = outAt.get(b)
+      if (cands) {
+        const dx = keyX(b) - keyX(a)
+        const dy = keyY(b) - keyY(a)
+        let best = -Math.PI * 2
+        for (let q = 0; q < cands.length; q++) {
+          const id = cands[q]
+          if (used[id]) continue
+          const cx = keyX(eB[id]) - keyX(b)
+          const cy = keyY(eB[id]) - keyY(b)
+          const t = Math.atan2(dx * cy - dy * cx, dx * cx + dy * cy)
+          if (t > best) { best = t; next = id }
+        }
+      }
+      cur = next
+    }
+    if (flat.length >= 8) loops.push(flat)
+  }
+  return loops
+}
+
+function loopSignedArea(pts) {
+  let a = 0
+  for (let i = 0; i < pts.length; i += 2) {
+    const j = (i + 2) % pts.length
+    a += pts[i] * pts[j + 1] - pts[j] * pts[i + 1]
+  }
+  return a / 2
+}
+
+function rdpOpen(pts, eps) {
+  if (pts.length <= 2) return pts.slice()
+  const keep = new Uint8Array(pts.length)
+  keep[0] = 1
+  keep[pts.length - 1] = 1
+  const stack = [[0, pts.length - 1]]
+  while (stack.length) {
+    const [a, b] = stack.pop()
+    const ax = pts[a][0], ay = pts[a][1]
+    const dx = pts[b][0] - ax, dy = pts[b][1] - ay
+    const len2 = dx * dx + dy * dy
+    let maxD = -1, idx = -1
+    for (let i = a + 1; i < b; i++) {
+      const px = pts[i][0] - ax, py = pts[i][1] - ay
+      const d = len2 ? Math.abs(px * dy - py * dx) / Math.sqrt(len2) : Math.hypot(px, py)
+      if (d > maxD) { maxD = d; idx = i }
+    }
+    if (maxD > eps && idx > 0) {
+      keep[idx] = 1
+      stack.push([a, idx], [idx, b])
+    }
+  }
+  return pts.filter((_, i) => keep[i])
+}
+
+function decimateMinDist(pts, minDist) {
+  if (!pts || pts.length < 4) return pts || []
+  const out = [pts[0]]
+  let last = pts[0]
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p = pts[i]
+    if (Math.hypot(p[0] - last[0], p[1] - last[1]) >= minDist) {
+      out.push(p)
+      last = p
+    }
+  }
+  out.push(pts[pts.length - 1])
+  return out.length >= 4 ? out : pts
+}
+
+/** 闭合环简化为可拖动锚点：先降密，再 RDP，避免锚点过多。 */
+function simplifyClosedLoop(flat, eps) {
+  const pts = []
+  for (let i = 0; i < flat.length; i += 2) pts.push([flat[i], flat[i + 1]])
+  if (pts.length > 1 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) pts.pop()
+  if (pts.length < 4) return pts
+  let far = 1, max = -1
+  for (let i = 1; i < pts.length; i++) {
+    const d = (pts[i][0] - pts[0][0]) ** 2 + (pts[i][1] - pts[0][1]) ** 2
+    if (d > max) { max = d; far = i }
+  }
+  const minDist = Math.max(2, eps * 1.2)
+  const a = decimateMinDist(rdpOpen(pts.slice(0, far + 1), eps), minDist)
+  const b = decimateMinDist(rdpOpen(pts.slice(far).concat([pts[0]]), eps), minDist)
+  const out = a.concat(b.slice(1, -1))
+  return out.length >= 4 ? out : pts
+}
+
+/**
+ * 从图片提取边缘曲线：外曲线逐笔画，内曲线为笔画内部空白。
+ * @param {ImageData} imageData 工作板图像（含留白）
+ * @param {{mode?:string, minStrokeArea?:number, minHoleArea?:number, epsilon?:number}} [options]
+ * @returns {{mode:string, strokes:Array<{id:number,area:number,bbox:object,outer:Array,holes:Array}>}}
+ */
+export function extractStrokeCurves(imageData, options) {
+  const opt = options || {}
+  const res = { mode: 'transparent', strokes: [] }
+  if (!imageData || !imageData.data || !imageData.width || !imageData.height) return res
+  const { data, width, height } = imageData
+  const mode = opt.mode || detectMode(imageData)
+  res.mode = mode
+  const minStrokeArea = opt.minStrokeArea == null ? 8 : opt.minStrokeArea
+  const minHoleArea = opt.minHoleArea == null ? 12 : opt.minHoleArea
+  const epsilon = opt.epsilon == null ? 1.4 : opt.epsilon
+
+  const core = buildCurveCore(data, width, height, mode)
+  const { labels, comps } = labelCurveComponents(core, width, height)
+  for (const comp of comps) {
+    if (comp.count < minStrokeArea) continue
+    const loops = traceCurveLoops(core, labels, width, height, comp.id)
+    if (!loops.length) continue
+    let outerIdx = 0
+    let outerArea = -Infinity
+    for (let i = 0; i < loops.length; i++) {
+      const a = Math.abs(loopSignedArea(loops[i]))
+      if (a > outerArea) { outerArea = a; outerIdx = i }
+    }
+    const outer = simplifyClosedLoop(loops[outerIdx], epsilon)
+    const holes = []
+    for (let i = 0; i < loops.length; i++) {
+      if (i === outerIdx) continue
+      const a = Math.abs(loopSignedArea(loops[i]))
+      if (a < minHoleArea) continue
+      holes.push(simplifyClosedLoop(loops[i], epsilon))
+    }
+    res.strokes.push({ id: comp.id, area: comp.count, bbox: comp.bbox, outer, holes })
+  }
+  return res
+}
+
+/** 点是否在多边形内（射线法），pts 为 [[x,y],...] 或扁平 [x,y,...]。 */
+export function pointInPolygon(x, y, pts) {
+  if (!pts || pts.length < 3) return false
+  const nested = Array.isArray(pts[0])
+  const n = nested ? pts.length : pts.length / 2
+  const get = (i) => nested ? pts[i] : [pts[i * 2], pts[i * 2 + 1]]
+  let inside = false
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const a = get(i)
+    const b = get(j)
+    if ((a[1] > y) !== (b[1] > y) &&
+        x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside
+  }
+  return inside
+}
