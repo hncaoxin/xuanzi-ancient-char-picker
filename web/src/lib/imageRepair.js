@@ -887,68 +887,259 @@ function loopSignedArea(pts) {
   return a / 2
 }
 
-function rdpOpen(pts, eps) {
-  if (pts.length <= 2) return pts.slice()
-  const keep = new Uint8Array(pts.length)
+/** 边界环平铺数组 → 顶点列（去掉相邻重复点与闭合重复点），顶点全部落在真实像素边缘上。 */
+function loopToPoints(flat) {
+  const pts = []
+  const n = flat.length / 2
+  for (let i = 0; i < n; i++) {
+    const x = flat[i * 2], y = flat[i * 2 + 1]
+    const last = pts[pts.length - 1]
+    if (last && last[0] === x && last[1] === y) continue
+    pts.push([x, y])
+  }
+  if (pts.length > 1) {
+    const a = pts[0], b = pts[pts.length - 1]
+    if (a[0] === b[0] && a[1] === b[1]) pts.pop()
+  }
+  return pts
+}
+
+/** RDP，按索引保留原始边界顶点（不新造点、不平移点）。 */
+function rdpOpenIndices(pts, a, b, eps) {
+  if (b <= a) return b === a ? [a] : []
+  const keep = new Uint8Array(b - a + 1)
   keep[0] = 1
-  keep[pts.length - 1] = 1
-  const stack = [[0, pts.length - 1]]
+  keep[b - a] = 1
+  const stack = [[a, b]]
   while (stack.length) {
-    const [a, b] = stack.pop()
-    const ax = pts[a][0], ay = pts[a][1]
-    const dx = pts[b][0] - ax, dy = pts[b][1] - ay
+    const [s, e] = stack.pop()
+    const ax = pts[s][0], ay = pts[s][1]
+    const dx = pts[e][0] - ax, dy = pts[e][1] - ay
     const len2 = dx * dx + dy * dy
     let maxD = -1, idx = -1
-    for (let i = a + 1; i < b; i++) {
+    for (let i = s + 1; i < e; i++) {
       const px = pts[i][0] - ax, py = pts[i][1] - ay
       const d = len2 ? Math.abs(px * dy - py * dx) / Math.sqrt(len2) : Math.hypot(px, py)
       if (d > maxD) { maxD = d; idx = i }
     }
-    if (maxD > eps && idx > 0) {
-      keep[idx] = 1
-      stack.push([a, idx], [idx, b])
+    if (maxD > eps && idx > s) {
+      keep[idx - a] = 1
+      stack.push([s, idx], [idx, e])
     }
   }
-  return pts.filter((_, i) => keep[i])
+  const out = []
+  for (let i = a; i <= b; i++) if (keep[i - a]) out.push(i)
+  return out
 }
 
-function decimateMinDist(pts, minDist) {
-  if (!pts || pts.length < 4) return pts || []
-  const out = [pts[0]]
-  let last = pts[0]
-  for (let i = 1; i < pts.length - 1; i++) {
-    const p = pts[i]
-    if (Math.hypot(p[0] - last[0], p[1] - last[1]) >= minDist) {
-      out.push(p)
-      last = p
-    }
-  }
-  out.push(pts[pts.length - 1])
-  return out.length >= 4 ? out : pts
-}
-
-/** 闭合环简化为可拖动锚点：先降密，再 RDP，避免锚点过多。 */
-function simplifyClosedLoop(flat, eps) {
-  const pts = []
-  for (let i = 0; i < flat.length; i += 2) pts.push([flat[i], flat[i + 1]])
-  if (pts.length > 1 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) pts.pop()
-  if (pts.length < 4) return pts
+/** 闭合轮廓 RDP：返回原始顶点索引（沿环正向升序排列，从 0 开始）。极细轮廓（如 1px 笔画）按容差会退化，逐步收紧容差直到保留足够锚点。 */
+function simplifyClosedLoopIndices(pts, eps) {
+  const n = pts.length
+  if (n < 4) return pts.map((_, i) => i)
   let far = 1, max = -1
-  for (let i = 1; i < pts.length; i++) {
+  for (let i = 1; i < n; i++) {
     const d = (pts[i][0] - pts[0][0]) ** 2 + (pts[i][1] - pts[0][1]) ** 2
     if (d > max) { max = d; far = i }
   }
-  const minDist = Math.max(2, eps * 1.2)
-  const a = decimateMinDist(rdpOpen(pts.slice(0, far + 1), eps), minDist)
-  const b = decimateMinDist(rdpOpen(pts.slice(far).concat([pts[0]]), eps), minDist)
-  const out = a.concat(b.slice(1, -1))
-  return out.length >= 4 ? out : pts
+  let curEps = eps
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const head = rdpOpenIndices(pts, 0, far, curEps)
+    const tailPts = pts.slice(far).concat([pts[0]])
+    const tail = rdpOpenIndices(tailPts, 0, tailPts.length - 1, curEps)
+    const out = head.slice()
+    for (let q = 1; q < tail.length - 1; q++) out.push(far + tail[q])
+    if (out.length >= 4) return out
+    curEps *= 0.5
+  }
+  return pts.map((_, i) => i)
+}
+
+/**
+ * 尖角加密：拐角过急时，沿真实边界在角点两侧各保留一个近邻顶点（不落在弦上），
+ * 让三次曲线在角点附近的圆角半径收小、贴合原边缘，同时锚点仍全部在边缘上。
+ */
+function densifyCornerIndices(pts, idx, near, minDeg) {
+  const n = pts.length, m = idx.length
+  if (m < 3) return idx.slice()
+  // 沿环从 from 出发按 dir 前进，返回弧长首次 >= target 的顶点；限制在相邻锚点之前。
+  const walk = (from, dir, target, limit) => {
+    let dist = 0
+    let prev = pts[from]
+    let i = (from + dir + n) % n
+    const maxSteps = dir > 0 ? (limit - from + n) % n : (from - limit + n) % n
+    for (let s = 1; s < maxSteps; s++) {
+      const cur = pts[i]
+      dist += Math.hypot(cur[0] - prev[0], cur[1] - prev[1])
+      if (dist >= target) return i
+      prev = cur
+      i = (i + dir + n) % n
+    }
+    return -1
+  }
+  const before = new Map()
+  const after = new Map()
+  for (let q = 0; q < m; q++) {
+    const k = idx[q], prev = idx[(q - 1 + m) % m], next = idx[(q + 1) % m]
+    const ax = pts[k][0] - pts[prev][0], ay = pts[k][1] - pts[prev][1]
+    const bx = pts[next][0] - pts[k][0], by = pts[next][1] - pts[k][1]
+    const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by)
+    if (la < 3 || lb < 3) continue
+    const cos = (ax * bx + ay * by) / (la * lb)
+    const turn = Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI
+    if (turn < minDeg || turn > 168) continue // 缓弯不补；近 180° 回折形态保持原样
+    const target = Math.min(near, Math.min(la, lb) * 0.3)
+    if (target < 1.2) continue
+    const bwd = walk(k, -1, target, prev)
+    const fwd = walk(k, +1, target, next)
+    if (bwd >= 0) before.set(q, bwd)
+    if (fwd >= 0) after.set(q, fwd)
+  }
+  if (!before.size && !after.size) return idx.slice()
+  const out = []
+  for (let q = 0; q < m; q++) {
+    const a = idx[q], b = idx[(q + 1) % m]
+    out.push(a)
+    const total = (b - a + n) % n
+    const cands = []
+    const af = after.get(q)
+    const bf = before.get((q + 1) % m)
+    if (af != null) cands.push(af)
+    if (bf != null && bf !== af) cands.push(bf)
+    cands.sort((u, v) => ((u - a + n) % n) - ((v - a + n) % n))
+    for (const v of cands) {
+      const dv = (v - a + n) % n
+      if (dv > 0 && dv < total && v !== out[out.length - 1]) out.push(v)
+    }
+  }
+  return out
+}
+
+function _segCtrlForFit(pts, i, smooth = 2) {
+  const n = pts.length
+  const p1 = pts[i], p2 = pts[(i + 1) % n], p0 = pts[(i - 1 + n) % n], p3 = pts[(i + 2) % n]
+  const v = Math.max(0, Math.min(4, smooth))
+  const k = 0.22 + Math.max(0, v - 1) * 0.05
+  const tan = (prev, cur, next) => {
+    const ax = cur[0] - prev[0], ay = cur[1] - prev[1]
+    const bx = next[0] - cur[0], by = next[1] - cur[1]
+    const la = Math.hypot(ax, ay) || 1
+    const lb = Math.hypot(bx, by) || 1
+    let tx = ax / la + bx / lb
+    let ty = ay / la + by / lb
+    const tl = Math.hypot(tx, ty)
+    if (tl < 1e-6) { tx = bx / lb; ty = by / lb } else { tx /= tl; ty /= tl }
+    return { tx, ty, len: Math.min(la, lb) * k }
+  }
+  const t1 = tan(p0, p1, p2)
+  const t2 = tan(p1, p2, p3)
+  return [p1, [p1[0] + t1.tx * t1.len, p1[1] + t1.ty * t1.len], [p2[0] - t2.tx * t2.len, p2[1] - t2.ty * t2.len], p2]
+}
+function _sampleCtrlForFit(b, steps = 8) {
+  const out = []
+  for (let j = 0; j <= steps; j++) {
+    const t = j / steps, mt = 1 - t
+    out.push([
+      mt * mt * mt * b[0][0] + 3 * mt * mt * t * b[1][0] + 3 * mt * t * t * b[2][0] + t * t * t * b[3][0],
+      mt * mt * mt * b[0][1] + 3 * mt * mt * t * b[1][1] + 3 * mt * t * t * b[2][1] + t * t * t * b[3][1],
+    ])
+  }
+  return out
+}
+function _ptSegDistFit(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1
+  let t = ((px - ax) * dx + (py - ay) * dy) / l2
+  t = Math.max(0, Math.min(1, t))
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t))
+}
+function _distToArcPolyline(p, pts, a, b, n) {
+  let best = Infinity
+  let i = a
+  for (let guard = 0; guard < n; guard++) {
+    if (i === b) break
+    const j = (i + 1) % n
+    const d = _ptSegDistFit(p[0], p[1], pts[i][0], pts[i][1], pts[j][0], pts[j][1])
+    if (d < best) best = d
+    i = j
+  }
+  return best
+}
+/**
+ * 自适应加点：从 RDP 种子开始，在渲染后的贝塞尔曲线偏离真实边界过大处，
+ * 插入该弧段上最近的真实边界顶点。锚点始终只取原始像素边缘顶点。
+ */
+function refineAnchorsByRenderError(pts, idx, tolCurve, tolCover, smooth, maxExtra = 400) {
+  const n = pts.length
+  let out = [...new Set(idx)].sort((a, b) => a - b)
+  if (out.length < 4) return out
+  const arcInterior = (a, b) => {
+    const arr = []
+    let j = (a + 1) % n
+    while (j !== b) { arr.push(j); j = (j + 1) % n; if (j === a) break }
+    return arr
+  }
+  let extra = 0
+  while (extra < maxExtra) {
+    const m = out.length
+    const aps = out.map(i => pts[i])
+    let worst = { violation: 0 }
+    for (let q = 0; q < m; q++) {
+      const a = out[q], b = out[(q + 1) % m]
+      const interior = arcInterior(a, b)
+      if (!interior.length) continue
+      const cs = _sampleCtrlForFit(_segCtrlForFit(aps, q, smooth), 8)
+      // 曲线 -> 真实边界弧：防止切角/飘离
+      for (let s = 1; s < cs.length; s++) {
+        const p = cs[s]
+        const d = _distToArcPolyline(p, pts, a, b, n)
+        const violation = d / tolCurve
+        if (violation > worst.violation) {
+          let chosen = interior[0], cd = Infinity
+          for (const j of interior) {
+            const dd = Math.hypot(p[0] - pts[j][0], p[1] - pts[j][1])
+            if (dd < cd) { cd = dd; chosen = j }
+          }
+          worst = { violation, raw: chosen }
+        }
+      }
+      // 真实边界弧 -> 曲线：防止遗漏凸起/细节
+      if (tolCover > 0) {
+        for (let t = 1; t < interior.length; t++) {
+          const j = interior[t], p = pts[j]
+          let dmin = Infinity
+          for (let s = 0; s + 1 < cs.length; s++) {
+            const d = _ptSegDistFit(p[0], p[1], cs[s][0], cs[s][1], cs[s + 1][0], cs[s + 1][1])
+            if (d < dmin) dmin = d
+          }
+          const violation = dmin / tolCover
+          if (violation > worst.violation) worst = { violation, raw: j }
+        }
+      }
+    }
+    if (worst.violation <= 1 || out.includes(worst.raw)) break
+    out.push(worst.raw)
+    out.sort((x, y) => x - y)
+    extra++
+  }
+  return out
+}
+
+/** 边界环 → 锚点：锚点只取原始像素边缘顶点。RDP 给出稀疏种子，再按渲染偏差自适应补点，兼顾贴边与锚点数量。 */
+function anchorsFromLoop(flat, eps, cornerNear, cornerDeg, smooth = 2) {
+  const pts = loopToPoints(flat)
+  if (pts.length < 4) return pts
+  const seedEps = Math.max(eps, 2.0)
+  const idx = simplifyClosedLoopIndices(pts, seedEps)
+  // 仅对较尖的真实转角补近邻点（保住直角/尖角），再按渲染偏差补点捕获弧线误差
+  const dense = densifyCornerIndices(pts, idx, Math.min(cornerNear, 3), Math.max(cornerDeg, 50))
+  const tolCurve = 0.72
+  const tolCover = 1.15
+  return refineAnchorsByRenderError(pts, dense, tolCurve, tolCover, smooth, 500).map(i => [pts[i][0], pts[i][1]])
 }
 
 /**
  * 从图片提取边缘曲线：外曲线逐笔画，内曲线为笔画内部空白。
  * @param {ImageData} imageData 工作板图像（含留白）
- * @param {{mode?:string, minStrokeArea?:number, minHoleArea?:number, epsilon?:number}} [options]
+ * @param {{mode?:string, minStrokeArea?:number, minHoleArea?:number, epsilon?:number, cornerNear?:number, cornerDeg?:number}} [options]
  * @returns {{mode:string, strokes:Array<{id:number,area:number,bbox:object,outer:Array,holes:Array}>}}
  */
 export function extractStrokeCurves(imageData, options) {
@@ -961,6 +1152,9 @@ export function extractStrokeCurves(imageData, options) {
   const minStrokeArea = opt.minStrokeArea == null ? 8 : opt.minStrokeArea
   const minHoleArea = opt.minHoleArea == null ? 12 : opt.minHoleArea
   const epsilon = opt.epsilon == null ? 1.4 : opt.epsilon
+  const cornerNear = opt.cornerNear == null ? 4 : opt.cornerNear
+  const cornerDeg = opt.cornerDeg == null ? 35 : opt.cornerDeg
+  const smooth = opt.smooth == null ? 2 : opt.smooth
 
   const core = buildCurveCore(data, width, height, mode)
   const { labels, comps } = labelCurveComponents(core, width, height)
@@ -974,13 +1168,13 @@ export function extractStrokeCurves(imageData, options) {
       const a = Math.abs(loopSignedArea(loops[i]))
       if (a > outerArea) { outerArea = a; outerIdx = i }
     }
-    const outer = simplifyClosedLoop(loops[outerIdx], epsilon)
+    const outer = anchorsFromLoop(loops[outerIdx], epsilon, cornerNear, cornerDeg, smooth)
     const holes = []
     for (let i = 0; i < loops.length; i++) {
       if (i === outerIdx) continue
       const a = Math.abs(loopSignedArea(loops[i]))
       if (a < minHoleArea) continue
-      holes.push(simplifyClosedLoop(loops[i], epsilon))
+      holes.push(anchorsFromLoop(loops[i], epsilon, cornerNear, cornerDeg, smooth))
     }
     res.strokes.push({ id: comp.id, area: comp.count, bbox: comp.bbox, outer, holes })
   }

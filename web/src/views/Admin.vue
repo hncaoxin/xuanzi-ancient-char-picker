@@ -6,7 +6,7 @@ import { autoFillHoles, removeSpecks, smoothEdges, detectMode, extractStrokeCurv
 const PAGE_META = {
   overview: { title: '数据总览', sub: '字库、选票、用户与审计的实时概览', crumb: '总览' },
   analytics: { title: '统计分析', sub: '覆盖、趋势、画像、质量与长尾的全量分析', crumb: '统计分析' },
-  repair: { title: '图片修复', sub: '逐字检查字迹，智能补洞与笔刷修补后另存修复版本', crumb: '图片修复' },
+  repair: { title: '字库修复', sub: '逐字检查字迹，智能补洞与笔刷修补后另存修复版本', crumb: '字库修复' },
   selections: { title: '选票明细', sub: '按字、书体与人群筛选真实选票记录', crumb: '选票明细' },
   users: { title: '用户管理', sub: '真实注册用户与行为统计', crumb: '用户' },
   audits: { title: '审计日志', sub: '管理员操作记录，只读留存', crumb: '审计日志' },
@@ -66,8 +66,8 @@ const repair = ref({
   activeId: 0, active: null, mode: 'transparent',
   dirty: false, tool: 'brush', size: 16,
   // 边缘曲线：外曲线逐笔画，内曲线为笔画内空白；activeStroke 为当前选中笔画下标
-  curves: { strokes: [], dragging: null, selectedAnchor: null, version: 0 },
-  activeStroke: 0, showCurves: false, curveSmooth: 2, curveAddMode: false, hideImageForCurve: false,
+  curves: { strokes: [], dragging: null, selectedAnchor: null, selectedSegment: null, version: 0, draft: null },
+  activeStroke: 0, showCurves: false, curveSmooth: 2, curveAddMode: false, curveDrawMode: false, curveDrawTarget: 'outer', hideImageForCurve: false,
   maxHoleArea: 64, maxSpeckArea: 8,
   zoom: 1, fit: true, showOriginal: false,
   status: '从左侧选择一张字迹开始修复',
@@ -102,11 +102,13 @@ const userDrawerEl = ref(null)
 const auditDrawerEl = ref(null)
 const imgDlgEl = ref(null)
 const confirmDlgEl = ref(null)
+const discardDlgEl = ref(null)
 
 const activeUser = ref(null)
 const userRecent = ref([])
 const activeAudit = ref(null)
 const confirmState = ref(null)
+const discardState = ref(null)
 const imageList = ref([])
 const imageIndex = ref(0)
 
@@ -302,6 +304,14 @@ const activeCurve = computed(() => {
 })
 // 曲线只在“曲线”工具下可编辑；补笔/擦除时曲线仅作为参考显示，不响应锚点/加点操作。
 const curveEditable = computed(() => repair.value.tool === 'curve')
+const arcToggleLabel = computed(() => {
+  const sel = repair.value.curves.selectedSegment
+  if (!sel) return '翻弧'
+  const s = activeCurve.value
+  if (!s) return '翻弧'
+  if (segModeAt(curveModes(s, sel.type, sel.hi), sel.i) === 'line') return '直线段'
+  return segmentArcLabel(s, sel.type, sel.hi, sel.i)
+})
 const curveSummary = computed(() => {
   const n = repair.value.curves.strokes.length
   if (!n) return '无曲线'
@@ -327,8 +337,10 @@ const pwScoreLabel = computed(() => {
 
 /* ---------- auth ---------- */
 function closeAllOverlays() {
-  ;[userDrawerEl, auditDrawerEl, imgDlgEl, confirmDlgEl].forEach(r => { if (r.value?.open) r.value.close() })
-  confirmState.value = null
+  // 先兑现挂起的确认 Promise，避免关闭弹窗后调用方永远等待
+  if (confirmState.value) { const s = confirmState.value; confirmState.value = null; s.resolve(false) }
+  if (discardState.value) { const s = discardState.value; discardState.value = null; s.resolve(false) }
+  ;[userDrawerEl, auditDrawerEl, imgDlgEl, confirmDlgEl, discardDlgEl].forEach(r => { if (r.value?.open) r.value.close() })
   activeUser.value = null
   activeAudit.value = null
   userRecent.value = []
@@ -680,6 +692,7 @@ function invalidateCurves(message) {
   repair.value.curves.strokes = []
   repair.value.curves.dragging = null
   repair.value.curves.selectedAnchor = null
+  repair.value.curves.selectedSegment = null
   repair.value.activeStroke = 0
   repair.value.showCurves = false
   drawRepairCurves()
@@ -817,7 +830,7 @@ async function openRepair(item, { force = false } = {}) {
   if (!item?.id) return
   if (!force && repair.value.activeId === item.id) return
   if (!force && repair.value.dirty) {
-    const ok = await askConfirm({ title: '放弃未保存修改', text: '当前字迹的修改尚未保存，切换后修改将丢失。', okLabel: '放弃修改' })
+    const ok = await askDiscardUnsaved(item)
     if (!ok) return
   }
   repair.value.loadingImage = true
@@ -859,6 +872,7 @@ async function openRepair(item, { force = false } = {}) {
     repair.value.curves.strokes = []
     repair.value.curves.dragging = null
     repair.value.curves.selectedAnchor = null
+    repair.value.curves.selectedSegment = null
     repair.value.activeStroke = 0
     repair.value.showCurves = false
     repairUndo = []
@@ -913,58 +927,462 @@ function syncCurveCanvas() {
   repairCurveCanvas = overlay
   repairCurveCtx = overlay.getContext('2d')
 }
-// 每段曲线是两个相邻锚点之间的三次贝塞尔：端点就是锚点，相邻段共享同一锚点切线，保证过点且无折角。
-function curveSegmentControls(pts, i, smooth) {
+// 每段曲线是两个相邻锚点之间的三次贝塞尔：端点就是锚点。
+// 切线只取该锚点的前后邻居（局部）——增删锚点只影响相邻段，其他段控制点不变。
+// 弧向按段存储：side=+1 保持自然平滑（C1 连续）；side=-1 将该段翻到弦的另一侧（该段两端形成角点，Photoshop 式平滑点/角点切换）。
+// mode='line' 时退化为直线（特殊曲线：共线控制点），仍走同一贝塞尔管线。
+// curv: per-segment curvature multiplier (1 default)
+function curveSegmentControls(pts, i, smooth, arcs, modes, bodySide, curv, handles) {
   const n = pts.length
-  // 不再提供“直线”档：即使滑到最小也保持正常曲率。1→0.16，4→0.37。
+  const p1 = pts[i]
+  const p2 = pts[(i + 1) % n]
+  if (segModeAt(modes, i) === 'line') {
+    const dx = p2[0] - p1[0], dy = p2[1] - p1[1]
+    return [p1, [p1[0] + dx / 3, p1[1] + dy / 3], [p1[0] + dx * 2 / 3, p1[1] + dy * 2 / 3], p2]
+  }
   const v = Math.max(0, Math.min(4, smooth ?? 0))
-  const k = 0.16 + Math.max(0, v - 1) * 0.07
-  // 基础切线：相邻单位方向之和决定方向，长度受较短边限制；角点取角平分线，避免过冲。
-  const T = []
-  for (let a = 0; a < n; a++) {
-    const prev = pts[(a - 1 + n) % n], cur = pts[a], next = pts[(a + 1) % n]
+  const kBase = 0.22 + Math.max(0, v - 1) * 0.05
+  const curvMul = (typeof curv === 'number' && Number.isFinite(curv)) ? Math.max(0.2, Math.min(3, curv)) : 1
+  const k = kBase * curvMul
+  const p0 = pts[(i - 1 + n) % n]
+  const p3 = pts[(i + 2) % n]
+  const side = arcSideAt(arcs, i)
+
+  // Local tangent (Catmull-Rom): neighbors only, so edits stay local.
+  function tan(prev, cur, next) {
     const ax = cur[0] - prev[0], ay = cur[1] - prev[1]
     const bx = next[0] - cur[0], by = next[1] - cur[1]
-    const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by)
-    const ma = la || 1, mb = lb || 1
-    let dx = ax / ma + bx / mb
-    let dy = ay / ma + by / mb
-    let dl = Math.hypot(dx, dy)
-    if (dl < 1e-9) { dx = bx / mb; dy = by / mb; dl = 1 }
-    const len = Math.min(la || lb || 1, lb || la || 1)
-    T.push([(dx / dl) * len * k, (dy / dl) * len * k])
+    const la = Math.hypot(ax, ay) || 1, lb = Math.hypot(bx, by) || 1
+    let tx = ax / la + bx / lb, ty = ay / la + by / lb
+    const tl = Math.hypot(tx, ty)
+    if (tl < 1e-6) { tx = bx / lb; ty = by / lb } else { tx /= tl; ty /= tl }
+    const len = Math.min(la, lb) * k
+    return { tx, ty, len }
   }
-  // 逐段校正：让一段的两个控制点落在弦的同侧且垂直分量达到下限。
-  // 校正写回锚点切线，因此相邻段共享结果，仍保持 C1 连续；迭代收敛避免互相破坏。
-  for (let pass = 0; pass < 4; pass++) {
-    for (let s = 0; s < n; s++) {
-      const j = (s + 1) % n
-      const a = pts[s], b = pts[j]
-      const cx = b[0] - a[0], cy = b[1] - a[1]
-      const cl = Math.hypot(cx, cy) || 1
-      const px = -cy / cl, py = cx / cl
-      const c1 = T[s][0] * px + T[s][1] * py
-      const c2 = -(T[j][0] * px + T[j][1] * py)
-      const prevLen = Math.hypot(a[0] - pts[(s - 1 + n) % n][0], a[1] - pts[(s - 1 + n) % n][1]) || cl
-      const h = Math.max(1.5, 0.08 * Math.min(prevLen, cl))
-      // 固定交替符号，避免近共线抖动时正负来回震荡；相邻段自然形成圆润波浪而非直线。
-      const sign = s % 2 === 0 ? 1 : -1
-      const target = sign * h
-      T[s][0] += px * (target - c1)
-      T[s][1] += py * (target - c1)
-      // c2 = -dot(T[j], perp)，要让 c2=target，需 dot(T[j],perp)=-target。
-      const t2perp = -c2
-      T[j][0] += px * (-target - t2perp)
-      T[j][1] += py * (-target - t2perp)
+  const t1 = tan(p0, p1, p2)
+  const t2 = tan(p1, p2, p3)
+
+  // Natural (arcSide=+1) controls: handles follow the shared local anchor tangent, so
+  // adjacent segments are collinear at the anchor (G1) and the curve hugs the anchors.
+  let c1x = p1[0] + t1.tx * t1.len
+  let c1y = p1[1] + t1.ty * t1.len
+  let c2x = p2[0] - t2.tx * t2.len
+  let c2y = p2[1] - t2.ty * t2.len
+
+  if (side === -1) {
+    // Explicit arc flip for this segment only: mirror handles across its chord and keep a
+    // minimum bow so flipping a nearly straight segment still visibly arcs the other way.
+    const dx = p2[0] - p1[0], dy = p2[1] - p1[1]
+    const cl = Math.hypot(dx, dy) || 1
+    const nx = -dy / cl, ny = dx / cl
+    const b1 = (c1x - p1[0]) * nx + (c1y - p1[1]) * ny
+    const b2 = (c2x - p2[0]) * nx + (c2y - p2[1]) * ny
+    let area = 0
+    for (let j = 0; j < n; j++) { const k2 = (j + 1) % n; area += pts[j][0] * pts[k2][1] - pts[k2][0] * pts[j][1] }
+    const areaSign = area === 0 ? 1 : Math.sign(area)
+    const body = bodySide === -1 ? -1 : 1
+    const prefer = areaSign * body
+    const minPerp = Math.max(1.5, cl * 0.1)
+    const cap = Math.max(minPerp, cl * 0.45)
+    const sum = b1 + b2
+    const natural = Math.abs(sum) >= minPerp * 0.5
+      ? Math.sign(sum)
+      : (Math.abs(b1) >= minPerp * 0.5 ? Math.sign(b1) : (Math.abs(b2) >= minPerp * 0.5 ? Math.sign(b2) : prefer))
+    const wantSide = -natural
+    const mag1 = Math.min(cap, Math.max(Math.abs(b1), minPerp))
+    const mag2 = Math.min(cap, Math.max(Math.abs(b2), minPerp))
+    const want1 = wantSide * mag1
+    const want2 = wantSide * mag2
+    c1x += nx * (want1 - b1); c1y += ny * (want1 - b1)
+    c2x += nx * (want2 - b2); c2y += ny * (want2 - b2)
+  }
+
+  // Photoshop-like explicit handle overrides (relative to anchor). When present, respect user direction+length.
+  const h1 = handles && handles[i]
+  const h2 = handles && handles[(i + 1) % n]
+  if (h1 && h1.out && Number.isFinite(h1.out.x) && Number.isFinite(h1.out.y)) {
+    c1x = p1[0] + h1.out.x
+    c1y = p1[1] + h1.out.y
+  }
+  if (h2 && h2.in && Number.isFinite(h2.in.x) && Number.isFinite(h2.in.y)) {
+    c2x = p2[0] + h2.in.x
+    c2y = p2[1] + h2.in.y
+  }
+  return [p1, [c1x, c1y], [c2x, c2y], p2]
+}
+// 每段弧向：+1=自然平滑，-1=翻弧（仅该段）。默认 +1。
+function arcSideAt(arcs, i) {
+  const v = arcs && arcs[i]
+  return v === -1 ? -1 : 1
+}
+function curveArcs(s, type, hi) {
+  if (!s || !s.arcs) return null
+  return type === 'outer' ? s.arcs.outer : s.arcs.holes?.[hi]
+}
+
+function arcPointsFor(s, type, hi) {
+  if (!s) return null
+  return type === 'outer' ? s.outer : s.holes?.[hi]
+}
+
+function curveHandleInfo(s, type, hi, anchorIndex) {
+  // Photoshop-like handles at an anchor: left handle controls incoming segment (anchorIndex-1),
+  // right handle controls outgoing segment (anchorIndex).
+  const pts = arcPointsFor(s, type, hi)
+  if (!pts || pts.length < 2) return null
+  const n = pts.length
+  const sm = repair.value.curveSmooth
+  const arcs = curveArcs(s, type, hi)
+  const modes = curveModes(s, type, hi)
+  const curvs = curveCurvs(s, type, hi)
+  const bodySide = type === 'hole' ? -1 : 1
+  const anchor = pts[anchorIndex]
+  if (!anchor) return null
+  const outSeg = anchorIndex // segment leaving anchor
+  const inSeg = (anchorIndex - 1 + n) % n // segment entering anchor
+  const outMode = segModeAt(modes, outSeg)
+  const inMode = segModeAt(modes, inSeg)
+  const handlesArr = handleListFor(s, type, hi)
+  const outB = curveSegmentControls(pts, outSeg, sm, arcs, modes, bodySide, curvAt(curvs, outSeg), handlesArr)
+  const inB = curveSegmentControls(pts, inSeg, sm, arcs, modes, bodySide, curvAt(curvs, inSeg), handlesArr)
+  // control point near anchor: out segment's c1 (index 1) is near p1=anchor; in segment's c2 (index2) is near p2=anchor
+  const outHandle = { x: outB[1][0], y: outB[1][1], seg: outSeg, side: 'out' }
+  const inHandle = { x: inB[2][0], y: inB[2][1], seg: inSeg, side: 'in' }
+  const h = handlesArr?.[anchorIndex] || { in: null, out: null, mode: 'smooth' }
+  // Explicit zero-length handle = retracted direction line (PS corner point) => hide + not hittable.
+  const retracted = (v) => v && Math.abs(v.x) < 0.01 && Math.abs(v.y) < 0.01
+  return {
+    anchor: { x: anchor[0], y: anchor[1], index: anchorIndex },
+    out: outMode === 'line' || retracted(h.out) ? null : { ...outHandle, hasOverride: !!(h.out) },
+    in: inMode === 'line' || retracted(h.in) ? null : { ...inHandle, hasOverride: !!(h.in) },
+    mode: h.mode || 'smooth',
+    n,
+  }
+}
+
+function hitCurveHandle(p) {
+  const s = activeCurve.value
+  if (!s || !repair.value.showCurves || !curveEditable.value) return null
+  const sel = repair.value.curves.selectedAnchor
+  if (!sel) return null
+  const zoom = repair.value.zoom || 1
+  const tol = Math.max(5, 8 / Math.max(0.5, Math.min(zoom, 8)))
+  const type = sel.key.startsWith('o-') ? 'outer' : 'hole'
+  const hi = type === 'outer' ? -1 : Number(sel.key.split('-')[1])
+  const anchorIndex = type === 'outer' ? Number(sel.key.split('-')[1]) : Number(sel.key.split('-')[2])
+  const info = curveHandleInfo(s, type, hi, anchorIndex)
+  if (!info) return null
+  const candidates = []
+  if (info.in) candidates.push({ which: 'in', ...info.in })
+  if (info.out) candidates.push({ which: 'out', ...info.out })
+  let best = null
+  for (const c of candidates) {
+    const d = Math.hypot(p.x - c.x, p.y - c.y)
+    if (d <= tol && (!best || d < best.d)) best = { ...c, d, type, hi, anchorIndex }
+  }
+  if (!best) return null
+  const ax = info.anchor.x, ay = info.anchor.y
+  return { kind: 'handle', type, hi, anchorIndex, which: best.which, seg: best.seg, otherSeg: best.which === 'out' ? ((anchorIndex - 1 + info.n) % info.n) : anchorIndex, ax, ay, hx: best.x, hy: best.y, mode: info.mode || 'smooth' }
+}
+
+function ensureArcs(s) {
+  if (!s) return null
+  if (!s.arcs || typeof s.arcs !== 'object') s.arcs = { outer: [], holes: [] }
+  if (!Array.isArray(s.arcs.outer)) s.arcs.outer = []
+  if (!Array.isArray(s.arcs.holes)) s.arcs.holes = []
+  const fit = (arr, n) => {
+    while (arr.length < n) arr.push(1) // 默认同向：生成即平滑（无锯齿状折角）；用户可对单段翻弧形成角点
+    if (arr.length > n) arr.length = n
+    // 固化旧状态：null/异常值归一为同向；保留已明确的 ±1，避免增删锚点导致远端弧向漂移。
+    for (let i = 0; i < arr.length; i++) if (arr[i] !== -1 && arr[i] !== 1) arr[i] = 1
+    return arr
+  }
+  fit(s.arcs.outer, s.outer?.length || 0)
+  const holes = s.holes || []
+  holes.forEach((h, hi) => {
+    const prev = Array.isArray(s.arcs.holes[hi]) ? s.arcs.holes[hi] : []
+    s.arcs.holes[hi] = fit(prev, h?.length || 0)
+  })
+  if (s.arcs.holes.length > holes.length) s.arcs.holes.length = holes.length
+  return s.arcs
+}
+// 每段模式：'curve'(默认平滑曲线) | 'line'(直线，特殊曲线)。与 arcs 同结构、同生命周期。
+function segModeAt(modes, i) { return modes && modes[i] === 'line' ? 'line' : 'curve' }
+function curveModes(s, type, hi) {
+  if (!s || !s.segModes) return null
+  return type === 'outer' ? s.segModes.outer : s.segModes.holes?.[hi]
+}
+function ensureSegModes(s) {
+  if (!s) return null
+  if (!s.segModes || typeof s.segModes !== 'object') s.segModes = { outer: [], holes: [] }
+  if (!Array.isArray(s.segModes.outer)) s.segModes.outer = []
+  if (!Array.isArray(s.segModes.holes)) s.segModes.holes = []
+  const fit = (arr, n) => {
+    while (arr.length < n) arr.push('curve')
+    if (arr.length > n) arr.length = n
+    for (let i = 0; i < arr.length; i++) if (arr[i] !== 'line') arr[i] = 'curve'
+    return arr
+  }
+  fit(s.segModes.outer, s.outer?.length || 0)
+  const holes = s.holes || []
+  holes.forEach((h, hi) => {
+    const prev = Array.isArray(s.segModes.holes[hi]) ? s.segModes.holes[hi] : []
+    s.segModes.holes[hi] = fit(prev, h?.length || 0)
+  })
+  if (s.segModes.holes.length > holes.length) s.segModes.holes.length = holes.length
+  return s.segModes
+}
+function segModeListFor(s, type, hi) {
+  ensureSegModes(s)
+  return curveModes(s, type, hi)
+}
+function insertSegModeAt(s, type, hi, insertAt, mode) {
+  if (!s) return
+  if (!s.segModes) ensureSegModes(s)
+  const list = curveModes(s, type, hi)
+  if (!list) return
+  const pts = arcPointsFor(s, type, hi) || []
+  if (list.length < pts.length) {
+    while (list.length < pts.length - 1) list.push('curve')
+  }
+  const v = mode === 'line' ? 'line' : segModeAt(list, Math.max(0, Math.min(insertAt, list.length - 1)))
+  list.splice(Math.max(0, Math.min(insertAt, list.length)), 0, v)
+  if (list.length > pts.length) list.length = pts.length
+}
+function deleteSegModeAt(s, type, hi, idx) {
+  const list = curveModes(s, type, hi)
+  if (!list || idx < 0 || idx >= list.length) return
+  list.splice(idx, 1)
+  const pts = arcPointsFor(s, type, hi) || []
+  if (list.length > pts.length) list.length = pts.length
+}
+function toggleSegModeAt(s, type, hi, i) {
+  const list = segModeListFor(s, type, hi)
+  if (!list || i < 0 || i >= list.length) return null
+  list[i] = segModeAt(list, i) === 'line' ? 'curve' : 'line'
+  return list[i]
+}
+function segmentModeLabel(s, type, hi, i) {
+  return segModeAt(curveModes(s, type, hi), i) === 'line' ? '直线' : '曲线'
+}
+function curvAt(list, i) {
+  const v = list && list[i]
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : 1
+  return Math.max(0.2, Math.min(3, n))
+}
+function curveCurvs(s, type, hi) {
+  if (!s || !s.segCurv) return null
+  return type === 'outer' ? s.segCurv.outer : s.segCurv.holes?.[hi]
+}
+function ensureSegCurvs(s) {
+  if (!s) return null
+  if (!s.segCurv || typeof s.segCurv !== 'object') s.segCurv = { outer: [], holes: [] }
+  if (!Array.isArray(s.segCurv.outer)) s.segCurv.outer = []
+  if (!Array.isArray(s.segCurv.holes)) s.segCurv.holes = []
+  const fit = (arr, n) => {
+    while (arr.length < n) arr.push(1)
+    if (arr.length > n) arr.length = n
+    for (let i = 0; i < arr.length; i++) arr[i] = curvAt(arr, i)
+    return arr
+  }
+  fit(s.segCurv.outer, s.outer?.length || 0)
+  const holes = s.holes || []
+  holes.forEach((h, hi) => {
+    const prev = Array.isArray(s.segCurv.holes[hi]) ? s.segCurv.holes[hi] : []
+    s.segCurv.holes[hi] = fit(prev, h?.length || 0)
+  })
+  if (s.segCurv.holes.length > holes.length) s.segCurv.holes.length = holes.length
+  return s.segCurv
+}
+
+// Per-anchor handle overrides (Photoshop-like). Stored as relative offsets from anchor.
+// shape: { outer: [ {in:{x,y}|null, out:{x,y}|null, mode:'smooth'|'corner'} , ... ], holes: [[...], ...] }
+function ensureHandles(s) {
+  if (!s) return null
+  if (!s.handles || typeof s.handles !== 'object') s.handles = { outer: [], holes: [] }
+  if (!Array.isArray(s.handles.outer)) s.handles.outer = []
+  if (!Array.isArray(s.handles.holes)) s.handles.holes = []
+  const norm = (v) => {
+    if (!v || typeof v !== 'object') return { in: null, out: null, mode: 'smooth' }
+    const inH = (v.in && Number.isFinite(v.in.x) && Number.isFinite(v.in.y)) ? { x: +v.in.x, y: +v.in.y } : null
+    const outH = (v.out && Number.isFinite(v.out.x) && Number.isFinite(v.out.y)) ? { x: +v.out.x, y: +v.out.y } : null
+    const mode = v.mode === 'corner' ? 'corner' : 'smooth'
+    return { in: inH, out: outH, mode }
+  }
+  const fit = (arr, n) => {
+    while (arr.length < n) arr.push({ in: null, out: null, mode: 'smooth' })
+    if (arr.length > n) arr.length = n
+    for (let i = 0; i < arr.length; i++) arr[i] = norm(arr[i])
+    return arr
+  }
+  fit(s.handles.outer, s.outer?.length || 0)
+  const holes = s.holes || []
+  holes.forEach((h, hi) => {
+    const prev = Array.isArray(s.handles.holes[hi]) ? s.handles.holes[hi] : []
+    s.handles.holes[hi] = fit(prev, h?.length || 0)
+  })
+  if (s.handles.holes.length > holes.length) s.handles.holes.length = holes.length
+  return s.handles
+}
+function handleListFor(s, type, hi) { ensureHandles(s); return type === 'outer' ? s.handles.outer : s.handles.holes?.[hi] }
+function getHandle(s, type, hi, anchorIndex) {
+  const list = handleListFor(s, type, hi)
+  return list && list[anchorIndex] ? list[anchorIndex] : { in: null, out: null, mode: 'smooth' }
+}
+function setHandle(s, type, hi, anchorIndex, patch) {
+  const list = handleListFor(s, type, hi)
+  if (!list || !list[anchorIndex]) return null
+  list[anchorIndex] = { ...list[anchorIndex], ...patch }
+  return list[anchorIndex]
+}
+function materializeHandles(s, type, hi, anchorIndex) {
+  // Capture current auto-computed handles into explicit overrides so mode/independent edits are stable.
+  const info = curveHandleInfo(s, type, hi, anchorIndex)
+  if (!info) return null
+  const cur = getHandle(s, type, hi, anchorIndex)
+  const patch = {}
+  if (!cur.in && info.in) patch.in = { x: info.in.x - info.anchor.x, y: info.in.y - info.anchor.y }
+  if (!cur.out && info.out) patch.out = { x: info.out.x - info.anchor.x, y: info.out.y - info.anchor.y }
+  if (Object.keys(patch).length) setHandle(s, type, hi, anchorIndex, patch)
+  return getHandle(s, type, hi, anchorIndex)
+}
+function setAnchorMode(s, type, hi, anchorIndex, mode) {
+  materializeHandles(s, type, hi, anchorIndex)
+  const h = getHandle(s, type, hi, anchorIndex)
+  if (mode === 'smooth') {
+    // Make collinear (opposite directions). Preserve out length if present, else in, else derive from auto.
+    const ref = h.out || (h.in ? { x: -h.in.x, y: -h.in.y } : null)
+    if (ref) {
+      const len = Math.hypot(ref.x, ref.y) || 1
+      const ux = ref.x / len, uy = ref.y / len
+      const inLen = h.in ? Math.hypot(h.in.x, h.in.y) : len
+      const outLen = h.out ? Math.hypot(h.out.x, h.out.y) : len
+      setHandle(s, type, hi, anchorIndex, { mode: 'smooth', in: { x: -ux * inLen, y: -uy * inLen }, out: { x: ux * outLen, y: uy * outLen } })
+    } else {
+      setHandle(s, type, hi, anchorIndex, { mode: 'smooth' })
     }
+  } else {
+    setHandle(s, type, hi, anchorIndex, { mode: 'corner' })
   }
-  const p1 = pts[i], p2 = pts[(i + 1) % n]
-  return [
-    p1,
-    [p1[0] + T[i][0], p1[1] + T[i][1]],
-    [p2[0] - T[(i + 1) % n][0], p2[1] - T[(i + 1) % n][1]],
-    p2,
-  ]
+  return getHandle(s, type, hi, anchorIndex)
+}
+function toggleAnchorCornerSmooth(s, type, hi, anchorIndex) {
+  const h = getHandle(s, type, hi, anchorIndex)
+  const next = (h.mode === 'corner') ? 'smooth' : 'corner'
+  setAnchorMode(s, type, hi, anchorIndex, next)
+  return next
+}
+function clearAnchorHandles(s, type, hi, anchorIndex) {
+  // PS Convert: click smooth anchor => corner with no direction lines (explicit zero-length handles)
+  setHandle(s, type, hi, anchorIndex, { in: { x: 0, y: 0 }, out: { x: 0, y: 0 }, mode: 'corner' })
+}
+function hasVisibleHandle(h) {
+  if (!h) return false
+  const ok = (v) => v && Number.isFinite(v.x) && Number.isFinite(v.y) && (Math.abs(v.x) > 0.01 || Math.abs(v.y) > 0.01)
+  return ok(h.in) || ok(h.out)
+}
+function isSmoothAnchor(s, type, hi, anchorIndex) {
+  const h = getHandle(s, type, hi, anchorIndex)
+  if (h.mode === 'corner') return hasVisibleHandle(h) ? false : false
+  // smooth by default (including auto handles) unless explicitly retracted to zero corner
+  return true
+}
+function clearHandlesForStroke(s) {
+  if (!s) return
+  s.handles = { outer: (s.outer || []).map(() => ({ in: null, out: null, mode: 'smooth' })), holes: (s.holes || []).map(h => (h || []).map(() => ({ in: null, out: null, mode: 'smooth' }))) }
+}
+function segCurvListFor(s, type, hi) { ensureSegCurvs(s); return curveCurvs(s, type, hi) }
+function insertSegCurvAt(s, type, hi, insertAt, val) {
+  if (!s) return
+  if (!s.segCurv) ensureSegCurvs(s)
+  const list = curveCurvs(s, type, hi)
+  if (!list) return
+  const pts = arcPointsFor(s, type, hi) || []
+  if (list.length < pts.length) { while (list.length < pts.length - 1) list.push(1) }
+  const v = typeof val === 'number' ? curvAt([val], 0) : curvAt(list, Math.max(0, Math.min(insertAt, list.length - 1)))
+  list.splice(Math.max(0, Math.min(insertAt, list.length)), 0, v)
+  if (list.length > pts.length) list.length = pts.length
+}
+function deleteSegCurvAt(s, type, hi, idx) {
+  const list = curveCurvs(s, type, hi)
+  if (!list || idx < 0 || idx >= list.length) return
+  list.splice(idx, 1)
+  const pts = arcPointsFor(s, type, hi) || []
+  if (list.length > pts.length) list.length = pts.length
+}
+function setSegCurvAt(s, type, hi, i, val) {
+  const list = segCurvListFor(s, type, hi)
+  if (!list || i < 0 || i >= list.length) return null
+  list[i] = curvAt([val], 0)
+  return list[i]
+}
+function arcListFor(s, type, hi) {
+  ensureArcs(s)
+  return curveArcs(s, type, hi)
+}
+function toggleArcAt(s, type, hi, i) {
+  const list = arcListFor(s, type, hi)
+  if (!list || i < 0 || i >= list.length) return null
+  list[i] = -arcSideAt(list, i)
+  return list[i]
+}
+function insertHandleAt(s, type, hi, insertAt) {
+  if (!s) return
+  ensureHandles(s)
+  const list = handleListFor(s, type, hi)
+  if (!list) return
+  const pts = arcPointsFor(s, type, hi) || []
+  if (list.length < pts.length) { while (list.length < pts.length - 1) list.push({ in: null, out: null, mode: 'smooth' }) }
+  list.splice(Math.max(0, Math.min(insertAt, list.length)), 0, { in: null, out: null, mode: 'smooth' })
+  if (list.length > pts.length) list.length = pts.length
+}
+function deleteHandleAt(s, type, hi, idx) {
+  const list = handleListFor(s, type, hi)
+  if (!list || idx < 0 || idx >= list.length) return
+  list.splice(idx, 1)
+  const pts = arcPointsFor(s, type, hi) || []
+  if (list.length > pts.length) list.length = pts.length
+}
+function insertArcAt(s, type, hi, insertAt, side) {
+  if (!s) return
+  // ensure sync based on old length; if caller already inserted point, arcs may be 1 shorter
+  if (!s.arcs) ensureArcs(s)
+  const list = curveArcs(s, type, hi)
+  if (!list) return
+  const pts = arcPointsFor(s, type, hi) || []
+  if (list.length < pts.length) {
+    // point inserted: fill gap before insert to keep existing sides stable
+    while (list.length < pts.length - 1) list.push(list.length % 2 === 0 ? 1 : -1)
+  }
+  const v = side === -1 || side === 1 ? side : arcSideAt(list, Math.max(0, Math.min(insertAt, list.length - 1)))
+  list.splice(Math.max(0, Math.min(insertAt, list.length)), 0, v)
+  if (list.length > pts.length) list.length = pts.length
+  // keep handles array in sync
+  if (typeof insertHandleAt === 'function') insertHandleAt(s, type, hi, insertAt)
+}
+function deleteArcAt(s, type, hi, idx) {
+  const list = curveArcs(s, type, hi)
+  if (!list || idx < 0 || idx >= list.length) return
+  list.splice(idx, 1)
+  const pts = arcPointsFor(s, type, hi) || []
+  if (list.length > pts.length) list.length = pts.length
+  if (typeof deleteHandleAt === 'function') deleteHandleAt(s, type, hi, idx)
+}
+// 根据弦法线与曲线中心的关系，把 ±1 翻译成用户可理解的外弧/内弧。
+function segmentArcLabel(s, type, hi, i) {
+  const pts = arcPointsFor(s, type, hi)
+  const side = arcSideAt(curveArcs(s, type, hi), i)
+  if (!pts || pts.length < 3 || i < 0 || i >= pts.length) return side > 0 ? '内弧' : '外弧'
+  const a = pts[i], b = pts[(i + 1) % pts.length]
+  const cx = (b[0] - a[0]), cy = (b[1] - a[1])
+  const cl = Math.hypot(cx, cy) || 1
+  const px = -cy / cl, py = cx / cl
+  const midX = (a[0] + b[0]) / 2, midY = (a[1] + b[1]) / 2
+  let cenX = 0, cenY = 0
+  for (const p of pts) { cenX += p[0]; cenY += p[1] }
+  cenX /= pts.length; cenY /= pts.length
+  const normalPointsInward = px * (cenX - midX) + py * (cenY - midY) >= 0
+  return normalPointsInward === (side > 0) ? '内弧' : '外弧'
 }
 function bezierPoint(b, t) {
   const mt = 1 - t
@@ -974,14 +1392,25 @@ function bezierPoint(b, t) {
   const e = t * t * t
   return [a * b[0][0] + c * b[1][0] + d * b[2][0] + e * b[3][0], a * b[0][1] + c * b[1][1] + d * b[2][1] + e * b[3][1]]
 }
-function curveRenderPts(pts, smooth) {
+function splitBezier(b, t) {
+  const lerp = (p,q,tt)=>[p[0]+(q[0]-p[0])*tt, p[1]+(q[1]-p[1])*tt]
+  const p01=lerp(b[0],b[1],t), p12=lerp(b[1],b[2],t), p23=lerp(b[2],b[3],t)
+  const p012=lerp(p01,p12,t), p123=lerp(p12,p23,t), p0123=lerp(p012,p123,t)
+  return [[b[0],p01,p012,p0123],[p0123,p123,p23,b[3]]]
+}
+function curveRenderPts(pts, smooth, arcs, modes, bodySide, curvs, handles) {
   if (!pts || pts.length < 2) return pts || []
   if (pts.length < 3) return pts.map(p => [p[0], p[1]])
   const out = []
   const segs = 10
   for (let i = 0; i < pts.length; i++) {
-    const b = curveSegmentControls(pts, i, smooth)
-    for (let j = 0; j < segs; j++) out.push(bezierPoint(b, j / segs))
+    if (segModeAt(modes, i) === 'line') {
+      const a = pts[i], z = pts[(i + 1) % pts.length]
+      for (let j = 0; j < segs; j++) { const t = j / segs; out.push([a[0] + (z[0] - a[0]) * t, a[1] + (z[1] - a[1]) * t]) }
+    } else {
+      const b = curveSegmentControls(pts, i, smooth, arcs, modes, bodySide, curvAt(curvs, i), handles)
+      for (let j = 0; j < segs; j++) out.push(bezierPoint(b, j / segs))
+    }
   }
   return out
 }
@@ -991,14 +1420,47 @@ function drawCurvePath(ctx, pts) {
   for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1])
   ctx.closePath()
 }
-function drawSmoothCurvePath(ctx, pts) {
+function drawSmoothCurvePath(ctx, pts, smooth, arcs, modes, bodySide, curvs, handles) {
   if (!pts || pts.length < 3) return
+  const sm = smooth ?? repair.value.curveSmooth
   ctx.moveTo(pts[0][0], pts[0][1])
   for (let i = 0; i < pts.length; i++) {
-    const b = curveSegmentControls(pts, i, repair.value.curveSmooth)
-    ctx.bezierCurveTo(b[1][0], b[1][1], b[2][0], b[2][1], b[3][0], b[3][1])
+    if (segModeAt(modes, i) === 'line') {
+      const z = pts[(i + 1) % pts.length]
+      ctx.lineTo(z[0], z[1])
+    } else {
+      const b = curveSegmentControls(pts, i, sm, arcs, modes, bodySide, curvAt(curvs, i), handles)
+      ctx.bezierCurveTo(b[1][0], b[1][1], b[2][0], b[2][1], b[3][0], b[3][1])
+    }
   }
   ctx.closePath()
+}
+function drawCurveSegmentPath(ctx, pts, i, smooth, arcs, modes, bodySide, curv, handles) {
+  if (!pts || pts.length < 3 || i < 0 || i >= pts.length) return
+  if (segModeAt(modes, i) === 'line') {
+    const a = pts[i], z = pts[(i + 1) % pts.length]
+    ctx.moveTo(a[0], a[1]); ctx.lineTo(z[0], z[1]); return
+  }
+  const b = curveSegmentControls(pts, i, smooth, arcs, modes, bodySide, curv, handles)
+  ctx.moveTo(b[0][0], b[0][1])
+  ctx.bezierCurveTo(b[1][0], b[1][1], b[2][0], b[2][1], b[3][0], b[3][1])
+}
+function drawSelectedCurveSegment(ctx, s, sel, smooth, scale) {
+  const pts = arcPointsFor(s, sel.type, sel.hi)
+  if (!pts || sel.i < 0 || sel.i >= pts.length) return
+  ctx.save()
+  ctx.setLineDash([])
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  ctx.beginPath()
+  drawCurveSegmentPath(ctx, pts, sel.i, smooth, curveArcs(s, sel.type, sel.hi), curveModes(s, sel.type, sel.hi), sel.type === 'hole' ? -1 : 1, curvAt(curveCurvs(s, sel.type, sel.hi), sel.i), handleListFor(s, sel.type, sel.hi))
+  ctx.strokeStyle = 'rgba(255,255,255,.92)'
+  ctx.lineWidth = 6 / scale
+  ctx.stroke()
+  ctx.strokeStyle = '#F4B740'
+  ctx.lineWidth = 3 / scale
+  ctx.stroke()
+  ctx.restore()
 }
 
 // 曲线约束在补笔/擦除时是逐像素调用：采样多边形必须缓存，不能在热路径里反复重建。
@@ -1024,8 +1486,8 @@ function cachedCurvePolys(s) {
   const ver = repair.value.curves.version || 0
   const hit = curvePolyCache.get(s)
   if (hit && hit.sm === sm && hit.ver === ver) return hit.data
-  const outer = curveRenderPts(s.outer, sm)
-  const holes = s.holes.map(h => curveRenderPts(h, sm))
+  const outer = curveRenderPts(s.outer, sm, s.arcs?.outer, s.segModes?.outer, 1, s.segCurv?.outer, s.handles?.outer)
+  const holes = s.holes.map((h, hi) => curveRenderPts(h, sm, s.arcs?.holes?.[hi], s.segModes?.holes?.[hi], -1, s.segCurv?.holes?.[hi], s.handles?.holes?.[hi]))
   const data = {
     outer, holes,
     outerBox: polyBBox(outer),
@@ -1049,9 +1511,12 @@ function drawRepairCurves() {
   const scale = m.dpr * m.z
   ctx.setTransform(scale, 0, 0, scale, 0, 0)
   ctx.clearRect(0, 0, repairCanvas.width, repairCanvas.height)
-  if (!repair.value.showCurves) { ctx.setTransform(1, 0, 0, 1, 0, 0); return }
+  const draft = repair.value.curves.draft
+  if (!repair.value.showCurves && !draft) { ctx.setTransform(1, 0, 0, 1, 0, 0); return }
   const strokes = repair.value.curves.strokes
   const sel = repair.value.curves.selectedAnchor
+  const selSeg = repair.value.curves.selectedSegment
+  const sm = repair.value.curveSmooth
   strokes.forEach((s, idx) => {
     const active = idx === repair.value.activeStroke
     ctx.save()
@@ -1061,20 +1526,52 @@ function drawRepairCurves() {
     ctx.setLineDash([])
     // 外曲线：品红（黑/白字上都清晰）；内曲线：青绿，实线显示
     ctx.strokeStyle = active ? '#E23B7A' : 'rgba(226,59,122,.55)'
-    ctx.beginPath(); drawSmoothCurvePath(ctx, s.outer); ctx.stroke()
+    ctx.beginPath(); drawSmoothCurvePath(ctx, s.outer, sm, s.arcs?.outer, s.segModes?.outer, 1, s.segCurv?.outer, s.handles?.outer); ctx.stroke()
     ctx.strokeStyle = active ? '#14A37A' : 'rgba(20,163,122,.5)'
-    for (const h of s.holes) { ctx.beginPath(); drawSmoothCurvePath(ctx, h); ctx.stroke() }
+    s.holes.forEach((h, hi) => { ctx.beginPath(); drawSmoothCurvePath(ctx, h, sm, s.arcs?.holes?.[hi], s.segModes?.holes?.[hi], -1, s.segCurv?.holes?.[hi], s.handles?.holes?.[hi]); ctx.stroke() })
+    if (active && curveEditable.value && selSeg && selSeg.stroke === idx) {
+      drawSelectedCurveSegment(ctx, s, selSeg, sm, scale)
+    }
     if (active && curveEditable.value) {
       const rr = 5.2 / scale
       const drawPt = (pt, color, key) => {
         const selected = sel && sel.stroke === idx && sel.key === key
-        // 锚点中心使用锚点坐标本身（曲线经过锚点）
+        // anchor point sits on the curve
         ctx.beginPath(); ctx.arc(pt[0], pt[1], selected ? rr * 1.5 : rr, 0, Math.PI * 2)
         ctx.fillStyle = color
         ctx.fill()
         ctx.strokeStyle = selected ? '#111' : 'rgba(255,255,255,.96)'
         ctx.lineWidth = 1.6 / scale
         ctx.stroke()
+        // Photoshop-like handles for selected anchor: two sides adjustable independently, default linked.
+        if (selected) {
+          const type = key.startsWith('o-') ? 'outer' : 'hole'
+          const hi = type === 'outer' ? -1 : Number(key.split('-')[1])
+          const anchorIndex = type === 'outer' ? Number(key.split('-')[1]) : Number(key.split('-')[2])
+          const info = curveHandleInfo(s, type, hi, anchorIndex)
+          if (info) {
+            const handles = [info.in, info.out].filter(Boolean)
+            ctx.save()
+            ctx.setLineDash([])
+            for (const h of handles) {
+              ctx.beginPath()
+              ctx.moveTo(info.anchor.x, info.anchor.y)
+              ctx.lineTo(h.x, h.y)
+              ctx.strokeStyle = 'rgba(17,17,17,.45)'
+              ctx.lineWidth = 1 / scale
+              ctx.stroke()
+              // handle same size as anchor
+              ctx.beginPath()
+              ctx.arc(h.x, h.y, rr, 0, Math.PI * 2)
+              ctx.fillStyle = '#fff'
+              ctx.fill()
+              ctx.strokeStyle = color
+              ctx.lineWidth = 1.6 / scale
+              ctx.stroke()
+            }
+            ctx.restore()
+          }
+        }
       }
       for (let i = 0; i < s.outer.length; i++) drawPt(s.outer[i], '#E23B7A', `o-${i}`)
       for (let hi = 0; hi < s.holes.length; hi++) {
@@ -1084,47 +1581,79 @@ function drawRepairCurves() {
     }
     ctx.restore()
   })
-  ctx.setTransform(1, 0, 0, 1, 0, 0)
-}
-// 角点附近自动补锚点：锐角处两侧各插入一个近邻锚点，让圆角半径更小、更贴合原笔画。
-// 插入点仍落在原边缘上，且曲线经过所有锚点；手动“加点”继续可用于局部微调。
-function densifyCorners(strokes) {
-  const SHARP = 110
-  const RATIO = 0.22
-  function densify(pts) {
-    if (!pts || pts.length < 3) return pts
-    const out = []
-    for (let i = 0; i < pts.length; i++) {
-      const prev = pts[(i - 1 + pts.length) % pts.length]
-      const cur = pts[i]
-      const next = pts[(i + 1) % pts.length]
-      const ax = cur[0] - prev[0], ay = cur[1] - prev[1]
-      const bx = next[0] - cur[0], by = next[1] - cur[1]
-      const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by)
-      const cos = la && lb ? (ax * bx + ay * by) / (la * lb) : 1
-      const angle = Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI
-      if (angle > 1 && angle < SHARP && la > 8 && lb > 8) {
-        out.push([prev[0] + ax * (1 - RATIO), prev[1] + ay * (1 - RATIO)])
-        out.push(cur)
-        out.push([cur[0] + bx * RATIO, cur[1] + by * RATIO])
-      } else {
-        out.push(cur)
+
+  // 手动画线草稿预览（PS Pen 风格：落点 + 橡皮筋 + 手柄）
+  if (draft && draft.points.length) {
+    const dpts = draft.points
+    const dh = draft.handles || []
+    ctx.save()
+    ctx.lineWidth = 2 / scale
+    ctx.strokeStyle = draft.target === 'hole' ? '#14A37A' : '#E23B7A'
+    ctx.fillStyle = 'rgba(0,0,0,0)'
+    ctx.beginPath()
+    ctx.moveTo(dpts[0][0], dpts[0][1])
+    for (let i = 0; i < dpts.length - 1; i++) {
+      const p1 = dpts[i], p2 = dpts[i + 1]
+      const h1 = dh[i] || {}, h2 = dh[i + 1] || {}
+      const c1 = h1.out ? [p1[0] + h1.out.x, p1[1] + h1.out.y] : [p1[0], p1[1]]
+      const c2 = h2.in ? [p2[0] + h2.in.x, p2[1] + h2.in.y] : [p2[0], p2[1]]
+      if ((h1.out || h2.in)) ctx.bezierCurveTo(c1[0], c1[1], c2[0], c2[1], p2[0], p2[1])
+      else ctx.lineTo(p2[0], p2[1])
+    }
+    if (draft.pointer) {
+      const last = dpts[dpts.length - 1]
+      const lh = dh[dpts.length - 1] || {}
+      const c1 = lh.out ? [last[0] + lh.out.x, last[1] + lh.out.y] : [last[0], last[1]]
+      ctx.bezierCurveTo(c1[0], c1[1], draft.pointer[0], draft.pointer[1], draft.pointer[0], draft.pointer[1])
+    }
+    ctx.stroke()
+    ctx.strokeStyle = 'rgba(60,60,60,.55)'
+    ctx.lineWidth = 1 / scale
+    dpts.forEach((pt, i) => {
+      const h = dh[i] || {}
+      ;['in','out'].forEach((k) => {
+        const hv = h[k]
+        if (!hv) return
+        const hx = pt[0] + hv.x, hy = pt[1] + hv.y
+        ctx.beginPath(); ctx.moveTo(pt[0], pt[1]); ctx.lineTo(hx, hy); ctx.stroke()
+        ctx.fillStyle = '#fff'
+        ctx.beginPath(); ctx.arc(hx, hy, 3.2 / scale, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+      })
+    })
+    dpts.forEach((pt, i) => {
+      ctx.beginPath()
+      ctx.fillStyle = i === 0 ? '#ffcc00' : '#fff'
+      ctx.strokeStyle = draft.target === 'hole' ? '#14A37A' : '#E23B7A'
+      ctx.lineWidth = 1.6 / scale
+      ctx.rect(pt[0] - 4 / scale, pt[1] - 4 / scale, 8 / scale, 8 / scale)
+      ctx.fill(); ctx.stroke()
+    })
+    if (draft.pointer && dpts.length >= 3) {
+      const p0 = dpts[0]
+      const near = Math.hypot(draft.pointer[0]-p0[0], draft.pointer[1]-p0[1]) <= Math.max(6, 10 / Math.max(0.5, Math.min((repair.value.zoom||1),8)))
+      if (near) {
+        ctx.beginPath(); ctx.strokeStyle = '#ffcc00'; ctx.lineWidth = 1.5 / scale
+        ctx.arc(p0[0], p0[1], 8 / scale, 0, Math.PI*2); ctx.stroke()
       }
     }
-    return out
+    ctx.restore()
   }
-  return (strokes || []).map(s => ({ ...s, outer: densify(s.outer), holes: s.holes.map(densify) }))
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
 }
 function generateCurves() {
   if (!curveEditable.value) { toast('请先切换到“曲线”工具再生成曲线'); return 0 }
+  if (repair.value.curves.draft) cancelCurveDraft()
   if (!repairCtx || !repairCanvas) return 0
   const img = repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height)
-  const data = extractStrokeCurves(img, { mode: repair.value.mode, epsilon: 2.8, minHoleArea: 16 })
-  const strokes = densifyCorners(data.strokes)
+  // 严格贴合主体边缘：锚点只取像素边缘顶点，RDP 容差收紧到 ~1px，尖角两侧在真实边缘上自动补近邻点。
+  const data = extractStrokeCurves(img, { mode: repair.value.mode, epsilon: 1.0, minHoleArea: 16, smooth: repair.value.curveSmooth })
+  const strokes = data.strokes
+  strokes.forEach(s => { ensureArcs(s); ensureSegModes(s); ensureSegCurvs(s); ensureHandles(s) })
   repair.value.curves.strokes = strokes
   bumpCurveVersion()
   repair.value.curves.dragging = null
   repair.value.curves.selectedAnchor = null
+  repair.value.curves.selectedSegment = null
   repair.value.activeStroke = 0
   repair.value.showCurves = strokes.length > 0
   syncCurveCanvas()
@@ -1141,10 +1670,11 @@ function selectTool(tool) {
   repair.value.tool = tool
   painting = false
   lastPaintPt = null
+  if (tool !== 'curve') { repair.value.curveDrawMode = false; cancelCurveDraft() }
   if (tool === 'curve') {
     if (repair.value.curves.strokes.length && !repair.value.showCurves) repair.value.showCurves = true
     repair.value.status = repair.value.curves.strokes.length
-      ? '曲线编辑：拖动锚点调形，加点模式可新增锚点'
+      ? '曲线编辑：拖锚点移动；拖手柄调弧（默认联动，Alt 单侧）；Alt 点/拖锚点转换；双击锚点切换平滑/角点'
       : '曲线编辑：可先点击“生成曲线”'
   } else {
     // 切到补笔/擦除时，曲线操作全部锁定，避免误选锚点。
@@ -1152,6 +1682,7 @@ function selectTool(tool) {
     repair.value.hideImageForCurve = false
     repair.value.curves.dragging = null
     repair.value.curves.selectedAnchor = null
+    repair.value.curves.selectedSegment = null
     repair.value.status = tool === 'eraser' ? '擦除中：曲线已锁定为参考' : '补笔中：曲线已锁定为参考'
   }
   drawRepairCurves()
@@ -1166,6 +1697,7 @@ function switchStroke(delta) {
   if (!n) return
   repair.value.activeStroke = (repair.value.activeStroke + delta + n) % n
   repair.value.curves.selectedAnchor = null
+  repair.value.curves.selectedSegment = null
   drawRepairCurves()
   repair.value.status = `已切换到第 ${repair.value.activeStroke + 1}/${n} 笔`
 }
@@ -1194,8 +1726,10 @@ function eraserAllowed(p) {
 function hitCurveAnchor(p) {
   const s = activeCurve.value
   if (!s || !repair.value.showCurves || !curveEditable.value) return null
-  const tol = Math.max(10, 18 / (repair.value.zoom || 1))
-  const lists = [{ pts: s.outer, type: 'outer', i: -1, keyPrefix: 'o' }, ...s.holes.map((h, hi) => ({ pts: h, type: 'hole', i: hi, keyPrefix: `h-${hi}` }))]
+  const zoom = repair.value.zoom || 1
+  // Keep small so short segments remain selectable. (image-px; does not grow when zoomed in)
+  const tol = Math.max(2.5, 4 / Math.max(0.5, Math.min(zoom, 8)))
+  const lists = [{ pts: s.outer, type: 'outer', i: -1, keyPrefix: 'o' }, ...(s.holes || []).map((h, hi) => ({ pts: h, type: 'hole', i: hi, keyPrefix: `h-${hi}` }))]
   let best = null
   for (const list of lists) {
     for (let i = 0; i < list.pts.length; i++) {
@@ -1206,9 +1740,9 @@ function hitCurveAnchor(p) {
   return best
 }
 
-function sampleCurveSegment(pts, i, smooth) {
+function sampleCurveSegment(pts, i, smooth, arcs, modes, bodySide, curv, handles) {
   if (!pts || pts.length < 2) return []
-  const b = curveSegmentControls(pts, i, smooth)
+  const b = curveSegmentControls(pts, i, smooth, arcs, modes, bodySide, curv, handles)
   const out = []
   const segs = 12
   for (let j = 0; j <= segs; j++) out.push(bezierPoint(b, j / segs))
@@ -1218,29 +1752,46 @@ function sampleCurveSegment(pts, i, smooth) {
 function hitCurveSegment(p) {
   const s = activeCurve.value
   if (!s || !repair.value.showCurves || !curveEditable.value) return null
-  // 命中容差加大，方便新增锚点
-  const tol = Math.max(12, 22 / (repair.value.zoom || 1))
-  const lists = [{ pts: s.outer, type: 'outer', i: -1 }, ...s.holes.map((h, hi) => ({ pts: h, type: 'hole', i: hi }))]
+  // Tolerance in image coords. Generous across zoom levels (short segments must be selectable when zoomed in).
+  const zoom = repair.value.zoom || 1
+  const tol = Math.max(10, 22 / Math.max(0.5, Math.min(zoom, 8)))
+  const lists = [
+    { pts: s.outer, type: 'outer', hi: -1, arcs: s.arcs?.outer, modes: s.segModes?.outer, curvs: s.segCurv?.outer, handles: s.handles?.outer, bodySide: 1 },
+    ...(s.holes || []).map((h, hi) => ({ pts: h, type: 'hole', hi, arcs: s.arcs?.holes?.[hi], modes: s.segModes?.holes?.[hi], curvs: s.segCurv?.holes?.[hi], handles: s.handles?.holes?.[hi], bodySide: -1 })),
+  ]
   let best = null
   for (const list of lists) {
     const pts = list.pts
     if (!pts || pts.length < 2) continue
     const sm = repair.value.curveSmooth
     for (let i = 0; i < pts.length; i++) {
-      const b = curveSegmentControls(pts, i, sm)
-      const seg = sampleCurveSegment(pts, i, sm)
+      const b = curveSegmentControls(pts, i, sm, list.arcs, list.modes, list.bodySide, curvAt(list.curvs, i), list.handles)
+      const seg = sampleCurveSegment(pts, i, sm, list.arcs, list.modes, list.bodySide, curvAt(list.curvs, i), list.handles)
       for (let j = 0; j < seg.length - 1; j++) {
         const a = seg[j], b2 = seg[j + 1]
         const dx = b2[0] - a[0], dy = b2[1] - a[1]
         const len2 = dx * dx + dy * dy || 1
         let t = ((p.x - a[0]) * dx + (p.y - a[1]) * dy) / len2
         t = Math.max(0, Math.min(1, t))
-        const u = (j + t) / (seg.length - 1)
-        // 新增点取贝塞尔曲线上的精确位置，保证“锚点中心在曲线上”
-        const point = bezierPoint(b, u)
+        const u = (j + t) / Math.max(1, (seg.length - 1))
+        const point = bezierPoint(b, Math.max(0, Math.min(1, u)))
         const d = Math.hypot(p.x - point[0], p.y - point[1])
         if (d <= tol && (!best || d < best.d)) {
-          best = { ...list, insertAt: i + 1, point, d }
+          best = { ...list, i, insertAt: i + 1, point, d, u }
+        }
+      }
+      // chord fallback for very short/degenerate segments
+      const p1 = pts[i], p2 = pts[(i + 1) % pts.length]
+      if (p1 && p2) {
+        const dx = p2[0]-p1[0], dy = p2[1]-p1[1]
+        const len2 = dx*dx+dy*dy || 1
+        let t = ((p.x-p1[0])*dx + (p.y-p1[1])*dy)/len2
+        t = Math.max(0, Math.min(1, t))
+        const proj = [p1[0]+dx*t, p1[1]+dy*t]
+        const d = Math.hypot(p.x-proj[0], p.y-proj[1])
+        if (d <= tol && (!best || d < best.d)) {
+          const point = bezierPoint(b, t)
+          best = { ...list, i, insertAt: i + 1, point, d, u: t }
         }
       }
     }
@@ -1252,14 +1803,67 @@ function addCurveAnchor(hit) {
   if (!hit) return
   const s = activeCurve.value
   if (!s) return
-  const pts = hit.type === 'outer' ? s.outer : s.holes[hit.i]
+  const pts = arcPointsFor(s, hit.type, hit.hi)
   if (!pts) return
-  pts.splice(hit.insertAt, 0, hit.point)
+  ensureHandles(s)
+  const n = pts.length
+  const i = hit.i
+  const aIdx = i
+  const bIdx = (i + 1) % n
+  // PS Add Anchor: preserve segment shape exactly by splitting the actual bezier at t.
+  const t = (typeof hit.u === 'number') ? Math.max(0.001, Math.min(0.999, hit.u)) : 0.5
+  const sm = repair.value.curveSmooth
+  const arcs = curveArcs(s, hit.type, hit.hi)
+  const modes = curveModes(s, hit.type, hit.hi)
+  const curvs = curveCurvs(s, hit.type, hit.hi)
+  const handles = handleListFor(s, hit.type, hit.hi)
+  const bodySide = hit.type === 'hole' ? -1 : 1
+  const mode = segModeAt(modes, i)
+  let newPoint = hit.point
+  let leftB = null, rightB = null
+  if (mode === 'line') {
+    const p1 = pts[aIdx], p2 = pts[bIdx]
+    newPoint = [p1[0] + (p2[0]-p1[0]) * t, p1[1] + (p2[1]-p1[1]) * t]
+  } else {
+    const b = curveSegmentControls(pts, i, sm, arcs, modes, bodySide, curvAt(curvs, i), handles)
+    const parts = splitBezier(b, t)
+    leftB = parts[0]; rightB = parts[1]
+    newPoint = [leftB[3][0], leftB[3][1]]
+  }
+  // materialize endpoints so their untouched sides remain stable
+  materializeHandles(s, hit.type, hit.hi, aIdx)
+  materializeHandles(s, hit.type, hit.hi, bIdx)
+  pts.splice(hit.insertAt, 0, newPoint)
+  // insert parallel arrays (these also insert a default handle slot)
+  insertArcAt(s, hit.type, hit.hi, hit.insertAt, arcSideAt(arcs, i))
+  insertSegModeAt(s, hit.type, hit.hi, hit.insertAt, mode)
+  insertSegCurvAt(s, hit.type, hit.hi, hit.insertAt, curvAt(curvs, i))
+  // ensure handles aligned (insertArcAt does it when available)
+  ensureHandles(s)
+  const newIdx = hit.insertAt
+  // Fix handle overrides to preserve exact shape.
+  if (mode !== 'line' && leftB && rightB) {
+    // aIdx unchanged ( < newIdx ). bIdx shifted by +1 if it was >= newIdx (wrap case handled by arrays)
+    const bIdx2 = (bIdx >= newIdx) ? bIdx + 1 : bIdx
+    // endpoint A: keep its 'in', set its 'out' to leftB[1]
+    const ha = getHandle(s, hit.type, hit.hi, aIdx)
+    setHandle(s, hit.type, hit.hi, aIdx, { ...ha, out: { x: leftB[1][0] - pts[aIdx][0], y: leftB[1][1] - pts[aIdx][1] } })
+    // endpoint B: keep its 'out', set its 'in' to rightB[2]
+    const hb = getHandle(s, hit.type, hit.hi, bIdx2)
+    setHandle(s, hit.type, hit.hi, bIdx2, { ...hb, in: { x: rightB[2][0] - pts[bIdx2][0], y: rightB[2][1] - pts[bIdx2][1] } })
+    // new anchor: smooth by default, handles from split
+    setHandle(s, hit.type, hit.hi, newIdx, {
+      mode: 'smooth',
+      in: { x: leftB[2][0] - newPoint[0], y: leftB[2][1] - newPoint[1] },
+      out: { x: rightB[1][0] - newPoint[0], y: rightB[1][1] - newPoint[1] },
+    })
+  }
   bumpCurveVersion()
-  const keyPrefix = hit.type === 'outer' ? 'o' : `h-${hit.i}`
-  repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: `${keyPrefix}-${hit.insertAt}` }
+  const keyPrefix = hit.type === 'outer' ? 'o' : `h-${hit.hi}`
+  repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: `${keyPrefix}-${newIdx}` }
+  repair.value.curves.selectedSegment = null
   drawRepairCurves()
-  repair.value.status = '已新增锚点（可拖动调整弧度）'
+  repair.value.status = '已新增锚点（保持曲线形状，可拖动调整）'
 }
 
 function deleteSelectedAnchor() {
@@ -1270,24 +1874,159 @@ function deleteSelectedAnchor() {
   if (kind === 'o') {
     const idx = Number(idxStr)
     if (s.outer.length <= 4) { toast('外曲线至少保留 4 个锚点'); return }
+    // PS-style: deleting an anchor preserves neighboring curve shape as much as possible.
+    materializeHandles(s, 'outer', -1, (idx - 1 + s.outer.length) % s.outer.length)
+    materializeHandles(s, 'outer', -1, (idx + 1) % s.outer.length)
     s.outer.splice(idx, 1)
+    deleteArcAt(s, 'outer', -1, idx)
+    deleteSegModeAt(s, 'outer', -1, idx)
+    deleteSegCurvAt(s, 'outer', -1, idx)
   } else if (kind === 'h') {
     const hi = Number(idxStr)
     const idx = Number(subStr)
     const hole = s.holes[hi]
     if (!hole) return
     if (hole.length <= 3) { toast('内曲线至少保留 3 个锚点'); return }
+    materializeHandles(s, 'hole', hi, (idx - 1 + hole.length) % hole.length)
+    materializeHandles(s, 'hole', hi, (idx + 1) % hole.length)
     hole.splice(idx, 1)
+    deleteArcAt(s, 'hole', hi, idx)
+    deleteSegModeAt(s, 'hole', hi, idx)
+    deleteSegCurvAt(s, 'hole', hi, idx)
   } else return
   bumpCurveVersion()
   repair.value.curves.selectedAnchor = null
+  repair.value.curves.selectedSegment = null
   drawRepairCurves()
   repair.value.status = '已删除锚点'
 }
+function toggleSegmentArc() {
+  if (!curveEditable.value) { toast('请先切换到“曲线”工具'); return }
+  const sel = repair.value.curves.selectedSegment
+  const s = activeCurve.value
+  if (!sel || !s || sel.stroke !== repair.value.activeStroke) { toast('请先点击一条曲线段'); return }
+  if (segModeAt(curveModes(s, sel.type, sel.hi), sel.i) === 'line') { toast('直线段无弧向，可先切换为曲线'); return }
+  const side = toggleArcAt(s, sel.type, sel.hi, sel.i)
+  if (side == null) { toast('该线段已变化，请重新选择'); return }
+  bumpCurveVersion()
+  const label = segmentArcLabel(s, sel.type, sel.hi, sel.i)
+  drawRepairCurves()
+  repair.value.status = `第 ${sel.i + 1} 段已切换为${label}（仅该段）`
+}
 
-// 补笔与擦除都必须是「硬边」，不能留抗锯齿的半透明过渡。
-// canvas 的路径填充/描边天然带 AA，所以两者都直接改 ImageData：
-// 以笔刷半径做硬判定（像素中心在半径内 = 完全写入），不产生任何柔化像素。
+function cancelCurveDraft(msg) {
+  if (!repair.value.curves.draft) return
+  repair.value.curves.draft = null
+  if (msg) repair.value.status = msg
+  drawRepairCurves()
+}
+function startCurveDraft(p) {
+  if (repair.value.curveDrawTarget === 'hole' && !activeCurve.value) {
+    toast('请先选择/生成一个外轮廓，再添加内孔')
+    repair.value.curveDrawTarget = 'outer'
+  }
+  repair.value.showCurves = true
+  repair.value.curves.draft = {
+    target: repair.value.curveDrawTarget === 'hole' ? 'hole' : 'outer',
+    points: [[p.x, p.y]],
+    handles: [{ in: null, out: null, mode: 'corner' }],
+    pointer: [p.x, p.y],
+    dragIndex: 0,
+    dragging: true,
+    moved: false,
+  }
+  repair.value.curves.selectedAnchor = null
+  repair.value.curves.selectedSegment = null
+  repair.value.status = repair.value.curves.draft.target === 'hole'
+    ? '手动画线（内孔）：继续单击添加锚点，拖拽可拉出手柄；点起点/回车闭合，Esc 取消'
+    : '手动画线（外轮廓）：继续单击添加锚点，拖拽可拉出手柄；点起点/回车闭合，Esc 取消'
+  drawRepairCurves()
+}
+function appendCurveDraftPoint(p) {
+  const d = repair.value.curves.draft
+  if (!d) return
+  d.points.push([p.x, p.y])
+  d.handles.push({ in: null, out: null, mode: 'corner' })
+  d.dragIndex = d.points.length - 1
+  d.dragging = true
+  d.moved = false
+  d.pointer = [p.x, p.y]
+  drawRepairCurves()
+}
+function undoCurveDraftPoint() {
+  const d = repair.value.curves.draft
+  if (!d) return false
+  if (d.points.length <= 1) { cancelCurveDraft('已取消手动画线'); return true }
+  d.points.pop(); d.handles.pop(); d.dragIndex = -1; d.dragging = false; d.pointer = null
+  repair.value.status = '已撤销上一个手动锚点'
+  drawRepairCurves()
+  return true
+}
+function commitCurveDraft() {
+  const d = repair.value.curves.draft
+  if (!d) return false
+  if (d.points.length < 3) { toast('至少需要 3 个锚点才能闭合曲线'); return false }
+  const pts = d.points.map(pt => [Math.round(pt[0]), Math.round(pt[1])])
+  const handles = d.handles.map(h => ({
+    in: h.in ? { x: +h.in.x, y: +h.in.y } : null,
+    out: h.out ? { x: +h.out.x, y: +h.out.y } : null,
+    mode: h.mode === 'corner' ? 'corner' : 'smooth',
+  }))
+  for (const h of handles) {
+    if (h.in && Math.hypot(h.in.x, h.in.y) < 0.01) h.in = null
+    if (h.out && Math.hypot(h.out.x, h.out.y) < 0.01) h.out = null
+    if (!h.in && !h.out) h.mode = 'corner'
+  }
+  if (d.target === 'hole') {
+    const s = activeCurve.value
+    if (!s) { toast('请先选择/生成一个外轮廓，再添加内孔'); return false }
+    ensureHandles(s); ensureArcs(s); ensureSegModes(s); ensureSegCurvs(s)
+    if (!Array.isArray(s.holes)) s.holes = []
+    s.holes.push(pts)
+    s.arcs.holes.push(pts.map(() => 1))
+    s.segModes.holes.push(pts.map(() => 'curve'))
+    s.segCurv.holes.push(pts.map(() => 1))
+    s.handles.holes.push(handles)
+    repair.value.curves.selectedSegment = null
+    repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: `h-${s.holes.length - 1}-0` }
+    repair.value.status = `已手动添加内孔（${pts.length} 个锚点）`
+  } else {
+    const stroke = { outer: pts, holes: [], arcs: { outer: pts.map(() => 1), holes: [] }, segModes: { outer: pts.map(() => 'curve'), holes: [] }, segCurv: { outer: pts.map(() => 1), holes: [] }, handles: { outer: handles, holes: [] } }
+    ensureArcs(stroke); ensureSegModes(stroke); ensureSegCurvs(stroke); ensureHandles(stroke)
+    repair.value.curves.strokes.push(stroke)
+    repair.value.activeStroke = repair.value.curves.strokes.length - 1
+    repair.value.showCurves = true
+    repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: 'o-0' }
+    repair.value.curves.selectedSegment = null
+    repair.value.status = `已手动创建外轮廓（${pts.length} 个锚点）`
+  }
+  repair.value.curves.draft = null
+  repair.value.curveDrawMode = false
+  bumpCurveVersion()
+  repair.value.dirty = true
+  drawRepairCurves()
+  return true
+}
+function hitDraftStart(p) {
+  const d = repair.value.curves.draft
+  if (!d || d.points.length < 3) return false
+  const zoom = repair.value.zoom || 1
+  const tol = Math.max(6, 10 / Math.max(0.5, Math.min(zoom, 8)))
+  const p0 = d.points[0]
+  return Math.hypot(p.x - p0[0], p.y - p0[1]) <= tol
+}
+function toggleSegmentMode() {
+  if (!curveEditable.value) { toast('请先切换到“曲线”工具'); return }
+  const sel = repair.value.curves.selectedSegment
+  const s = activeCurve.value
+  if (!sel || !s || sel.stroke !== repair.value.activeStroke) { toast('请先点击一条曲线段'); return }
+  const mode = toggleSegModeAt(s, sel.type, sel.hi, sel.i)
+  if (!mode) { toast('该线段已变化，请重新选择'); return }
+  bumpCurveVersion()
+  drawRepairCurves()
+  repair.value.status = `第 ${sel.i + 1} 段已切换为${mode === 'line' ? '直线' : '曲线'}`
+}
+
 function brushFill() {
   const mode = repair.value.mode || 'transparent'
   if (repair.value.tool === 'eraser') {
@@ -1346,24 +2085,161 @@ function onRepairPointerDown(ev) {
   if (!repairCtx || !repair.value.activeId || ev.button !== 0) return
   if (repair.value.active && repair.value.active.enabled === 0) { toast('该图片已移出选字库，恢复后才能编辑'); return }
   const p = canvasPoint(ev)
-  // 曲线锚点拖动优先于绘制；不改动像素，不进入撤销栈
-  const anchor = hitCurveAnchor(p)
-  if (anchor) {
-    // 加点模式下：点击锚点视为选中，不拖拽
-    if (repair.value.curveAddMode) {
-      ev.preventDefault()
-      repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
-      drawRepairCurves()
-      return
-    }
+  // 手动画线：单击落点/拖拽拉手柄；点击起点闭合
+  if (repair.value.curveDrawMode && curveEditable.value) {
     ev.preventDefault()
-    repair.value.curves.dragging = anchor
-    repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
+    const d = repair.value.curves.draft
+    if (d && hitDraftStart(p)) { commitCurveDraft(); try { repairCanvas.releasePointerCapture?.(ev.pointerId) } catch { /* ignore */ } return }
+    if (!d) startCurveDraft(p)
+    else appendCurveDraftPoint(p)
+    try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+    return
+  }
+  // 曲线锚点拖动优先于绘制；不改动像素，不进入撤销栈
+  const handleHit = (!repair.value.curveAddMode && !repair.value.curveDrawMode && ev.detail < 2) ? hitCurveHandle(p) : null
+  if (handleHit) {
+    ev.preventDefault()
+    const cs = activeCurve.value
+    ensureHandles(cs)
+    materializeHandles(cs, handleHit.type, handleHit.hi, handleHit.anchorIndex)
+    const curH = getHandle(cs, handleHit.type, handleHit.hi, handleHit.anchorIndex)
+    // PS: smooth point handles linked by default; Alt breaks symmetry (corner/independent). Corner stays independent unless converted.
+    const linked = (curH.mode !== 'corner') && !ev.altKey
+    const info = curveHandleInfo(cs, handleHit.type, handleHit.hi, handleHit.anchorIndex)
+    repair.value.curves.dragging = {
+      kind: 'handle', stroke: repair.value.activeStroke,
+      type: handleHit.type, hi: handleHit.hi, anchorIndex: handleHit.anchorIndex,
+      which: handleHit.which, seg: handleHit.seg,
+      otherSeg: handleHit.otherSeg,
+      ax: handleHit.ax, ay: handleHit.ay,
+      startHx: handleHit.hx, startHy: handleHit.hy,
+      startOther: info ? (handleHit.which === 'out' ? info.in : info.out) : null,
+      linked,
+      moved: false,
+    }
+    setHandle(cs, handleHit.type, handleHit.hi, handleHit.anchorIndex, { mode: linked ? 'smooth' : 'corner' })
+    repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: handleHit.type === 'outer' ? `o-${handleHit.anchorIndex}` : `h-${handleHit.hi}-${handleHit.anchorIndex}` }
+    repair.value.curves.selectedSegment = null
+    repair.value.status = linked
+      ? '拖动手柄：两侧联动（平滑点），按住 Alt 可单独调整一侧'
+      : '拖动手柄：仅调整这一侧（角点/独立）'
     drawRepairCurves()
     try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
     return
   }
-  // 新增锚点：开启“加点”后单击曲线即可插入；双击曲线也可插入（兼容）
+  const anchor = (!repair.value.curveDrawMode) ? hitCurveAnchor(p) : null
+  const segHit = (curveEditable.value && !repair.value.curveAddMode && !repair.value.curveDrawMode && ev.detail < 2) ? hitCurveSegment(p) : null
+  // Prefer segment selection over anchor when a segment is hit.
+  // Short segments were unselectable because anchor radius covered the whole segment (even zoomed in).
+  const zoom = repair.value.zoom || 1
+  let useAnchor = false
+  if (anchor && !segHit) {
+    useAnchor = true
+  } else if (anchor && segHit) {
+    const u = typeof segHit.u === 'number' ? segHit.u : 0.5
+    const anchorPx = Math.max(2.5, 4 / Math.max(0.5, zoom)) // image-px radius around endpoint
+    const veryCloseAnchor = anchor.d <= anchorPx
+    const nearEnd = u < 0.12 || u > 0.88
+    // If we hit a segment, only prefer anchor when truly at an endpoint.
+    useAnchor = nearEnd && veryCloseAnchor
+  }
+  if (useAnchor) {
+    // 加点模式下：点击锚点视为选中，不拖拽
+    if (repair.value.curveAddMode) {
+      ev.preventDefault()
+      repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
+      repair.value.curves.selectedSegment = null
+      drawRepairCurves()
+      return
+    }
+    ev.preventDefault()
+    const cs = activeCurve.value
+    ensureHandles(cs)
+    // Photoshop Convert Point (Alt): click smooth anchor => retract handles (corner); drag from anchor => pull out symmetric handles.
+    if (ev.altKey) {
+      materializeHandles(cs, anchor.type, anchor.i, anchor.anchor)
+      const curH = getHandle(cs, anchor.type, anchor.i, anchor.anchor)
+      repair.value.curves.dragging = {
+        ...anchor, kind: 'anchorConvert', stroke: repair.value.activeStroke,
+        startX: p.x, startY: p.y,
+        ax: anchor.pts[anchor.anchor][0], ay: anchor.pts[anchor.anchor][1],
+        wasSmooth: curH.mode !== 'corner' && !!(curH.in || curH.out),
+        moved: false, dirtied: false,
+      }
+      repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
+      repair.value.curves.selectedSegment = null
+      repair.value.status = 'Alt：拖动可拉出/调整锚点手柄（转换点），点击平滑点可收回手柄变角点'
+      try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+      return
+    }
+    // Double-click anchor toggles corner/smooth (Curvature-like convenience).
+    if (ev.detail >= 2) {
+      const mode = toggleAnchorCornerSmooth(cs, anchor.type, anchor.i, anchor.anchor)
+      bumpCurveVersion(); repair.value.dirty = true
+      repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
+      repair.value.curves.selectedSegment = null
+      drawRepairCurves()
+      repair.value.status = mode === 'smooth' ? '锚点已转为平滑点（两侧手柄联动）' : '锚点已转为角点（两侧手柄可独立）'
+      return
+    }
+    repair.value.curves.dragging = { ...anchor, kind: 'anchor', startX: anchor.pts[anchor.anchor][0], startY: anchor.pts[anchor.anchor][1] }
+    repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
+    repair.value.curves.selectedSegment = null
+    drawRepairCurves()
+    repair.value.status = '已选中锚点：拖动移动；拖动手柄调曲率（默认联动，Alt 单侧）；Alt+拖动锚点可拉出手柄'
+    try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+    return
+  }
+  // 单击线段只选中，不落笔也不加点；双击或加点模式才插入锚点。
+  if (segHit) {
+    const seg = segHit
+    ev.preventDefault()
+    const cs = activeCurve.value
+    const pts = arcPointsFor(cs, seg.type, seg.hi) || []
+    const n = pts.length
+    const p1 = pts[seg.i]
+    const p2 = pts[(seg.i + 1) % n]
+    const dx = (p2?.[0] || 0) - (p1?.[0] || 0)
+    const dy = (p2?.[1] || 0) - (p1?.[1] || 0)
+    const len = Math.hypot(dx, dy) || 1
+    const side = arcSideAt(curveArcs(cs, seg.type, seg.hi), seg.i)
+    const signedDist = ((p.x - (p1?.[0]||0)) * (-dy) + (p.y - (p1?.[1]||0)) * dx) / len * side
+    repair.value.curves.selectedSegment = { stroke: repair.value.activeStroke, type: seg.type, hi: seg.hi, i: seg.i }
+    repair.value.curves.selectedAnchor = null
+    // Alt+drag segment = PS-like direct reshape by moving segment handles (keeps anchors fixed).
+    if (ev.altKey && segModeAt(curveModes(cs, seg.type, seg.hi), seg.i) !== 'line') {
+      const aIdx = seg.i
+      const bIdx = (seg.i + 1) % n
+      materializeHandles(cs, seg.type, seg.hi, aIdx)
+      materializeHandles(cs, seg.type, seg.hi, bIdx)
+      const ha = getHandle(cs, seg.type, seg.hi, aIdx)
+      const hb = getHandle(cs, seg.type, seg.hi, bIdx)
+      repair.value.curves.dragging = {
+        kind: 'segmentShape', stroke: repair.value.activeStroke, type: seg.type, hi: seg.hi, i: seg.i, seg: seg.i,
+        aIdx, bIdx, startPx: p.x, startPy: p.y,
+        startAOut: ha.out ? { ...ha.out } : { x: 0, y: 0 },
+        startBIn: hb.in ? { ...hb.in } : { x: 0, y: 0 },
+        startAIn: ha.in ? { ...ha.in } : null,
+        startBOut: hb.out ? { ...hb.out } : null,
+        modeA: ha.mode || 'smooth', modeB: hb.mode || 'smooth',
+        moved: false,
+      }
+      repair.value.status = `已选中第 ${seg.i + 1} 段：Alt 拖动可直接改形（移动该段两端手柄）`
+    } else {
+      repair.value.curves.dragging = {
+        kind: 'segment', stroke: repair.value.activeStroke, type: seg.type, hi: seg.hi, i: seg.i, seg: seg.i,
+        p1: { x: p1?.[0]||0, y: p1?.[1]||0 }, dx, dy, len, side,
+        start: signedDist, baseCurv: curvAt(curveCurvs(cs, seg.type, seg.hi), seg.i), moved: false,
+      }
+      const mode = segModeAt(curveModes(cs, seg.type, seg.hi), seg.i)
+      repair.value.status = mode === 'line'
+        ? `已选中第 ${seg.i + 1} 段（直线）：按 L 可切回曲线`
+        : `已选中第 ${seg.i + 1} 段：拖动该段调曲率；Alt+拖动直接改形；按空格/F翻弧向`
+    }
+    drawRepairCurves()
+    try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+    return
+  }
   if (repair.value.curveAddMode || ev.detail >= 2) {
     const seg = hitCurveSegment(p)
     if (seg) {
@@ -1399,16 +2275,135 @@ function onRepairPointerMove(ev) {
     y: ev.clientY - wrapRect.top,
     d: Math.max(4, repair.value.size * scale),
   }
+  const draft = repair.value.curves.draft
+  if (draft && draft.dragging) {
+    ev.preventDefault()
+    const dx = p.x - draft.points[draft.dragIndex][0]
+    const dy = p.y - draft.points[draft.dragIndex][1]
+    if (Math.hypot(dx, dy) > 0.8) {
+      draft.moved = true
+      draft.handles[draft.dragIndex] = { in: { x: -dx, y: -dy }, out: { x: dx, y: dy }, mode: 'smooth' }
+    }
+    // 拖拽拉手柄时不更新橡皮筋终点
+    drawRepairCurves()
+    return
+  }
+  if (draft && repair.value.curveDrawMode) {
+    draft.pointer = [p.x, p.y]
+    drawRepairCurves()
+  }
   const drag = repair.value.curves.dragging
   if (drag) {
     ev.preventDefault()
-    const s = activeCurve.value
-    if (s) {
-      const pts = drag.type === 'outer' ? s.outer : s.holes[drag.i]
-      if (pts && pts[drag.anchor]) {
-        pts[drag.anchor] = [p.x, p.y]
+    const cs = activeCurve.value
+    if (cs) {
+      if (drag.kind === 'handle') {
+        // Photoshop-like: move handle freely (2D). Default linked => mirror opposite handle (smooth).
+        // Alt => independent (corner) for this drag. Corner-mode anchors stay independent by default.
+        const linked = drag.linked && !ev.altKey
+        let hx = p.x - drag.ax
+        let hy = p.y - drag.ay
+        if (ev.shiftKey) {
+          // constrain handle angle to 45° increments
+          const ang = Math.atan2(hy, hx)
+          const snap = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4)
+          const len = Math.hypot(hx, hy)
+          hx = Math.cos(snap) * len
+          hy = Math.sin(snap) * len
+        }
+        const len = Math.hypot(hx, hy)
+        // prevent degenerate zero-length handle
+        const minLen = 0.5
+        const nx = len < minLen ? (drag.which === 'out' ? 1 : -1) : hx
+        const ny = len < minLen ? 0 : hy
+        const patch = { mode: linked ? 'smooth' : 'corner' }
+        if (drag.which === 'out') patch.out = { x: nx, y: ny }
+        else patch.in = { x: nx, y: ny }
+        if (linked) {
+          // mirror opposite handle around anchor (collinear, equal length) - PS smooth point behavior
+          const mirror = { x: -nx, y: -ny }
+          if (drag.which === 'out') patch.in = mirror
+          else patch.out = mirror
+        } else {
+          // corner/independent: keep the other handle where it currently is (materialize if it was auto)
+          const other = drag.startOther
+          const curH = getHandle(cs, drag.type, drag.hi, drag.anchorIndex)
+          if (other && drag.which === 'out' && !curH.in) {
+            patch.in = { x: other.x - drag.ax, y: other.y - drag.ay }
+          } else if (other && drag.which === 'in' && !curH.out) {
+            patch.out = { x: other.x - drag.ax, y: other.y - drag.ay }
+          }
+        }
+        if (!drag.dirtied) { repair.value.dirty = true; drag.dirtied = true }
+        setHandle(cs, drag.type, drag.hi, drag.anchorIndex, patch)
+        if (Math.hypot((p.x - drag.ax) - (drag.startHx - drag.ax), (p.y - drag.ay) - (drag.startHy - drag.ay)) > 0.5) drag.moved = true
         bumpCurveVersion()
         drawRepairCurves()
+      } else if (drag.kind === 'anchorConvert') {
+        // PS Convert Point: drag from anchor to pull out symmetric handles; Alt+click (no drag) handled on pointerup.
+        const dx = p.x - drag.ax
+        const dy = p.y - drag.ay
+        if (Math.hypot(dx, dy) > 1.2) {
+          if (!drag.dirtied) { repair.value.dirty = true; drag.dirtied = true }
+          drag.moved = true
+          setHandle(cs, drag.type, drag.i, drag.anchor, { mode: 'smooth', in: { x: -dx, y: -dy }, out: { x: dx, y: dy } })
+          bumpCurveVersion(); drawRepairCurves()
+        }
+      } else if (drag.kind === 'segmentShape') {
+        // PS-like Direct Selection segment reshape: move the two handles of this segment only.
+        const dx = p.x - drag.startPx
+        const dy = p.y - drag.startPy
+        if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) {
+          if (!drag.dirtied) { repair.value.dirty = true; drag.dirtied = true }
+          drag.moved = true
+          const aPatch = { mode: drag.modeA || 'corner', out: { x: (drag.startAOut?.x || 0) + dx, y: (drag.startAOut?.y || 0) + dy } }
+          const bPatch = { mode: drag.modeB || 'corner', in: { x: (drag.startBIn?.x || 0) + dx, y: (drag.startBIn?.y || 0) + dy } }
+          // keep opposite sides stable (materialized snapshot)
+          if (drag.startAIn) aPatch.in = { ...drag.startAIn }
+          if (drag.startBOut) bPatch.out = { ...drag.startBOut }
+          setHandle(cs, drag.type, drag.hi, drag.aIdx, aPatch)
+          setHandle(cs, drag.type, drag.hi, drag.bIdx, bPatch)
+          bumpCurveVersion(); drawRepairCurves()
+        }
+      } else if (drag.kind === 'segment') {
+        // signed distance from pointer to chord (positive = body/outward side)
+        let signedDist
+        if (drag.p1 && typeof drag.dx === 'number') {
+          signedDist = ((p.x - (drag.p1.x || 0)) * (-(drag.dy || 0)) + (p.y - (drag.p1.y || 0)) * (drag.dx || 0)) / (drag.len || 1) * (drag.side || 1)
+        } else {
+          // legacy/fallback
+          const delta = (p.x - (drag.mid?.x || 0)) * (drag.nx || 0) + (p.y - (drag.mid?.y || 0)) * (drag.ny || 0)
+          signedDist = delta
+        }
+        const raw = (drag.baseCurv || 1) + (signedDist - (drag.start || 0)) / 40
+        const next = Math.max(0.2, Math.min(3, Math.round(raw * 100) / 100))
+        const prev = curvAt(curveCurvs(cs, drag.type, drag.hi), drag.seg)
+        if (Math.abs(prev - next) > 0.001) {
+          if (!drag.dirtied) { repair.value.dirty = true; drag.dirtied = true }
+          setSegCurvAt(cs, drag.type, drag.hi, drag.seg, next)
+          drag.moved = true
+          bumpCurveVersion()
+          drawRepairCurves()
+        } else if (Math.abs(signedDist - (drag.start || 0)) > 1.5) {
+          drag.moved = true
+        }
+      } else {
+        const pts = drag.type === 'outer' ? cs.outer : cs.holes[drag.i]
+        if (pts && pts[drag.anchor]) {
+          let nx = p.x, ny = p.y
+          if (ev.shiftKey && drag.startX != null) {
+            const dx = nx - drag.startX, dy = ny - drag.startY
+            const ang = Math.atan2(dy, dx)
+            const snap = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4)
+            const len = Math.hypot(dx, dy)
+            nx = drag.startX + Math.cos(snap) * len
+            ny = drag.startY + Math.sin(snap) * len
+          }
+          if (!drag.dirtied) { repair.value.dirty = true; drag.dirtied = true }
+          pts[drag.anchor] = [nx, ny]
+          bumpCurveVersion()
+          drawRepairCurves()
+        }
       }
     }
     return
@@ -1425,9 +2420,52 @@ function onRepairPointerMove(ev) {
   }
 }
 function onRepairPointerUp(ev) {
+  const draft = repair.value.curves.draft
+  if (draft && draft.dragging) {
+    draft.dragging = false
+    // click (no drag) keeps corner point; drag already set handles
+    try { repairCanvas.releasePointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+    drawRepairCurves()
+    return
+  }
   if (repair.value.curves.dragging) {
+    const dragEnd = repair.value.curves.dragging
     repair.value.curves.dragging = null
     try { repairCanvas.releasePointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+    if (dragEnd.kind === 'segment') {
+      if (dragEnd.moved) {
+        repair.value.status = `第 ${dragEnd.seg + 1} 段曲率已调整（仅该段）`
+      } else {
+        repair.value.status = `已选中第 ${dragEnd.seg + 1} 段：按住拖动可调曲率，按空格/F翻弧向`
+      }
+    } else if (dragEnd.kind === 'handle') {
+      if (dragEnd.moved) {
+        repair.value.status = (dragEnd.linked && !ev.altKey) ? '已调整锚点两侧手柄（联动平滑）' : '已调整锚点单侧手柄（独立/角点）'
+      } else {
+        repair.value.status = '已选中手柄：拖动可调方向/曲率（默认联动；按住 Alt 拖动=仅调一侧）'
+      }
+    } else if (dragEnd.kind === 'anchorConvert') {
+      if (!dragEnd.moved) {
+        // Alt+click anchor: toggle smooth->corner(retract) / corner->smooth
+        const cs = activeCurve.value
+        if (cs) {
+          if (dragEnd.wasSmooth) {
+            clearAnchorHandles(cs, dragEnd.type, dragEnd.i, dragEnd.anchor)
+            repair.value.status = '锚点已转为角点（已收回手柄）'
+          } else {
+            setAnchorMode(cs, dragEnd.type, dragEnd.i, dragEnd.anchor, 'smooth')
+            repair.value.status = '锚点已转为平滑点（已拉出手柄）'          }
+          bumpCurveVersion(); repair.value.dirty = true
+          drawRepairCurves()
+        }
+      } else {
+        repair.value.status = '已从锚点拉出手柄（平滑点）'
+      }
+    } else if (dragEnd.kind === 'segmentShape') {
+      repair.value.status = dragEnd.moved ? `已直接调整第 ${dragEnd.seg + 1} 段形状（仅该段）` : `已选中第 ${dragEnd.seg + 1} 段：Alt+拖动可直接改形`
+    } else if (dragEnd.kind === 'anchor') {
+      repair.value.status = '已移动锚点（Shift 可约束 45°；Alt+拖动锚点可拉出/转换手柄）'
+    }
     return
   }
   if (!painting) return
@@ -1438,8 +2476,10 @@ function onRepairPointerUp(ev) {
 }
 function onRepairPointerLeave() {
   repairCursor.value.show = false
-  if (repair.value.curves.dragging) repair.value.curves.dragging = null
-  if (painting) {
+  // Do NOT clear curves.dragging here: pointer capture should keep drag alive, but
+  // some browsers still emit pointerleave; clearing it breaks "drag segment to adjust curvature".
+  // Drag is finalized by pointerup/pointercancel.
+  if (painting && !repair.value.curves.dragging) {
     painting = false
     lastPaintPt = null
     updateRepairHist()
@@ -1654,6 +2694,61 @@ function onConfirmClose() {
   if (s) { confirmState.value = null; s.resolve(false) }
 }
 
+/* ---------- discard unsaved dialog ---------- */
+// 「放弃未保存修改」专用弹窗：附带当前工作板缩略图与目标字迹，明确即将丢失的编辑。
+function askDiscardUnsaved(nextItem) {
+  return new Promise(resolve => {
+    const cur = repair.value.active || {}
+    let preview = ''
+    try {
+      const canvas = repairCanvasEl.value
+      if (canvas && canvas.width > 2 && canvas.height > 2) {
+        const crop = repairCrop.value || { x: 0, y: 0 }
+        const cw = Math.max(1, canvas.width - crop.x * 2)
+        const ch = Math.max(1, canvas.height - crop.y * 2)
+        const S = 128
+        const out = document.createElement('canvas')
+        out.width = S
+        out.height = S
+        const c2d = out.getContext('2d')
+        if (c2d) {
+          const k = Math.min(S / cw, S / ch)
+          const dw = cw * k, dh = ch * k
+          c2d.imageSmoothingEnabled = true
+          c2d.imageSmoothingQuality = 'high'
+          c2d.drawImage(canvas, crop.x, crop.y, cw, ch, (S - dw) / 2, (S - dh) / 2, dw, dh)
+          preview = out.toDataURL('image/png')
+        }
+      }
+    } catch { preview = '' }
+    const target = nextItem ? [nextItem.char, nextItem.style].filter(Boolean).join(' · ') : ''
+    discardState.value = {
+      id: cur.id || repair.value.activeId || '—',
+      char: cur.char || '字迹',
+      style: cur.style || '书体未标注',
+      preview,
+      target,
+      resolve,
+    }
+    nextTick(() => {
+      showDialog(discardDlgEl.value)
+      // 默认聚焦安全动作「继续编辑」，避免回车误放弃修改
+      discardDlgEl.value?.querySelector('.discard-cancel')?.focus()
+    })
+  })
+}
+function answerDiscard(ok) {
+  const s = discardState.value
+  if (!s) return
+  discardState.value = null
+  if (discardDlgEl.value?.open) discardDlgEl.value.close()
+  s.resolve(ok)
+}
+function onDiscardClose() {
+  const s = discardState.value
+  if (s) { discardState.value = null; s.resolve(false) }
+}
+
 /* ---------- export ---------- */
 async function runExport(mode) {
   exportOpen.value = false
@@ -1719,13 +2814,20 @@ function onDocClick(e) {
 }
 function onKey(e) {
   if (e.key === 'Escape') {
+    if (repair.value?.curves?.draft) { cancelCurveDraft('已取消手动画线'); e.preventDefault(); return }
     exportOpen.value = false
     repairMenuOpen.value = false
     railOpen.value = false
   }
   if (page.value !== 'repair') return
+  // 弹窗打开时不处理修图快捷键
+  if (document.querySelector('.admin-root dialog[open]')) return
   const t = e.target
   if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  if (repair.value.curves?.draft) {
+    if (e.key === 'Enter') { e.preventDefault(); commitCurveDraft(); return }
+    if ((e.key === 'Backspace' || e.key === 'Delete')) { e.preventDefault(); undoCurveDraftPoint(); return }
+  }
   if (e.ctrlKey || e.metaKey) {
     const k = e.key.toLowerCase()
     if (k === 'z' && !e.shiftKey) { e.preventDefault(); undoRepair() }
@@ -1739,14 +2841,29 @@ function onKey(e) {
     repair.value.size = Math.max(2, Math.min(80, next))
     return
   }
+  if ((e.key === 'f' || e.key === 'F') && curveEditable.value && repair.value.curves.selectedSegment) {
+    e.preventDefault()
+    toggleSegmentArc()
+    return
+  }
+  if ((e.key === 'l' || e.key === 'L') && curveEditable.value && repair.value.curves.selectedSegment) {
+    e.preventDefault()
+    toggleSegmentMode()
+    return
+  }
   if ((e.key === 'Delete' || e.key === 'Backspace') && curveEditable.value && repair.value.curves.selectedAnchor) {
     e.preventDefault()
     deleteSelectedAnchor()
     return
   }
   // 空格：按住即进入拖拽平移（避免页面滚动与按钮被激活）
+  // Space: toggle arc direction when a segment is selected; otherwise hold to pan canvas.
   if (e.code === 'Space' || e.key === ' ') {
     e.preventDefault()
+    if (curveEditable.value && repair.value.curves.selectedSegment) {
+      if (!e.repeat) toggleSegmentArc()
+      return
+    }
     spaceHeld.value = true
   }
 }
@@ -1871,7 +2988,7 @@ onUnmounted(() => {
               <button class="nav-item" :class="{ on: page === 'overview' }" type="button" @click="goPage('overview')"><svg class="i"><use href="#i-grid"/></svg>总览</button>
               <button class="nav-item" :class="{ on: page === 'analytics' }" type="button" @click="goPage('analytics')"><svg class="i"><use href="#i-chart"/></svg>统计分析</button>
               <button class="nav-item" :class="{ on: page === 'selections' }" type="button" @click="goPage('selections')"><svg class="i"><use href="#i-image"/></svg>选票明细<span class="nav-count">{{ navSelCount }}</span></button>
-              <button class="nav-item" :class="{ on: page === 'repair' }" type="button" @click="goPage('repair')"><svg class="i"><use href="#i-brush"/></svg>图片修复</button>
+              <button class="nav-item" :class="{ on: page === 'repair' }" type="button" @click="goPage('repair')"><svg class="i"><use href="#i-brush"/></svg>字库修复</button>
             </div>
             <div class="nav-group">
               <span class="nav-label">管理</span>
@@ -2216,7 +3333,7 @@ onUnmounted(() => {
             </section>
 
             <!-- repair -->
-            <section v-show="page === 'repair'" class="view repair-view" aria-label="图片修复">
+            <section v-show="page === 'repair'" class="view repair-view" aria-label="字库修复">
               <div class="toolbar repair-filterbar">
                 <div class="search"><svg class="i i-sm"><use href="#i-search"/></svg><input v-model="repair.q" type="search" placeholder="搜索字、作者、朝代或来源" aria-label="搜索字迹" @input="onRepairSearch"></div>
                 <div class="repair-filters">
@@ -2325,7 +3442,7 @@ onUnmounted(() => {
                       <button class="tool-btn" :class="{ on: repair.tool === 'eraser' }" type="button" title="擦除（曲线锁定为参考）" @click="selectTool('eraser')">
                         <svg class="i i-sm"><use href="#i-eraser"/></svg><span class="rt-txt">擦除</span>
                       </button>
-                      <button class="tool-btn" :class="{ on: repair.tool === 'curve' }" type="button" title="曲线编辑：拖动锚点、加点、删点" @click="selectTool('curve')">
+                      <button class="tool-btn" :class="{ on: repair.tool === 'curve' }" type="button" title="曲线编辑：拖锚点/手柄；Alt 转换/单侧；双击锚点切换平滑/角点" @click="selectTool('curve')">
                         <svg class="i i-sm"><use href="#i-curve"/></svg><span class="rt-txt">曲线</span>
                       </button>
                     </div>
@@ -2377,7 +3494,15 @@ onUnmounted(() => {
                           <button class="pg" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="下一笔" title="下一笔" @click="switchStroke(1)">›</button>
                         </div>
                         <label class="tool-mini rt-mini" title="弧度（越大越圆润）">弧度<input v-model.number="repair.curveSmooth" type="range" min="1" max="4" step="1" aria-label="曲线弧度" :disabled="!repair.curves.strokes.length" @input="drawRepairCurves()"><b>{{ repair.curveSmooth }}</b></label>
-                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!activeCurve" :class="{ 'is-on': repair.curveAddMode }" :title="repair.curveAddMode ? '加点中：单击曲线新增锚点（再点退出）' : '加点模式：单击曲线新增锚点'" @click="repair.curveAddMode = !repair.curveAddMode">{{ repair.curveAddMode ? '加点中' : '加点' }}</button>
+                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :class="{ 'is-on': repair.curveDrawMode }" :title="repair.curveDrawMode ? '手动画线中：单击落点，拖拽拉手柄，点起点/回车闭合（Esc取消）' : '手动画线：手动添加锚点创建新曲线（默认外轮廓，可选内孔）'" @click="repair.curveDrawMode = !repair.curveDrawMode; if(!repair.curveDrawMode) cancelCurveDraft(); else { repair.curveAddMode=false; repair.status = repair.curveDrawTarget==='hole' ? '手动画线：内孔模式，单击落点，点起点/回车闭合' : '手动画线：外轮廓模式，单击落点，点起点/回车闭合' }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button>
+                        <select v-if="repair.curveDrawMode" v-model="repair.curveDrawTarget" class="tool-mini rt-select" style="width:92px" title="手动画线目标" aria-label="手动画线目标">
+                          <option value="outer">外轮廓</option>
+                          <option value="hole">内孔</option>
+                        </select>
+                        <span v-if="repair.curveDrawMode && repair.curves.draft" class="rt-tip" style="white-space:nowrap">点起点/Enter 闭合 · Backspace 撤销点 · Esc 取消</span>
+                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!activeCurve" :class="{ 'is-on': repair.curveAddMode }" :title="repair.curveAddMode ? '加点中：单击曲线新增锚点（再点退出）' : '加点模式：单击曲线新增锚点'" @click="repair.curveAddMode = !repair.curveAddMode; if(repair.curveAddMode){ repair.curveDrawMode=false; cancelCurveDraft() }">{{ repair.curveAddMode ? '加点中' : '加点' }}</button>
+                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.curves.selectedSegment" :class="{ 'is-on': !!repair.curves.selectedSegment }" title="切换选中段的外弧/内弧（F）" @click="toggleSegmentArc">{{ arcToggleLabel }}</button>
+                        <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.curves.selectedSegment" title="切换选中段为直线/曲线（L），直线为特殊曲线" @click="toggleSegmentMode">直线/曲线</button>
                         <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.curves.selectedAnchor" title="删除选中锚点（Delete/Backspace）" @click="deleteSelectedAnchor">删点</button>
                       </div>
                     </template>
@@ -2714,6 +3839,35 @@ onUnmounted(() => {
             <button class="btn btn-sm" :class="confirmState.danger ? 'btn-danger' : 'btn-primary'" type="button" @click="answerConfirm(true)">{{ confirmState.okLabel }}</button>
           </div>
         </div>
+      </dialog>
+
+      <dialog ref="discardDlgEl" class="discard" aria-labelledby="discardTitle" aria-describedby="discardDesc" @close="onDiscardClose">
+        <template v-if="discardState">
+          <div class="discard-head">
+            <span class="discard-badge" aria-hidden="true"><svg class="i"><use href="#i-alert"/></svg></span>
+            <div class="discard-titles">
+              <span class="discard-kicker">未保存的修改</span>
+              <h2 id="discardTitle">放弃当前修改？</h2>
+            </div>
+          </div>
+          <p id="discardDesc" class="discard-desc">当前字迹的修复尚未保存，放弃后本轮编辑将无法恢复。<template v-if="discardState.target">随后将打开「{{ discardState.target }}」。</template></p>
+          <div class="discard-card">
+            <span class="discard-thumb" aria-hidden="true">
+              <img v-if="discardState.preview" :src="discardState.preview" alt="">
+              <svg v-else class="i"><use href="#i-image"/></svg>
+            </span>
+            <span class="discard-meta">
+              <span class="discard-label">正在编辑 · #{{ discardState.id }}</span>
+              <b class="discard-name">{{ discardState.char }}<i v-if="discardState.style"> · {{ discardState.style }}</i></b>
+              <span class="discard-sub">放弃后恢复为服务器上的已保存版本</span>
+            </span>
+            <span class="discard-pill">未保存</span>
+          </div>
+          <div class="discard-actions">
+            <button class="btn btn-quiet discard-cancel" type="button" @click="answerDiscard(false)">继续编辑</button>
+            <button class="btn btn-danger discard-ok" type="button" @click="answerDiscard(true)">放弃修改</button>
+          </div>
+        </template>
       </dialog>
 
       <dialog ref="imgDlgEl" class="imgdlg" aria-labelledby="imgTitle" @close="onImageClose">
