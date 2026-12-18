@@ -109,6 +109,12 @@ export function initDb() {
     "ALTER TABLE images ADD COLUMN repair_file_name TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE images ADD COLUMN repair_updated_at TEXT DEFAULT ''",
     "ALTER TABLE images ADD COLUMN repair_count INTEGER NOT NULL DEFAULT 0",
+    // 高清修复：记录保存时的倍数与输出尺寸，选字端按此展示；未放大/旧记录兼容为 1 / 0 / 0
+    "ALTER TABLE images ADD COLUMN repair_scale INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE images ADD COLUMN repair_width INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE images ADD COLUMN repair_height INTEGER NOT NULL DEFAULT 0",
+    // 矢量修复：与 PNG 同生命周期的可空引用，旧记录为空表示没有矢量，前端回退位图
+    "ALTER TABLE images ADD COLUMN repair_vector_name TEXT NOT NULL DEFAULT ''",
   ]) {
     try { db.exec(sql); } catch { /* column/table may already exist */ }
   }

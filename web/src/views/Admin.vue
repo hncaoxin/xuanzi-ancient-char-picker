@@ -1,12 +1,15 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { adminApi, getAdminToken, setAdminToken, clearAdminToken } from '../api'
-import { autoFillHoles, removeSpecks, smoothEdges, detectMode, extractStrokeCurves, pointInPolygon } from '../lib/imageRepair'
+import { autoFillHoles, removeSpecks, smoothEdges, detectMode, extractStrokeCurves, pointInPolygon, runRepairPipeline, runRepairStep, effectiveScale, recommendedScale } from '../lib/imageRepair'
+import { toImageData } from '../lib/repairWorkerCore'
+import { segModeAt, curvAt, arcSideAt, curveSegmentControls, strokesToSvg } from '../lib/curveGeometry'
 
 const PAGE_META = {
   overview: { title: '数据总览', sub: '字库、选票、用户与审计的实时概览', crumb: '总览' },
   analytics: { title: '统计分析', sub: '覆盖、趋势、画像、质量与长尾的全量分析', crumb: '统计分析' },
-  repair: { title: '字库修复', sub: '逐字检查字迹，智能补洞与笔刷修补后另存修复版本', crumb: '字库修复' },
+  repair: { title: '字库修复', sub: '基础字库与修复库：逐字检查字迹，一键七步修复后另存版本', crumb: '字库修复' },
+  good: { title: '好字库', sub: '用户选出的好字，按当前修复版本展示', crumb: '好字库' },
   selections: { title: '选票明细', sub: '按字、书体与人群筛选真实选票记录', crumb: '选票明细' },
   users: { title: '用户管理', sub: '真实注册用户与行为统计', crumb: '用户' },
   audits: { title: '审计日志', sub: '管理员操作记录，只读留存', crumb: '审计日志' },
@@ -60,15 +63,24 @@ const filterOptions = ref({ styles: [], chars: [], userTypes: [], ageGroups: [] 
 const users = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', userType: '', status: '' })
 const sels = ref({ items: [], total: 0, page: 1, pageSize: 25, q: '', char: '', style: '', user_type: '', age_group: '', user_id: 0, user_label: '' })
 const audits = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', action: '' })
+const good = ref({ items: [], total: 0, page: 1, pageSize: 24, char: '', style: '', userId: 0, loading: false })
 const repair = ref({
   items: [], total: 0, page: 1, pageSize: 24, q: '', char: '', style: '', state: '',
   loading: false, loadingImage: false, saving: false,
   activeId: 0, active: null, mode: 'transparent',
   dirty: false, tool: 'brush', size: 16,
   // 边缘曲线：外曲线逐笔画，内曲线为笔画内空白；activeStroke 为当前选中笔画下标
-  curves: { strokes: [], dragging: null, selectedAnchor: null, selectedSegment: null, version: 0, draft: null },
+  // curveSpace: 'image'=坐标相对导出图；'board'=含 1.25 留白的工作板坐标，导出需减 crop 偏移
+  curves: { strokes: [], dragging: null, selectedAnchor: null, selectedSegment: null, version: 0, draft: null, curveSpace: 'image' },
   activeStroke: 0, showCurves: false, curveSmooth: 2, curveAddMode: false, curveDrawMode: false, curveDrawTarget: 'outer', hideImageForCurve: false,
   maxHoleArea: 64, maxSpeckArea: 8,
+  // 修复倍数：默认按图片尺寸自适应（避免 10 倍卡顿），用户可手动选择；
+  // appliedScale 为相对原图已放大的累计倍数（保存时上报）
+  requestedScale: 5, appliedScale: 1, runningAuto: false,
+  // 分步修复：记录每步是否已执行，便于人工逐步微调
+  runningStep: '', stepDone: {},
+  // 矢量图：由曲线序列化得到，stale 表示像素已变化但矢量尚未同步
+  vectorText: '', vectorMode: 'raster', vectorStale: false,
   zoom: 1, fit: true, showOriginal: false,
   status: '从左侧选择一张字迹开始修复',
 })
@@ -81,10 +93,18 @@ const panning = ref(false)
 let panStart = null
 const repairHist = ref({ undo: 0, redo: 0 })
 const repairCanvasSize = ref({ w: 0, h: 0 })
-// 原图在工作板内的偏移；工作板按原图 1.25 倍留白，保存时裁掉留白
+// 当前图在工作板内的偏移；工作板按当前图 1.25 倍留白，保存时裁掉留白
 const repairCrop = ref({ x: 0, y: 0 })
 const repairCursor = ref({ show: false, x: 0, y: 0, d: 0 })
 const repairOriginalUrl = ref('')
+const vectorDataUrl = computed(() => repair.value.vectorText
+  ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(repair.value.vectorText)}`
+  : '')
+const vectorStateLabel = computed(() => {
+  if (!repair.value.vectorText) return '暂无矢量'
+  return repair.value.vectorStale ? '矢量待更新' : '矢量已就绪'
+})
+let vectorSyncTimer = 0
 let repairCanvas = null
 let repairCtx = null
 let repairCurveCanvas = null
@@ -95,8 +115,12 @@ let painting = false
 let lastPaintPt = null
 let originalObjectUrl = ''
 let repairTimer = null
+let goodTimer = null
 let repairRO = null
 let repairFitRaf = 0
+// 一键修复在 Worker 里跑，避免大图放大+曲线提取阻塞主线程。
+let repairWorker = null
+let repairWorkerSeq = 0
 
 const userDrawerEl = ref(null)
 const auditDrawerEl = ref(null)
@@ -198,6 +222,15 @@ const userPages = computed(() => Math.max(1, Math.ceil((users.value.total || 0) 
 const selPages = computed(() => Math.max(1, Math.ceil((sels.value.total || 0) / (sels.value.pageSize || 1))))
 const auditPages = computed(() => Math.max(1, Math.ceil((audits.value.total || 0) / (audits.value.pageSize || 1))))
 const repairPages = computed(() => Math.max(1, Math.ceil((repair.value.total || 0) / (repair.value.pageSize || 1))))
+const goodPages = computed(() => Math.max(1, Math.ceil((good.value.total || 0) / (good.value.pageSize || 1))))
+// 一键修复实际会达到的累计倍数：按原图尺寸收敛到 1–100 与 8192/1600 万像素上限。
+const plannedRepairScale = computed(() => {
+  const applied = Math.max(1, Number(repair.value.appliedScale) || 1)
+  const ow = Math.max(1, Math.round((repairCanvasSize.value.w || applied) / applied))
+  const oh = Math.max(1, Math.round((repairCanvasSize.value.h || applied) / applied))
+  const total = effectiveScale(ow, oh, applied * (Number(repair.value.requestedScale) || 1))
+  return Math.max(applied, total)
+})
 const topImages = computed(() => (stats.value?.topImages || []).slice(0, 8))
 const styleDist = computed(() => (stats.value?.byStyle || []).filter(x => x.votes > 0))
 const styleMax = computed(() => Math.max(1, ...styleDist.value.map(x => x.votes || 0)))
@@ -271,6 +304,7 @@ const qualityItems = computed(() => {
   ]
 })
 const navSelCount = computed(() => fmt(overview.value?.selections ?? sels.value.total))
+const navGoodCount = computed(() => fmt(overview.value?.goodImages ?? good.value.total))
 const navUserCount = computed(() => fmt(overview.value?.users ?? users.value.total))
 const navAuditCount = computed(() => audits.value.total ? fmt(audits.value.total) : '—')
 const selChips = computed(() => {
@@ -514,6 +548,7 @@ function goPage(p) {
   if (p === 'overview') loadOverview()
   else if (p === 'analytics') loadAnalytics()
   else if (p === 'repair') { loadRepairImages(repair.value.page); nextTick(() => requestAnimationFrame(() => { if (repair.value.fit) fitRepair() })) }
+  else if (p === 'good') loadGoodLibrary(1)
   else if (p === 'users') loadUsers(1)
   else if (p === 'selections') loadSelections(1)
   else if (p === 'audits') loadAudits(1)
@@ -523,6 +558,7 @@ function refreshPage() {
   if (page.value === 'overview') loadOverview()
   else if (page.value === 'analytics') loadAnalytics()
   else if (page.value === 'repair') loadRepairImages(repair.value.page)
+  else if (page.value === 'good') loadGoodLibrary(good.value.page)
   else if (page.value === 'users') loadUsers(users.value.page)
   else if (page.value === 'selections') loadSelections(sels.value.page)
   else if (page.value === 'audits') loadAudits(audits.value.page)
@@ -652,6 +688,33 @@ function onRepairSearch() {
 }
 function applyRepairFilter() { repair.value.page = 1; loadRepairImages() }
 function changeRepairPageSize() { repair.value.page = 1; loadRepairImages() }
+
+/* ---------- 好字库（选字策展视图） ---------- */
+function goodQuery() {
+  const p = new URLSearchParams()
+  p.set('page', good.value.page)
+  p.set('pageSize', good.value.pageSize)
+  for (const k of ['char', 'style', 'userId']) if (good.value[k]) p.set(k, good.value[k])
+  return p.toString()
+}
+function onGoodSearch() { clearTimeout(goodTimer); goodTimer = setTimeout(() => { good.value.page = 1; loadGoodLibrary() }, 320) }
+function applyGoodFilter() { good.value.page = 1; loadGoodLibrary() }
+function changeGoodPageSize() { good.value.page = 1; loadGoodLibrary() }
+async function loadGoodLibrary(p) {
+  if (p) good.value.page = p
+  good.value.loading = true
+  try {
+    const d = await adminApi.goodLibrary(goodQuery())
+    good.value.items = d.items || []
+    good.value.total = d.total || 0
+    good.value.page = d.page || good.value.page
+    good.value.pageSize = d.pageSize || good.value.pageSize
+  } catch (e) {
+    if (!handleUnauthorized(e)) toast('好字库加载失败：' + e.message)
+  } finally {
+    good.value.loading = false
+  }
+}
 async function loadRepairImages(p) {
   if (p) repair.value.page = p
   repair.value.loading = true
@@ -677,18 +740,137 @@ function releaseOriginalUrl() {
 function updateRepairHist() {
   repairHist.value = { undo: repairUndo.length, redo: repairRedo.length }
 }
-function snapshotRepair() {
-  if (!repairCtx || !repairCanvas) return false
+// 撤销快照必须包含画布宽高与裁剪偏移：一键放大会改变画布尺寸，普通 ImageData 无法还原。
+function captureRepairSnapshot() {
+  if (!repairCtx || !repairCanvas) return null
   try {
-    repairUndo.push(repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height))
-    if (repairUndo.length > 16) repairUndo.shift()
-    repairRedo = []
-    updateRepairHist()
-    return true
-  } catch { return false }
+    return {
+      image: repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height),
+      width: repairCanvas.width,
+      height: repairCanvas.height,
+      crop: { ...repairCrop.value },
+      size: { ...repairCanvasSize.value },
+      scale: Math.max(1, Number(repair.value.appliedScale) || 1),
+    }
+  } catch { return null }
 }
+function restoreRepairSnapshot(snap) {
+  if (!snap || !repairCanvas || !repairCtx) return
+  const changed = repairCanvas.width !== snap.width || repairCanvas.height !== snap.height
+  if (changed) {
+    repairCanvas.width = snap.width
+    repairCanvas.height = snap.height
+  }
+  if (snap.image.width !== repairCanvas.width || snap.image.height !== repairCanvas.height) return
+  repairCtx.putImageData(snap.image, 0, 0)
+  repairCrop.value = { ...snap.crop }
+  repairCanvasSize.value = { ...snap.size }
+  repair.value.appliedScale = snap.scale || 1
+  try { repair.value.mode = detectMode(snap.image) || repair.value.mode } catch { /* 保留当前底色判断 */ }
+  if (changed) invalidateCurves()
+  syncCurveCanvas()
+  applyRepairZoom()
+  drawRepairCurves()
+}
+function snapshotRepair() {
+  const snap = captureRepairSnapshot()
+  if (!snap) return false
+  repairUndo.push(snap)
+  if (repairUndo.length > 16) repairUndo.shift()
+  repairRedo = []
+  updateRepairHist()
+  return true
+}
+/* ---------- 矢量图（SVG）联动 ---------- */
+function adoptRepairVector(text) {
+  repair.value.vectorText = typeof text === 'string' && text.trim() ? text : ''
+  repair.value.vectorStale = false
+  if (!repair.value.vectorText) repair.value.vectorMode = 'raster'
+}
+function clearRepairVector() {
+  repair.value.vectorText = ''
+  repair.value.vectorStale = false
+  repair.value.vectorMode = 'raster'
+}
+function markRepairVectorStale() {
+  if (repair.value.vectorText) repair.value.vectorStale = true
+}
+function strokesForSvg(strokes) {
+  if (repair.value.curves.curveSpace !== 'board') return strokes
+  const dx = repairCrop.value.x || 0
+  const dy = repairCrop.value.y || 0
+  // 手柄是相对锚点偏移，无需平移；只平移绝对锚点坐标。
+  return strokes.map(s => ({
+    ...s,
+    outer: (s.outer || []).map(p => [p[0] - dx, p[1] - dy]),
+    holes: (s.holes || []).map(h => h.map(p => [p[0] - dx, p[1] - dy])),
+  }))
+}
+function serializeRepairVectorFromCurves() {
+  const strokes = repair.value.curves.strokes || []
+  if (!strokes.length) { clearRepairVector(); return '' }
+  const text = strokesToSvg(strokesForSvg(strokes), {
+    width: repairCanvasSize.value.w,
+    height: repairCanvasSize.value.h,
+    smooth: repair.value.curveSmooth,
+  })
+  adoptRepairVector(text)
+  return text
+}
+// 像素编辑后曲线会失效；保存时按当前像素重新提取，保证落库矢量与落库位图一致。
+function buildRepairVectorFromPixels() {
+  if (!repairCtx) return ''
+  const crop = repairCrop.value || { x: 0, y: 0 }
+  const w = repairCanvasSize.value.w
+  const h = repairCanvasSize.value.h
+  if (w <= 0 || h <= 0) return ''
+  const img = repairCtx.getImageData(crop.x, crop.y, w, h)
+  const data = extractStrokeCurves(img, {
+    mode: repair.value.mode, epsilon: 1.0,
+    minHoleArea: 16, smooth: repair.value.curveSmooth,
+  })
+  const strokes = data.strokes || []
+  if (!strokes.length) { clearRepairVector(); return '' }
+  for (const s of strokes) {
+    ensureArcs(s); ensureSegModes(s); ensureSegCurvs(s); ensureHandles(s)
+  }
+  const text = strokesToSvg(strokes, { width: w, height: h, smooth: repair.value.curveSmooth })
+  adoptRepairVector(text)
+  return text
+}
+function scheduleRepairVectorSync() {
+  clearTimeout(vectorSyncTimer)
+  vectorSyncTimer = window.setTimeout(() => {
+    vectorSyncTimer = 0
+    if (!repair.value.activeId || repair.value.vectorStale) return
+    serializeRepairVectorFromCurves()
+  }, 300)
+}
+function toggleRepairVectorMode() {
+  if (!repair.value.vectorText) { toast('暂无矢量，请先生成曲线或打开已保存的矢量图'); return }
+  if (repair.value.vectorStale) { toast('矢量待更新，保存时自动刷新或重新生成曲线'); return }
+  repair.value.vectorMode = repair.value.vectorMode === 'vector' ? 'raster' : 'vector'
+}
+function downloadRepairVector() {
+  if (!repair.value.vectorText || repair.value.vectorStale) {
+    toast(repair.value.vectorText ? '矢量待更新，请保存或重新生成曲线后再导出' : '暂无矢量，请先生成曲线')
+    return
+  }
+  const blob = new Blob([repair.value.vectorText], { type: 'image/svg+xml;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `repair-${repair.value.activeId || 'result'}.svg`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  toast('已导出 SVG（矢量可无限放大）')
+}
+
 function invalidateCurves(message) {
-  if (!repair.value.curves.strokes.length) return
+  markRepairVectorStale()
+  if (!repair.value.curves.strokes.length) { if (message) repair.value.status = message; return }
   repair.value.curves.strokes = []
   repair.value.curves.dragging = null
   repair.value.curves.selectedAnchor = null
@@ -700,8 +882,9 @@ function invalidateCurves(message) {
 }
 function undoRepair() {
   if (!repairCtx || !repairUndo.length) return
-  repairRedo.push(repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height))
-  repairCtx.putImageData(repairUndo.pop(), 0, 0)
+  const current = captureRepairSnapshot()
+  if (current) repairRedo.push(current)
+  restoreRepairSnapshot(repairUndo.pop())
   repair.value.dirty = true
   repair.value.status = '已撤销上一步修改'
   invalidateCurves('已撤销上一步修改，曲线已清除，请按需重新生成')
@@ -709,8 +892,9 @@ function undoRepair() {
 }
 function redoRepair() {
   if (!repairCtx || !repairRedo.length) return
-  repairUndo.push(repairCtx.getImageData(0, 0, repairCanvas.width, repairCanvas.height))
-  repairCtx.putImageData(repairRedo.pop(), 0, 0)
+  const current = captureRepairSnapshot()
+  if (current) repairUndo.push(current)
+  restoreRepairSnapshot(repairRedo.pop())
   repair.value.dirty = true
   repair.value.status = '已重做修改'
   invalidateCurves('已重做修改，曲线已清除，请按需重新生成')
@@ -740,7 +924,9 @@ function fitRepair() {
 function setRepairZoom(z, anchor) {
   if (!repairCanvas || !repairStageEl.value) return
   const stage = repairStageEl.value
-  const next = Math.max(0.05, Math.min(16, z))
+  // 矢量模式不经过像素重采样，最高可放大到 100×；位图模式维持 16× 上限。
+  const maxZoom = repair.value.vectorMode === 'vector' && repair.value.vectorText && !repair.value.vectorStale ? 100 : 16
+  const next = Math.max(0.05, Math.min(maxZoom, z))
   if (Math.abs(next - repair.value.zoom) < 1e-4) return
   const stageRect = stage.getBoundingClientRect()
   const before = repairCanvas.getBoundingClientRect()
@@ -842,8 +1028,8 @@ async function openRepair(item, { force = false } = {}) {
     const bw = bmp.width, bh = bmp.height
     const canvas = repairCanvasEl.value
     if (!canvas) throw new Error('编辑器尚未就绪')
-    // 工作板 = 原图尺寸 × 1.25：原图居中，四周各留 12.5% 空白。
-    // 笔画原本紧贴图边，留白后才能把笔刷移动到笔画外侧；保存时裁回原图尺寸。
+    // 工作板 = 当前图（可能是 10 倍修复图）尺寸 × 1.25：图居中，四周各留 12.5% 空白。
+    // 笔画紧贴图边，留白后才能把笔刷移动到笔画外侧；保存时按当前图尺寸裁出。
     const padX = Math.round(bw * 0.125)
     const padY = Math.round(bh * 0.125)
     const boardW = bw + padX * 2
@@ -870,6 +1056,7 @@ async function openRepair(item, { force = false } = {}) {
     repairCrop.value = { x: padX, y: padY }
     repair.value.mode = mode
     repair.value.curves.strokes = []
+    repair.value.curves.curveSpace = 'image'
     repair.value.curves.dragging = null
     repair.value.curves.selectedAnchor = null
     repair.value.curves.selectedSegment = null
@@ -882,10 +1069,20 @@ async function openRepair(item, { force = false } = {}) {
     const fresh = findRepairItem(item.id) || item
     repair.value.activeId = item.id
     repair.value.active = { ...fresh }
+    clearRepairVector()
+    if (fresh?.hasVector || item?.hasVector) {
+      try { adoptRepairVector(await adminApi.imageVectorText(item.id)) }
+      catch { /* 矢量读取失败不影响位图编辑 */ }
+    }
+    repair.value.appliedScale = Math.max(1, Number(fresh?.repair_scale) || 1)
+    // 默认倍数按当前图尺寸反推（输出不超过 200 万像素）；载入新图时重置，用户随后可自行调整
+    repair.value.requestedScale = recommendedScale(bw, bh)
+    repair.value.stepDone = {}
+    repair.value.runningStep = ''
     repair.value.dirty = false
     repair.value.fit = true
     repair.value.zoom = 1
-    repair.value.status = `已载入 ${bw}×${bh}，可使用「智能补洞」或笔刷`
+    repair.value.status = `已载入 ${bw}×${bh}` + (repair.value.appliedScale > 1 ? `（${repair.value.appliedScale} 倍高清）` : '') + '，可一键修复或手动调整'
     await nextTick()
     syncCurveCanvas()
     fitRepair()
@@ -927,94 +1124,7 @@ function syncCurveCanvas() {
   repairCurveCanvas = overlay
   repairCurveCtx = overlay.getContext('2d')
 }
-// 每段曲线是两个相邻锚点之间的三次贝塞尔：端点就是锚点。
-// 切线只取该锚点的前后邻居（局部）——增删锚点只影响相邻段，其他段控制点不变。
-// 弧向按段存储：side=+1 保持自然平滑（C1 连续）；side=-1 将该段翻到弦的另一侧（该段两端形成角点，Photoshop 式平滑点/角点切换）。
-// mode='line' 时退化为直线（特殊曲线：共线控制点），仍走同一贝塞尔管线。
-// curv: per-segment curvature multiplier (1 default)
-function curveSegmentControls(pts, i, smooth, arcs, modes, bodySide, curv, handles) {
-  const n = pts.length
-  const p1 = pts[i]
-  const p2 = pts[(i + 1) % n]
-  if (segModeAt(modes, i) === 'line') {
-    const dx = p2[0] - p1[0], dy = p2[1] - p1[1]
-    return [p1, [p1[0] + dx / 3, p1[1] + dy / 3], [p1[0] + dx * 2 / 3, p1[1] + dy * 2 / 3], p2]
-  }
-  const v = Math.max(0, Math.min(4, smooth ?? 0))
-  const kBase = 0.22 + Math.max(0, v - 1) * 0.05
-  const curvMul = (typeof curv === 'number' && Number.isFinite(curv)) ? Math.max(0.2, Math.min(3, curv)) : 1
-  const k = kBase * curvMul
-  const p0 = pts[(i - 1 + n) % n]
-  const p3 = pts[(i + 2) % n]
-  const side = arcSideAt(arcs, i)
-
-  // Local tangent (Catmull-Rom): neighbors only, so edits stay local.
-  function tan(prev, cur, next) {
-    const ax = cur[0] - prev[0], ay = cur[1] - prev[1]
-    const bx = next[0] - cur[0], by = next[1] - cur[1]
-    const la = Math.hypot(ax, ay) || 1, lb = Math.hypot(bx, by) || 1
-    let tx = ax / la + bx / lb, ty = ay / la + by / lb
-    const tl = Math.hypot(tx, ty)
-    if (tl < 1e-6) { tx = bx / lb; ty = by / lb } else { tx /= tl; ty /= tl }
-    const len = Math.min(la, lb) * k
-    return { tx, ty, len }
-  }
-  const t1 = tan(p0, p1, p2)
-  const t2 = tan(p1, p2, p3)
-
-  // Natural (arcSide=+1) controls: handles follow the shared local anchor tangent, so
-  // adjacent segments are collinear at the anchor (G1) and the curve hugs the anchors.
-  let c1x = p1[0] + t1.tx * t1.len
-  let c1y = p1[1] + t1.ty * t1.len
-  let c2x = p2[0] - t2.tx * t2.len
-  let c2y = p2[1] - t2.ty * t2.len
-
-  if (side === -1) {
-    // Explicit arc flip for this segment only: mirror handles across its chord and keep a
-    // minimum bow so flipping a nearly straight segment still visibly arcs the other way.
-    const dx = p2[0] - p1[0], dy = p2[1] - p1[1]
-    const cl = Math.hypot(dx, dy) || 1
-    const nx = -dy / cl, ny = dx / cl
-    const b1 = (c1x - p1[0]) * nx + (c1y - p1[1]) * ny
-    const b2 = (c2x - p2[0]) * nx + (c2y - p2[1]) * ny
-    let area = 0
-    for (let j = 0; j < n; j++) { const k2 = (j + 1) % n; area += pts[j][0] * pts[k2][1] - pts[k2][0] * pts[j][1] }
-    const areaSign = area === 0 ? 1 : Math.sign(area)
-    const body = bodySide === -1 ? -1 : 1
-    const prefer = areaSign * body
-    const minPerp = Math.max(1.5, cl * 0.1)
-    const cap = Math.max(minPerp, cl * 0.45)
-    const sum = b1 + b2
-    const natural = Math.abs(sum) >= minPerp * 0.5
-      ? Math.sign(sum)
-      : (Math.abs(b1) >= minPerp * 0.5 ? Math.sign(b1) : (Math.abs(b2) >= minPerp * 0.5 ? Math.sign(b2) : prefer))
-    const wantSide = -natural
-    const mag1 = Math.min(cap, Math.max(Math.abs(b1), minPerp))
-    const mag2 = Math.min(cap, Math.max(Math.abs(b2), minPerp))
-    const want1 = wantSide * mag1
-    const want2 = wantSide * mag2
-    c1x += nx * (want1 - b1); c1y += ny * (want1 - b1)
-    c2x += nx * (want2 - b2); c2y += ny * (want2 - b2)
-  }
-
-  // Photoshop-like explicit handle overrides (relative to anchor). When present, respect user direction+length.
-  const h1 = handles && handles[i]
-  const h2 = handles && handles[(i + 1) % n]
-  if (h1 && h1.out && Number.isFinite(h1.out.x) && Number.isFinite(h1.out.y)) {
-    c1x = p1[0] + h1.out.x
-    c1y = p1[1] + h1.out.y
-  }
-  if (h2 && h2.in && Number.isFinite(h2.in.x) && Number.isFinite(h2.in.y)) {
-    c2x = p2[0] + h2.in.x
-    c2y = p2[1] + h2.in.y
-  }
-  return [p1, [c1x, c1y], [c2x, c2y], p2]
-}
-// 每段弧向：+1=自然平滑，-1=翻弧（仅该段）。默认 +1。
-function arcSideAt(arcs, i) {
-  const v = arcs && arcs[i]
-  return v === -1 ? -1 : 1
-}
+// 控制点/弧向/段模式/曲率统一由 curveGeometry.js 提供，SVG 导出与绘制共用同一份几何。
 function curveArcs(s, type, hi) {
   if (!s || !s.arcs) return null
   return type === 'outer' ? s.arcs.outer : s.arcs.holes?.[hi]
@@ -1106,8 +1216,6 @@ function ensureArcs(s) {
   if (s.arcs.holes.length > holes.length) s.arcs.holes.length = holes.length
   return s.arcs
 }
-// 每段模式：'curve'(默认平滑曲线) | 'line'(直线，特殊曲线)。与 arcs 同结构、同生命周期。
-function segModeAt(modes, i) { return modes && modes[i] === 'line' ? 'line' : 'curve' }
 function curveModes(s, type, hi) {
   if (!s || !s.segModes) return null
   return type === 'outer' ? s.segModes.outer : s.segModes.holes?.[hi]
@@ -1164,11 +1272,6 @@ function toggleSegModeAt(s, type, hi, i) {
 }
 function segmentModeLabel(s, type, hi, i) {
   return segModeAt(curveModes(s, type, hi), i) === 'line' ? '直线' : '曲线'
-}
-function curvAt(list, i) {
-  const v = list && list[i]
-  const n = typeof v === 'number' && Number.isFinite(v) ? v : 1
-  return Math.max(0.2, Math.min(3, n))
 }
 function curveCurvs(s, type, hi) {
   if (!s || !s.segCurv) return null
@@ -1467,6 +1570,7 @@ function drawSelectedCurveSegment(ctx, s, sel, smooth, scale) {
 const curvePolyCache = new WeakMap()
 function bumpCurveVersion() {
   repair.value.curves.version = (repair.value.curves.version || 0) + 1
+  scheduleRepairVectorSync()
 }
 function polyBBox(pts) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
@@ -1650,7 +1754,9 @@ function generateCurves() {
   const strokes = data.strokes
   strokes.forEach(s => { ensureArcs(s); ensureSegModes(s); ensureSegCurvs(s); ensureHandles(s) })
   repair.value.curves.strokes = strokes
+  repair.value.curves.curveSpace = 'board'
   bumpCurveVersion()
+  serializeRepairVectorFromCurves()
   repair.value.curves.dragging = null
   repair.value.curves.selectedAnchor = null
   repair.value.curves.selectedSegment = null
@@ -2485,6 +2591,279 @@ function onRepairPointerLeave() {
     updateRepairHist()
   }
 }
+const REPAIR_STEP_LABELS = {
+  grayscale: '灰度', invert: '反相', background: '去背景杂点', upscale: '放大',
+  curve: '生成曲线', fill: '补笔', erase: '擦除',
+}
+const REPAIR_STEP_ORDER = ['grayscale', 'invert', 'background', 'upscale', 'curve', 'fill', 'erase']
+function ensureRepairWorker() {
+  if (repairWorker) return repairWorker
+  try {
+    repairWorker = new Worker(new URL('../lib/repairWorker.js', import.meta.url), { type: 'module' })
+    repairWorker.onerror = () => { repairWorker?.terminate(); repairWorker = null }
+  } catch {
+    repairWorker = null // 环境不支持 Worker 时回退同步执行
+  }
+  return repairWorker
+}
+function runRepairJobAsync(payload) {
+  const worker = ensureRepairWorker()
+  const syncRun = () => payload.step
+    ? runRepairStep(payload.image, payload.step, payload.options || {})
+    : runRepairPipeline(payload.image, payload.options || {})
+  if (!worker) return Promise.resolve(syncRun())
+  const id = ++repairWorkerSeq
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup()
+      worker.terminate()
+      repairWorker = null
+      reject(new Error('修复计算超时，请缩小倍数或重试'))
+    }, 120000)
+    const onMessage = e => {
+      const msg = e.data
+      if (!msg || msg.id !== id) return
+      if (msg.type === 'step') { payload.options?.onStep?.(msg.name); return }
+      cleanup()
+      if (msg.type === 'done') resolve(msg.result)
+      else if (msg.type === 'error') reject(new Error(msg.message || '修复计算失败'))
+    }
+    const onError = e => {
+      cleanup()
+      worker.terminate()
+      repairWorker = null
+      reject(new Error(e.message || '修复线程异常'))
+    }
+    function cleanup() {
+      clearTimeout(timer)
+      worker.removeEventListener('message', onMessage)
+      worker.removeEventListener('error', onError)
+    }
+    worker.addEventListener('message', onMessage)
+    worker.addEventListener('error', onError)
+    try {
+      // onStep 是函数，无法结构化克隆；由 Worker 通过消息回传进度。
+      const { onStep, ...options } = payload.options || {}
+      const { step, image } = payload
+      worker.postMessage({ id, ...(step ? { step } : {}), image: { data: image.data, width: image.width, height: image.height }, options })
+    } catch (e) {
+      cleanup()
+      reject(e)
+    }
+  })
+}
+function imagePayload(src) {
+  return { data: src.data, width: src.width, height: src.height }
+}
+function runRepairPipelineAsync(src, options) {
+  return runRepairJobAsync({ image: imagePayload(src), options })
+}
+function runRepairStepAsync(step, src, options) {
+  return runRepairJobAsync({ step, image: imagePayload(src), options })
+}
+async function runOneClickRepair() {
+  if (!repair.value.activeId || !repairCtx || repair.value.runningAuto) return
+  repair.value.runningAuto = true
+  repair.value.status = '一键修复：准备中…'
+  await nextTick()
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  try {
+    const before = captureRepairSnapshot()
+    if (!before) throw new Error('编辑器尚未就绪')
+    const src = repairCtx.getImageData(
+      repairCrop.value.x, repairCrop.value.y,
+      repairCanvasSize.value.w, repairCanvasSize.value.h)
+    const step = Math.max(1, Math.floor(plannedRepairScale.value / before.scale))
+    const steps = []
+    const result = await runRepairPipelineAsync(src, {
+      requestedScale: step,
+      maxHoleArea: repair.value.maxHoleArea,
+      maxSpeckArea: repair.value.maxSpeckArea,
+      onStep: name => {
+        steps.push(name)
+        repair.value.status = `一键修复：${REPAIR_STEP_LABELS[name] || name}…`
+      },
+    })
+
+    // 放大后重建 1.25 留白工作板；撤销栈保留放大前的尺寸与偏移。
+    const padX = Math.round(result.imageData.width * 0.125)
+    const padY = Math.round(result.imageData.height * 0.125)
+    const boardW = result.imageData.width + padX * 2
+    const boardH = result.imageData.height + padY * 2
+    repairCanvas.width = boardW
+    repairCanvas.height = boardH
+    const ctx = repairCanvas.getContext('2d', { willReadFrequently: true })
+    ctx.clearRect(0, 0, boardW, boardH)
+    if (result.mode !== 'transparent') {
+      const bg = result.mode === 'light' ? '#ffffff' : '#000000'
+      ctx.fillStyle = bg
+      ctx.fillRect(0, 0, boardW, padY)
+      ctx.fillRect(0, boardH - padY, boardW, padY)
+      ctx.fillRect(0, padY, padX, result.imageData.height)
+      ctx.fillRect(boardW - padX, padY, padX, result.imageData.height)
+    }
+    ctx.putImageData(toImageData(result.imageData), padX, padY)
+    repairCtx = ctx
+    repairCrop.value = { x: padX, y: padY }
+    repairCanvasSize.value = { w: result.imageData.width, h: result.imageData.height }
+    repair.value.appliedScale = Math.max(1, before.scale * result.scale)
+    repair.value.mode = result.mode
+    repairUndo.push(before)
+    if (repairUndo.length > 16) repairUndo.shift()
+    repairRedo = []
+    updateRepairHist()
+
+    if (repair.value.curves.draft) cancelCurveDraft()
+    const strokes = result.strokes
+    strokes.forEach(s => { ensureArcs(s); ensureSegModes(s); ensureSegCurvs(s); ensureHandles(s) })
+    repair.value.curves.strokes = strokes
+    repair.value.curves.curveSpace = 'image'
+    repair.value.curves.dragging = null
+    repair.value.curves.selectedAnchor = null
+    repair.value.curves.selectedSegment = null
+    repair.value.activeStroke = 0
+    repair.value.showCurves = strokes.length > 0
+    bumpCurveVersion()
+    adoptRepairVector(result.vector || serializeRepairVectorFromCurves())
+    repair.value.tool = 'curve'
+    repair.value.dirty = true
+    await nextTick()
+    syncCurveCanvas()
+    fitRepair()
+    drawRepairCurves()
+
+    const chain = steps.map(n => REPAIR_STEP_LABELS[n] || n).join(' → ')
+    repair.value.stepDone = Object.fromEntries(REPAIR_STEP_ORDER.map(n => [n, true]))
+    repair.value.status = `七步完成：${chain}；补 ${result.stats.filledHoles} 洞 / 去 ${result.stats.removedSpecksBefore + result.stats.removedSpecksAfter} 杂点，${repair.value.appliedScale} 倍，曲线可直接微调`
+    toast(repair.value.status)
+  } catch (e) {
+    toast('一键修复失败：' + e.message)
+  } finally {
+    repair.value.runningAuto = false
+  }
+}
+/**
+ * 把单步结果写回工作板：尺寸变化时重建 1.25 留白板并同步裁剪偏移。
+ */
+function putRepairStepImage(result) {
+  const w = result.imageData.width
+  const h = result.imageData.height
+  const padX = Math.round(w * 0.125)
+  const padY = Math.round(h * 0.125)
+  const boardW = w + padX * 2
+  const boardH = h + padY * 2
+  if (repairCanvas.width !== boardW || repairCanvas.height !== boardH) {
+    repairCanvas.width = boardW
+    repairCanvas.height = boardH
+  }
+  const ctx = repairCanvas.getContext('2d', { willReadFrequently: true })
+  ctx.clearRect(0, 0, boardW, boardH)
+  if (result.mode !== 'transparent') {
+    const bg = result.mode === 'light' ? '#ffffff' : '#000000'
+    ctx.fillStyle = bg
+    ctx.fillRect(0, 0, boardW, padY)
+    ctx.fillRect(0, boardH - padY, boardW, padY)
+    ctx.fillRect(0, padY, padX, h)
+    ctx.fillRect(boardW - padX, padY, padX, h)
+  }
+  ctx.putImageData(toImageData(result.imageData), padX, padY)
+  repairCtx = ctx
+  repairCrop.value = { x: padX, y: padY }
+  repairCanvasSize.value = { w, h }
+}
+
+/**
+ * 人工逐步执行：每步只处理当前一步，可在两步之间手动微调曲线/补笔/擦除。
+ * 单步同样在 Worker 中运行，避免放大步骤卡住主线程。
+ */
+async function runRepairStepManual(step) {
+  if (!repair.value.activeId || !repairCtx || repair.value.runningAuto || repair.value.runningStep) return
+  if (!REPAIR_STEP_ORDER.includes(step)) return
+  repair.value.runningStep = step
+  repair.value.status = `正在执行：${REPAIR_STEP_LABELS[step]}…`
+  await nextTick()
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  try {
+    const before = captureRepairSnapshot()
+    if (!before) throw new Error('编辑器尚未就绪')
+    const src = repairCtx.getImageData(
+      repairCrop.value.x, repairCrop.value.y,
+      repairCanvasSize.value.w, repairCanvasSize.value.h)
+    const result = await runRepairStepAsync(step, src, {
+      factor: Math.max(1, Number(repair.value.requestedScale) || 1),
+      appliedScale: before.scale,
+      mode: repair.value.mode,
+      maxHoleArea: repair.value.maxHoleArea,
+      maxSpeckArea: repair.value.maxSpeckArea,
+    })
+    const st = result.stats || {}
+    const noop = (step === 'grayscale' && !st.grayscale)
+      || (step === 'invert' && !st.inverted)
+      || (step === 'background' && !st.removedSpecks)
+      || (step === 'fill' && !st.filledHoles && !st.whitePixels)
+      || (step === 'erase' && !st.removedSpecks && !st.smoothedPixels)
+    if (noop) {
+      repairUndo.pop(); updateRepairHist()
+      // 目标状态已满足也视为该步完成，避免进度指示停在原地让用户以为没生效
+      repair.value.stepDone = { ...repair.value.stepDone, [step]: true }
+      repair.value.status = `${REPAIR_STEP_LABELS[step]}：当前图已满足要求，无需改动`
+      toast(repair.value.status)
+      return
+    }
+
+    putRepairStepImage(result)
+    if (step === 'upscale') repair.value.appliedScale = Math.max(1, result.scale)
+    repair.value.mode = result.mode
+    repairUndo.push(before)
+    if (repairUndo.length > 16) repairUndo.shift()
+    repairRedo = []
+    updateRepairHist()
+
+    if (step === 'curve') {
+      if (repair.value.curves.draft) cancelCurveDraft()
+      const strokes = result.strokes || []
+      strokes.forEach(s => { ensureArcs(s); ensureSegModes(s); ensureSegCurvs(s); ensureHandles(s) })
+      repair.value.curves.strokes = strokes
+      repair.value.curves.curveSpace = 'image'
+      repair.value.curves.dragging = null
+      repair.value.curves.selectedAnchor = null
+      repair.value.curves.selectedSegment = null
+      repair.value.activeStroke = 0
+      repair.value.showCurves = strokes.length > 0
+      repair.value.tool = 'curve'
+      adoptRepairVector(result.vector || strokesToSvg(strokesForSvg(strokes), {
+        width: repairCanvasSize.value.w, height: repairCanvasSize.value.h, smooth: repair.value.curveSmooth,
+      }))
+    } else {
+      // 像素变化后旧曲线不再贴边，撤掉并切换到对应人工微调工具
+      invalidateCurves()
+      if (step === 'fill') repair.value.tool = 'brush'
+      if (step === 'erase') repair.value.tool = 'eraser'
+    }
+    repair.value.stepDone = { ...repair.value.stepDone, [step]: true }
+    repair.value.dirty = true
+    await nextTick()
+    syncCurveCanvas()
+    fitRepair()
+    drawRepairCurves()
+
+    let msg = `${REPAIR_STEP_LABELS[step]}完成`
+    if (step === 'grayscale') msg += `：调整 ${st.grayscale || 0} 个像素`
+    if (step === 'invert') msg += st.inverted ? '：已反相为白底黑字' : '：已是白底黑字，无需反相'
+    if (step === 'background') msg += `：去 ${st.removedSpecks || 0} 个杂点`
+    if (step === 'upscale') msg += `：${st.from?.join('×')} → ${st.to?.join('×')}（累计 ${repair.value.appliedScale} 倍）`
+    if (step === 'curve') msg += `：生成 ${st.strokes || 0} 条可微调曲线`
+    if (step === 'fill') msg += `：补 ${st.filledHoles || 0} 处空洞`
+    if (step === 'erase') msg += `：去 ${st.removedSpecks || 0} 个杂点 / 平滑 ${st.smoothedPixels || 0} 像素`
+    repair.value.status = msg + '，可继续下一步或手动微调'
+    toast(msg)
+  } catch (e) {
+    toast(`${REPAIR_STEP_LABELS[step]}失败：${e.message}`)
+  } finally {
+    repair.value.runningStep = ''
+  }
+}
+
 function runAutoFill() {
   if (!repairCtx) return
   if (!snapshotRepair()) return
@@ -2567,7 +2946,7 @@ async function saveRepair() {
   if (!repairCtx || !repair.value.activeId || repair.value.saving) return
   repair.value.saving = true
   try {
-    // 工作板带留白，导出时只裁剪原图区域，保持线上图片尺寸不变
+    // 工作板带留白，导出时只裁剪当前图区域；尺寸为原图×倍数，服务端按倍数校验
     const crop = repairCrop.value
     const out = document.createElement('canvas')
     out.width = repairCanvasSize.value.w
@@ -2575,16 +2954,37 @@ async function saveRepair() {
     out.getContext('2d').drawImage(repairCanvas,
       crop.x, crop.y, out.width, out.height, 0, 0, out.width, out.height)
     const blob = await canvasToBlob(out)
-    const d = await adminApi.saveImageRepair(repair.value.activeId, blob)
+    // stale 时按当前像素重算曲线，保证落库 SVG 与刚落库的 PNG 完全一致；矢量失败不阻断 PNG 主链路。
+    let vectorTextToSave = ''
+    if (repair.value.vectorStale && repair.value.vectorText) vectorTextToSave = buildRepairVectorFromPixels()
+    else if (repair.value.vectorText) vectorTextToSave = repair.value.vectorText
+    else if (repair.value.curves.strokes.length) vectorTextToSave = serializeRepairVectorFromCurves()
+    const d = await adminApi.saveImageRepair(repair.value.activeId, blob, repair.value.appliedScale)
     repair.value.dirty = false
+    let vectorSaved = false
+    let vectorError = ''
+    if (vectorTextToSave) {
+      try {
+        await adminApi.saveImageVector(repair.value.activeId, vectorTextToSave, out.width, out.height)
+        adoptRepairVector(vectorTextToSave)
+        vectorSaved = true
+        if (repair.value.active) repair.value.active.hasVector = true
+      } catch (e) {
+        vectorError = e.message
+      }
+    }
     if (repair.value.active) {
       repair.value.active.repaired = true
       repair.value.active.repair_updated_at = d.repairedAt || ''
       repair.value.active.repair_count = d.repairCount || 0
       if (d.url) repair.value.active.url = d.url
     }
-    repair.value.status = '修复已保存；原图仍保留，可随时还原'
-    toast('修复已保存')
+    repair.value.status = vectorSaved
+      ? '修复与矢量已保存；原图仍保留，可随时还原'
+      : vectorError
+        ? `修复已保存，矢量保存失败：${vectorError}`
+        : '修复已保存；原图仍保留，可随时还原'
+    toast(vectorError ? '位图已保存，矢量保存失败' : vectorSaved ? '修复与矢量已保存' : '修复已保存')
     await loadRepairImages(repair.value.page)
     const fresh = findRepairItem(repair.value.activeId)
     if (fresh && repair.value.active) repair.value.active = { ...repair.value.active, ...fresh }
@@ -2910,6 +3310,8 @@ onUnmounted(() => {
   clearTimeout(selTimer)
   clearTimeout(auditTimer)
   clearTimeout(repairTimer)
+  clearTimeout(vectorSyncTimer)
+  if (repairWorker) { repairWorker.terminate(); repairWorker = null }
   releaseOriginalUrl()
 })
 </script>
@@ -2989,6 +3391,7 @@ onUnmounted(() => {
               <button class="nav-item" :class="{ on: page === 'analytics' }" type="button" @click="goPage('analytics')"><svg class="i"><use href="#i-chart"/></svg>统计分析</button>
               <button class="nav-item" :class="{ on: page === 'selections' }" type="button" @click="goPage('selections')"><svg class="i"><use href="#i-image"/></svg>选票明细<span class="nav-count">{{ navSelCount }}</span></button>
               <button class="nav-item" :class="{ on: page === 'repair' }" type="button" @click="goPage('repair')"><svg class="i"><use href="#i-brush"/></svg>字库修复</button>
+              <button class="nav-item" :class="{ on: page === 'good' }" type="button" @click="goPage('good')"><svg class="i"><use href="#i-image"/></svg>好字库<span class="nav-count">{{ navGoodCount }}</span></button>
             </div>
             <div class="nav-group">
               <span class="nav-label">管理</span>
@@ -3026,7 +3429,7 @@ onUnmounted(() => {
             <section v-show="page === 'overview'" class="view" aria-label="数据总览">
               <div class="kpis">
                 <article class="kpi"><span class="kpi-label">选字总数</span><b class="kpi-num">{{ overview ? fmt(overview.chars) : '—' }}</b><span class="kpi-sub">当前启用字库</span></article>
-                <article class="kpi"><span class="kpi-label">字迹图片</span><b class="kpi-num">{{ overview ? fmt(overview.images) : '—' }}</b><span class="kpi-sub">平均每字 {{ avgPerChar }} 张</span></article>
+                <article class="kpi"><span class="kpi-label">字迹图片</span><b class="kpi-num">{{ overview ? fmt(overview.images) : '—' }}</b><span class="kpi-sub">修复库 {{ fmt(overview?.repairedImages) }} · 平均每字 {{ avgPerChar }} 张</span></article>
                 <article class="kpi"><span class="kpi-label">有效选票</span><b class="kpi-num">{{ overview ? fmt(overview.selections) : '—' }}</b><span class="kpi-sub">完成 {{ fmt(overview?.pickedDone) }} · 跳过 {{ fmt(overview?.skippedNone) }}</span></article>
                 <article class="kpi"><span class="kpi-label">注册用户</span><b class="kpi-num">{{ overview ? fmt(overview.users) : '—' }}</b><span class="kpi-sub">近 7 天活跃 {{ fmt(stats?.quality?.activeUsers7d) }} 人</span></article>
               </div>
@@ -3335,6 +3738,10 @@ onUnmounted(() => {
             <!-- repair -->
             <section v-show="page === 'repair'" class="view repair-view" aria-label="字库修复">
               <div class="toolbar repair-filterbar">
+                <div class="tool-seg" role="group" aria-label="字库视图">
+                  <button class="tool-btn" :class="{ on: repair.state === '' }" type="button" title="基础字库：全部启用原图（含已修复项）" @click="repair.state=''; applyRepairFilter()">基础字库</button>
+                  <button class="tool-btn" :class="{ on: repair.state === 'repaired' }" type="button" title="修复库：只显示已有修复版本的字迹" @click="repair.state='repaired'; applyRepairFilter()">修复库</button>
+                </div>
                 <div class="search"><svg class="i i-sm"><use href="#i-search"/></svg><input v-model="repair.q" type="search" placeholder="搜索字、作者、朝代或来源" aria-label="搜索字迹" @input="onRepairSearch"></div>
                 <div class="repair-filters">
                   <select v-model="repair.char" class="select" aria-label="按字筛选" @change="applyRepairFilter">
@@ -3359,7 +3766,7 @@ onUnmounted(() => {
               <div class="repair-layout">
                 <aside class="card repair-list" aria-label="字迹列表">
                   <header class="repair-list-head">
-                    <span class="repair-list-title">字迹库</span>
+                    <span class="repair-list-title">{{ repair.state === 'repaired' ? '修复库' : '基础字库' }}</span>
                   </header>
                   <div class="repair-list-scroll">
                     <button
@@ -3396,6 +3803,7 @@ onUnmounted(() => {
                     <div class="repair-title">
                       <div class="repair-kicker">
                         <span>字迹 #{{ repair.active?.id || '—' }}<template v-if="repair.active?.repair_count"> · 已修复 {{ repair.active.repair_count }} 次</template></span>
+                        <span v-if="repair.appliedScale > 1" class="repair-removed-tag" title="相对原图的累计放大倍数">{{ repair.appliedScale }}× 高清</span>
                         <span v-if="repair.active && repair.active.enabled === 0" class="repair-removed-tag">已移出选字库</span>
                       </div>
                       <div class="repair-title-line">
@@ -3447,6 +3855,32 @@ onUnmounted(() => {
                       </button>
                     </div>
 
+                    <span class="rt-sep" aria-hidden="true"></span>
+                    <div class="rt-group" aria-label="一键修复">
+                      <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.activeId || repair.runningAuto" :title="`固定七步：灰度→反相→去背景杂点→放大→曲线→补笔→擦除；完成后可直接微调曲线（预计 ${plannedRepairScale} 倍）`" @click="runOneClickRepair">{{ repair.runningAuto ? '执行中…' : '一键修复' }}</button>
+                      <select v-model.number="repair.requestedScale" class="tool-mini rt-select" title="一键放大倍数（1–100）" aria-label="一键放大倍数">
+                        <option :value="1">1×</option>
+                        <option :value="2">2×</option>
+                        <option :value="4">4×</option>
+                        <option :value="10">10×</option>
+                        <option :value="20">20×</option>
+                        <option :value="50">50×</option>
+                        <option :value="100">100×</option>
+                      </select>
+                      <span class="rt-tip">→ {{ plannedRepairScale }}×</span>
+                    </div>
+
+                    <span class="rt-sep" aria-hidden="true"></span>
+                    <div class="rt-steps" role="group" aria-label="分步修复">
+                      <button v-for="(s, i) in REPAIR_STEP_ORDER" :key="s" class="rt-step"
+                        :class="{ done: repair.stepDone[s], running: repair.runningStep === s }"
+                        type="button" :disabled="!repair.activeId || !!repair.runningStep || repair.runningAuto"
+                        :title="`第 ${i + 1} 步：${REPAIR_STEP_LABELS[s]}（单独执行，可在步骤间手动微调）`"
+                        @click="runRepairStepManual(s)">
+                        <b>{{ i + 1 }}</b><span>{{ REPAIR_STEP_LABELS[s] }}</span>
+                      </button>
+                    </div>
+
                     <template v-if="repair.tool === 'brush'">
                       <span class="rt-sep" aria-hidden="true"></span>
                       <div class="rt-group" aria-label="补笔笔刷">
@@ -3493,7 +3927,7 @@ onUnmounted(() => {
                           <span class="curve-switch-val" :title="curveSummary">{{ curveSummary }}</span>
                           <button class="pg" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="下一笔" title="下一笔" @click="switchStroke(1)">›</button>
                         </div>
-                        <label class="tool-mini rt-mini" title="弧度（越大越圆润）">弧度<input v-model.number="repair.curveSmooth" type="range" min="1" max="4" step="1" aria-label="曲线弧度" :disabled="!repair.curves.strokes.length" @input="drawRepairCurves()"><b>{{ repair.curveSmooth }}</b></label>
+                        <label class="tool-mini rt-mini" title="弧度（越大越圆润）">弧度<input v-model.number="repair.curveSmooth" type="range" min="1" max="4" step="1" aria-label="曲线弧度" :disabled="!repair.curves.strokes.length" @input="drawRepairCurves(); scheduleRepairVectorSync()"><b>{{ repair.curveSmooth }}</b></label>
                         <button class="btn btn-quiet btn-sm rt-btn" type="button" :class="{ 'is-on': repair.curveDrawMode }" :title="repair.curveDrawMode ? '手动画线中：单击落点，拖拽拉手柄，点起点/回车闭合（Esc取消）' : '手动画线：手动添加锚点创建新曲线（默认外轮廓，可选内孔）'" @click="repair.curveDrawMode = !repair.curveDrawMode; if(!repair.curveDrawMode) cancelCurveDraft(); else { repair.curveAddMode=false; repair.status = repair.curveDrawTarget==='hole' ? '手动画线：内孔模式，单击落点，点起点/回车闭合' : '手动画线：外轮廓模式，单击落点，点起点/回车闭合' }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button>
                         <select v-if="repair.curveDrawMode" v-model="repair.curveDrawTarget" class="tool-mini rt-select" style="width:92px" title="手动画线目标" aria-label="手动画线目标">
                           <option value="outer">外轮廓</option>
@@ -3506,6 +3940,18 @@ onUnmounted(() => {
                         <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.curves.selectedAnchor" title="删除选中锚点（Delete/Backspace）" @click="deleteSelectedAnchor">删点</button>
                       </div>
                     </template>
+
+                    <div class="rt-group" aria-label="矢量图">
+                      <button class="btn btn-quiet btn-sm rt-btn" type="button"
+                        :disabled="!repair.vectorText || repair.vectorStale"
+                        :class="{ 'is-on': repair.vectorMode === 'vector' }"
+                        :title="repair.vectorMode === 'vector' ? '切回位图视图' : '矢量视图：SVG 叠加，可放大到 100× 不失真'"
+                        @click="toggleRepairVectorMode">{{ repair.vectorMode === 'vector' ? '位图' : '矢量' }}</button>
+                      <button class="btn btn-quiet btn-sm rt-btn" type="button"
+                        :disabled="!repair.vectorText || repair.vectorStale"
+                        title="下载当前矢量图（SVG，可无限放大）" @click="downloadRepairVector">导出SVG</button>
+                      <span v-if="repair.vectorText" class="rt-tip" :class="{ warn: repair.vectorStale }">{{ vectorStateLabel }}</span>
+                    </div>
 
                     <div class="rt-group rt-group-right" aria-label="历史">
                       <button class="icon-btn ring rt-icon" type="button" :disabled="!canUndo" title="撤销（Ctrl+Z）" aria-label="撤销" @click="undoRepair"><svg class="i i-sm"><use href="#i-undo"/></svg></button>
@@ -3525,7 +3971,7 @@ onUnmounted(() => {
                     @mousedown="onStageMouseDown"
                     @auxclick.prevent>
                     <div class="repair-stage-inner">
-                      <div v-show="repair.activeId" class="repair-canvas-wrap" :class="{ crisp: repair.zoom >= 1, 'hide-image': repair.hideImageForCurve }">
+                      <div v-show="repair.activeId" class="repair-canvas-wrap" :class="{ crisp: repair.zoom >= 1, 'hide-image': repair.hideImageForCurve, 'vector-mode': repair.vectorMode === 'vector' && !!repair.vectorText && !repair.vectorStale }">
                         <canvas
                           ref="repairCanvasEl"
                           @pointerdown="onRepairPointerDown"
@@ -3535,6 +3981,9 @@ onUnmounted(() => {
                           @pointerleave="onRepairPointerLeave"
                           @contextmenu.prevent></canvas>
                         <canvas ref="repairCurveEl" class="repair-curve-layer" aria-hidden="true"></canvas>
+                        <img v-if="repair.vectorMode === 'vector' && repair.vectorText && !repair.vectorStale"
+                             class="repair-vector-layer" :src="vectorDataUrl" alt="矢量叠加"
+                             :style="{ left: repairCrop.x * repair.zoom + 'px', top: repairCrop.y * repair.zoom + 'px', width: repairCanvasSize.w * repair.zoom + 'px', height: repairCanvasSize.h * repair.zoom + 'px' }">
                         <span class="repair-cursor" :style="brushCursorStyle" aria-hidden="true"></span>
                         <img v-if="repair.showOriginal && !repair.hideImageForCurve" class="repair-original" :src="repairOriginalUrl" alt="原图对比"
                              :style="{ left: repairCrop.x * repair.zoom + 'px', top: repairCrop.y * repair.zoom + 'px', right: 'auto', bottom: 'auto', width: repairCanvasSize.w * repair.zoom + 'px', height: repairCanvasSize.h * repair.zoom + 'px' }">
@@ -3710,6 +4159,65 @@ onUnmounted(() => {
                     <button class="pg" type="button" :disabled="sels.page <= 1" @click="loadSelections(sels.page - 1)">上一页</button>
                     <span class="pg-cur">{{ sels.page }} / {{ selPages }}</span>
                     <button class="pg" type="button" :disabled="sels.page >= selPages" @click="loadSelections(sels.page + 1)">下一页</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- good library -->
+            <section v-show="page === 'good'" class="view" aria-label="好字库">
+              <div class="toolbar">
+                <div class="search"><svg class="i i-sm"><use href="#i-search"/></svg><input v-model.number="good.userId" type="number" min="0" placeholder="按用户 ID 筛选" aria-label="按用户 ID 筛选好字" @input="onGoodSearch"></div>
+                <select v-model="good.char" class="select" aria-label="按字筛选好字" @change="applyGoodFilter">
+                  <option value="">全部字</option>
+                  <option v-for="c in filterOptions.chars" :key="c" :value="c">{{ c }}</option>
+                </select>
+                <select v-model="good.style" class="select" aria-label="按书体筛选好字" @change="applyGoodFilter">
+                  <option value="">全部书体</option>
+                  <option v-for="s in filterOptions.styles" :key="s" :value="s">{{ s }}</option>
+                </select>
+                <span class="tool-count">共 {{ fmt(good.total) }} 张</span>
+                <span class="size">每页<select v-model.number="good.pageSize" class="select" aria-label="每页条数" @change="changeGoodPageSize"><option :value="12">12</option><option :value="24">24</option><option :value="36">36</option></select></span>
+              </div>
+              <div class="card card-table">
+                <div class="table-wrap">
+                  <table class="table">
+                    <thead><tr>
+                      <th scope="col">预览</th><th scope="col">字</th><th scope="col">书体</th><th scope="col">作者</th><th scope="col">选择用户</th><th scope="col">选择时间</th><th scope="col">当前版本</th>
+                    </tr></thead>
+                    <tbody>
+                      <tr v-for="r in good.items" :key="r.id">
+                        <td><img class="thumb" :src="r.url" :alt="`${r.char} 字迹`" loading="lazy"></td>
+                        <td><b>{{ r.char }}</b></td>
+                        <td>{{ r.style || '—' }}</td>
+                        <td>{{ r.author || '佚名' }}</td>
+                        <td>{{ r.user_label }}</td>
+                        <td class="muted">{{ fullTime(r.created_at) }}</td>
+                        <td><b v-if="r.repaired" :title="`已修复，修复图 ${r.scale}×`">修复 {{ r.scale }}×</b><span v-else class="muted">原图</span></td>
+                      </tr>
+                      <tr v-if="!good.items.length"><td colspan="7" class="empty">{{ good.loading ? '加载中…' : '暂无选字记录' }}</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="m-list">
+                  <div v-for="r in good.items" :key="r.id" class="m-card">
+                    <div class="m-card-head">
+                      <img class="thumb" :src="r.url" :alt="`${r.char} 字迹`" loading="lazy">
+                      <div style="min-width:0">
+                        <div class="m-name">{{ r.char }} · {{ r.style || '—' }}</div>
+                        <div class="m-meta"><span>{{ r.author || '佚名' }}</span><span>{{ r.user_label }}</span></div>
+                      </div>
+                    </div>
+                    <div class="m-meta"><span>{{ fullTime(r.created_at) }}</span><span>{{ r.repaired ? `修复 ${r.scale}×` : '原图' }}</span></div>
+                  </div>
+                  <div v-if="!good.items.length" class="m-empty">暂无选字记录</div>
+                </div>
+                <div class="pager">
+                  <span class="pager-info">共 <b>{{ fmt(good.total) }}</b> 张 · 第 {{ good.page }} / {{ goodPages }} 页</span>
+                  <div class="pager-btns">
+                    <button class="pg" type="button" :disabled="good.page <= 1" @click="loadGoodLibrary(good.page - 1)">上一页</button>
+                    <span class="pg-cur">{{ good.page }} / {{ goodPages }}</span>
+                    <button class="pg" type="button" :disabled="good.page >= goodPages" @click="loadGoodLibrary(good.page + 1)">下一页</button>
                   </div>
                 </div>
               </div>

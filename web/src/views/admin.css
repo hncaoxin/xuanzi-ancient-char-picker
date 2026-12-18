@@ -592,6 +592,17 @@ select.select {
 .rt-mini input[type="range"] { width: 52px; }
 .rt-btn { height: 26px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
 .rt-btn.is-on { color: var(--accent); border-color: #DCC0B8; background: var(--accent-soft); }
+.rt-tip { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.rt-tip.warn { color: #B8742E; }
+/* 分步修复：七步各自一个按钮，已执行步骤高亮，正在执行有描边提示 */
+.rt-steps { display: inline-flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+.rt-step { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); font-size: 11px; color: var(--ink-2); white-space: nowrap; transition: background .14s, color .14s, border-color .14s; }
+.rt-step b { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 50%; background: var(--surface-3); color: var(--ink-3); font-size: 9px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rt-step:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink); background: var(--surface-3); }
+.rt-step.done { color: var(--accent); border-color: #DCC0B8; background: var(--accent-soft); }
+.rt-step.done b { background: var(--accent); color: #fff; }
+.rt-step.running { border-color: var(--accent); color: var(--accent); }
+.rt-step:disabled { opacity: .5; cursor: not-allowed; }
 .rt-icon { width: 28px; height: 28px; }
 .curve-switch { display: inline-flex; align-items: center; gap: 4px; }
 .curve-switch .pg { height: 24px; min-width: 22px; padding: 0 4px; }
@@ -621,6 +632,9 @@ select.select {
 .repair-canvas-wrap.hide-image > canvas:first-child { opacity: 0; }
 .repair-canvas-wrap.hide-image .repair-cursor { display: none; }
 .repair-curve-layer { position: absolute; left: 0; top: 0; pointer-events: none; }
+.repair-vector-layer { position: absolute; right: auto; bottom: auto; pointer-events: none; image-rendering: auto; }
+.repair-canvas-wrap.vector-mode > canvas:first-child { opacity: .16; }
+.repair-canvas-wrap.vector-mode.hide-image > canvas:first-child { opacity: 0; }
 .repair-cursor { position: absolute; border: 1px solid var(--ink); border-radius: 50%; pointer-events: none; transform: translate(-50%, -50%); box-shadow: 0 0 0 1px rgba(255, 255, 255, .6); }
 .repair-original { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
   background-color: #fff;

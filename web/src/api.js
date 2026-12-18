@@ -71,12 +71,13 @@ export const adminApi = {
     }
     return res.blob();
   },
-  saveImageRepair: async (id, blob) => {
+  saveImageRepair: async (id, blob, scale = 1) => {
     const token = getAdminToken();
     const res = await fetch(`/api/admin/images/${id}/repair`, {
       method: 'POST',
       headers: {
         'Content-Type': 'image/png',
+        'X-Repair-Scale': String(scale),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: blob,
@@ -90,7 +91,48 @@ export const adminApi = {
     }
     return data;
   },
+  // 矢量修复：SVG 文本与 PNG 分开保存，校验失败只影响矢量，不阻断 PNG 主链路
+  saveImageVector: async (id, text, width, height) => {
+    const token = getAdminToken();
+    const res = await fetch(`/api/admin/images/${id}/vector`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'image/svg+xml; charset=utf-8',
+        'X-Repair-Width': String(width),
+        'X-Repair-Height': String(height),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: text,
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `矢量保存失败(${res.status})`);
+      err.response = { status: res.status, data };
+      throw err;
+    }
+    return data;
+  },
+  imageVectorText: async (id) => {
+    const token = getAdminToken();
+    const res = await fetch(`/api/admin/images/${id}/vector`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const err = new Error(data.error || `矢量加载失败(${res.status})`);
+      err.response = { status: res.status, data };
+      throw err;
+    }
+    return res.text();
+  },
+  imageVectorUrl: (id) => `/api/admin/images/${id}/vector`,
   restoreImageRepair: (id) => request(`/api/admin/images/${id}/repair`, { method:'DELETE', admin:true }),
+  goodLibrary: (q='') => {
+    const s = typeof q === 'string' ? q.replace(/^\?/, '') : new URLSearchParams(Object.entries(q).filter(([,v])=>v!==''&&v!=null)).toString();
+    return request('/api/admin/good-library' + (s?`?${s}`:''), { admin:true });
+  },
   deleteImage: (id) => request(`/api/admin/images/${id}`, { method:'DELETE', admin:true }),
   enableImage: (id) => request(`/api/admin/images/${id}/enable`, { method:'POST', admin:true }),
 };

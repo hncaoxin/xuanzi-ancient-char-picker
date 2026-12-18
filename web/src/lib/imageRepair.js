@@ -13,6 +13,11 @@
 //
 // removeSpecks(img, { maxArea }) -> { removed, removedPixels }
 //   去除面积不大于 maxArea 的孤立前景连通块（杂点），以背景色覆盖。
+//
+// 一键/分步结果附带 vector（SVG 字符串）：由 curveGeometry 复用同一份曲线几何序列化，
+// 矢量与界面微调后的曲线严格一致，且放大不经过重采样。
+
+import { strokesToSvg } from './curveGeometry.js'
 
 const ALPHA_BG = 16 // alpha 低于该值视为透明背景
 const WHITE_TH = 232 // 近白阈值（白纸底）
@@ -91,6 +96,67 @@ function makeClassifiers(mode, data) {
       data[i + 2] <= BLACK_TH,
     bgColor: [0, 0, 0, 255],
   }
+}
+
+/**
+ * 灰度化：非透明底把每个不透明像素的 RGB 统一为亮度值。
+ * 透明底整体跳过（灰度/反相/去背景只在非透明底执行）。
+ */
+export function toGrayscale(imageData) {
+  if (!imageData || !imageData.data) return imageData
+  if (detectMode(imageData) === 'transparent') return imageData
+  const { data } = imageData
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < ALPHA_BG) continue
+    const v = Math.round(luma(data[i], data[i + 1], data[i + 2]))
+    data[i] = v
+    data[i + 1] = v
+    data[i + 2] = v
+  }
+  return imageData
+}
+
+/**
+ * 反相归一化：黑底（主体非黑）整图反相为白底黑字；透明底跳过。
+ * @returns {{mode:'transparent'|'light', inverted:boolean}}
+ */
+export function normalizeInk(imageData) {
+  if (!imageData || !imageData.data) return { mode: 'transparent', inverted: false }
+  let mode = detectMode(imageData)
+  if (mode === 'transparent') return { mode: 'transparent', inverted: false }
+  let inverted = false
+  if (mode === 'dark') {
+    const { data } = imageData
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = 255 - data[i]
+      data[i + 1] = 255 - data[i + 1]
+      data[i + 2] = 255 - data[i + 2]
+    }
+    inverted = true
+    mode = 'light'
+  }
+  return { mode, inverted }
+}
+
+/**
+ * 去背景与杂点：非透明底把近白收敛为白、近黑收敛为黑，再清理小连通杂点；
+ * 透明底只按 alpha 清理杂点，不改颜色。
+ */
+export function removeBackgroundAndSpecks(imageData, { maxSpeckArea = 8 } = {}) {
+  if (!imageData || !imageData.data) return { removed: 0, removedPixels: 0 }
+  if (detectMode(imageData) !== 'transparent') {
+    const { data } = imageData
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < ALPHA_BG) continue
+      const l = luma(data[i], data[i + 1], data[i + 2])
+      if (l >= WHITE_TH) {
+        data[i] = 255; data[i + 1] = 255; data[i + 2] = 255
+      } else if (l <= BLACK_TH) {
+        data[i] = 0; data[i + 1] = 0; data[i + 2] = 0
+      }
+    }
+  }
+  return removeSpecks(imageData, { maxArea: maxSpeckArea })
 }
 
 /**
@@ -755,6 +821,573 @@ export function smoothEdges(imageData, options) {
 }
 
 // ---------------------------------------------------------------------------
+// 高清放大：轮廓引导的抗锯齿重采样。
+// 在原始像素尺度追踪并平滑墨迹轮廓，再按倍数放大轮廓、按覆盖率重算输出像素；
+// 只补边缘的新像素，不新增连通块、不填孔洞、不改拓扑。
+// ---------------------------------------------------------------------------
+
+const UPSCALE_MAX_SCALE = 100
+const UPSCALE_MAX_DIM = 8192
+const UPSCALE_MAX_PIXELS = 16000000
+// 默认放大预算：10 倍会让像素数变成 100 倍，放大后的每一道清理/曲线步骤都要全图扫描，
+// 在普通机器上会明显卡顿。默认倍数按“输出总像素不超过该预算”反推，保证交互流畅；
+// 用户仍可在界面上手动选择更高倍数（仍受 8192/1600 万像素硬上限约束）。
+const UPSCALE_SMOOTH_PIXELS = 2000000
+
+/**
+ * 自适应默认放大倍数：在原图上取不超过 10 倍、且放大后总像素 ≤ 200 万的最大整数倍。
+ * 小图仍可拿到 10 倍，常见 236×250 字迹约 5 倍；避免默认配置就把 CPU/内存打满。
+ */
+export function recommendedScale(width, height) {
+  const w = Math.max(0, Math.floor(Number(width)) || 0)
+  const h = Math.max(0, Math.floor(Number(height)) || 0)
+  if (!w || !h) return 1
+  const raw = Math.floor(Math.sqrt(UPSCALE_SMOOTH_PIXELS / (w * h)))
+  const capped = Math.max(1, Math.min(10, Number.isFinite(raw) ? raw : 1))
+  return effectiveScale(w, h, capped)
+}
+
+/** 把请求的倍数收敛到 1–100，并保证输出宽/高与总像素不超上限。 */
+export function effectiveScale(width, height, requested) {
+  let s = Math.trunc(Number(requested))
+  if (!Number.isFinite(s) || s < 1) s = 1
+  if (s > UPSCALE_MAX_SCALE) s = UPSCALE_MAX_SCALE
+  const w = Math.max(0, Math.floor(Number(width)) || 0)
+  const h = Math.max(0, Math.floor(Number(height)) || 0)
+  while (s > 1 && (w * s > UPSCALE_MAX_DIM || h * s > UPSCALE_MAX_DIM || w * h * s * s > UPSCALE_MAX_PIXELS)) s--
+  return s
+}
+
+/** 二值核心遮罩的边界折线（沿像素边界走，内部始终在左侧）。 */
+function traceBinaryLoops(core, width, height) {
+  const W2 = width + 2
+  const keyOf = (x, y) => y * W2 + x
+  const keyX = (k) => k % W2
+  const keyY = (k) => (k - (k % W2)) / W2
+  const eA = []
+  const eB = []
+  const outAt = new Map()
+  const addEdge = (x1, y1, x2, y2) => {
+    const a = keyOf(x1, y1)
+    const id = eA.length
+    eA.push(a)
+    eB.push(keyOf(x2, y2))
+    const list = outAt.get(a)
+    if (list) list.push(id)
+    else outAt.set(a, [id])
+  }
+  const at = (x, y) => (x < 0 || y < 0 || x >= width || y >= height) ? 0 : core[y * width + x]
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (!core[y * width + x]) continue
+      if (!at(x, y - 1)) addEdge(x, y, x + 1, y)
+      if (!at(x + 1, y)) addEdge(x + 1, y, x + 1, y + 1)
+      if (!at(x, y + 1)) addEdge(x + 1, y + 1, x, y + 1)
+      if (!at(x - 1, y)) addEdge(x, y + 1, x, y)
+    }
+  }
+  if (!eA.length) return []
+  const used = new Uint8Array(eA.length)
+  const loops = []
+  for (let s = 0; s < eA.length; s++) {
+    if (used[s]) continue
+    const pts = []
+    let cur = s
+    while (cur >= 0 && !used[cur]) {
+      used[cur] = 1
+      const a = eA[cur]
+      const b = eB[cur]
+      pts.push(keyX(a), keyY(a))
+      let next = -1
+      const cands = outAt.get(b)
+      if (cands) {
+        const dx = keyX(b) - keyX(a)
+        const dy = keyY(b) - keyY(a)
+        let best = -Math.PI * 2
+        for (let q = 0; q < cands.length; q++) {
+          const id = cands[q]
+          if (used[id]) continue
+          const cx = keyX(eB[id]) - keyX(b)
+          const cy = keyY(eB[id]) - keyY(b)
+          const t = Math.atan2(dx * cy - dy * cx, dx * cx + dy * cy)
+          if (t > best) { best = t; next = id }
+        }
+      }
+      cur = next
+    }
+    if (pts.length >= 8) loops.push(pts)
+  }
+  return loops
+}
+
+/** 角点原地保留，角点之间沿弧长做 Taubin 平滑；返回同尺寸浮点轮廓。 */
+function smoothBinaryLoops(loops, options = {}) {
+  const sigma = options.sigma == null ? 2 : options.sigma
+  const cornerTurn = options.cornerTurn == null ? 0.7 : options.cornerTurn
+  const minLoopPoints = options.minLoopPoints == null ? 10 : options.minLoopPoints
+  const minCornerRise = options.minCornerRise == null ? 2.2 : options.minCornerRise
+  const radius = Math.max(1, Math.round(sigma * 2.5))
+  const gw = new Float64Array(radius * 2 + 1)
+  let gsum = 0
+  for (let d = -radius; d <= radius; d++) {
+    const v = Math.exp(-(d * d) / (2 * sigma * sigma))
+    gw[d + radius] = v
+    gsum += v
+  }
+  for (let d = 0; d < gw.length; d++) gw[d] /= gsum
+
+  const out = []
+  for (let li = 0; li < loops.length; li++) {
+    const flat = loops[li]
+    const n = flat.length / 2
+    const x = new Float64Array(n)
+    const y = new Float64Array(n)
+    for (let i = 0; i < n; i++) { x[i] = flat[i * 2]; y[i] = flat[i * 2 + 1] }
+    if (n < minLoopPoints) { out.push({ x, y, n }); continue }
+
+    let k = new Float64Array(n)
+    const w = 4
+    for (let i = 0; i < n; i++) {
+      const i0 = (i - w + n) % n
+      const i1 = (i + w) % n
+      const ax = flat[i0 * 2], ay = flat[i0 * 2 + 1]
+      const bx = flat[i * 2], by = flat[i * 2 + 1]
+      const cx = flat[i1 * 2], cy = flat[i1 * 2 + 1]
+      const v1x = bx - ax, v1y = by - ay
+      const v2x = cx - bx, v2y = cy - by
+      k[i] = Math.atan2(v1x * v2y - v1y * v2x, v1x * v2x + v1y * v2y)
+    }
+    for (let r = 0; r < 2; r++) {
+      const o = new Float64Array(n)
+      for (let i = 0; i < n; i++) o[i] = (k[(i - 1 + n) % n] + 2 * k[i] + k[(i + 1) % n]) / 4
+      k = o
+    }
+    let area2 = 0
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n
+      area2 += flat[i * 2] * flat[j * 2 + 1] - flat[j * 2] * flat[i * 2 + 1]
+    }
+    const flip = area2 < 0 ? -1 : 1
+    const cand = []
+    for (let i = 0; i < n; i++) {
+      const v = k[i] * flip
+      if (v < cornerTurn) continue
+      if (v < Math.abs(k[(i - 1 + n) % n])) continue
+      if (v < Math.abs(k[(i + 1) % n])) continue
+      cand.push(i)
+    }
+    const cornerIdx = []
+    for (let i = 0; i < cand.length; i++) {
+      const c = cand[i]
+      const cx = flat[c * 2], cy = flat[c * 2 + 1]
+      let near = false
+      for (let j = 0; j < cand.length && !near; j++) {
+        if (j === i) continue
+        const dx = flat[cand[j] * 2] - cx
+        const dy = flat[cand[j] * 2 + 1] - cy
+        if (dx * dx + dy * dy < 36) near = true
+      }
+      if (near) continue
+      const a1 = (c - 4 + n) % n
+      const a2 = (c + 4) % n
+      const ax = flat[a1 * 2], ay = flat[a1 * 2 + 1]
+      const ex = flat[a2 * 2] - ax, ey = flat[a2 * 2 + 1] - ay
+      const len = Math.hypot(ex, ey) || 1
+      const rise = Math.abs((cx - ax) * ey - (cy - ay) * ex) / len
+      if (rise < minCornerRise) continue
+      cornerIdx.push(c)
+    }
+    const laplaceSeg = (ax, ay, start, span, sign) => {
+      if (span < 3) return
+      const bx = new Float64Array(span + 1)
+      const by = new Float64Array(span + 1)
+      for (let t = 0; t <= span; t++) {
+        const idx = (start + t) % n
+        bx[t] = ax[idx]; by[t] = ay[idx]
+      }
+      for (let t = 1; t < span; t++) {
+        let sx = 0, sy = 0, sw = 0
+        for (let d = -radius; d <= radius; d++) {
+          let u = t + d
+          if (u < 0) u = -u
+          if (u > span) u = span - (u - span)
+          if (u < 0) u = 0
+          if (u > span) u = span
+          const wgt = gw[d + radius]
+          sx += bx[u] * wgt; sy += by[u] * wgt; sw += wgt
+        }
+        sx /= sw; sy /= sw
+        const idx = (start + t) % n
+        ax[idx] = bx[t] + sign * (sx - bx[t])
+        ay[idx] = by[t] + sign * (sy - by[t])
+      }
+    }
+    const smoothSeg = (start, span) => {
+      if (span < 3) return
+      laplaceSeg(x, y, start, span, 1)
+      laplaceSeg(x, y, start, span, -0.35)
+    }
+    const m = cornerIdx.length
+    if (m === 0) smoothSeg(0, n)
+    else if (m === 1) smoothSeg(cornerIdx[0], n)
+    else {
+      for (let j = 0; j < m; j++) {
+        const a = cornerIdx[j]
+        const b = cornerIdx[(j + 1) % m]
+        const span = (b - a + n) % n
+        if (span >= 3) smoothSeg(a, span)
+      }
+    }
+    out.push({ x, y, n })
+  }
+  return out
+}
+
+/** 轮廓引导的高清放大：确定性、纯函数，不依赖 DOM 或第三方库。 */
+export function upscaleHighQuality(imageData, { factor = 10 } = {}) {
+  if (!imageData || !imageData.data || !imageData.width || !imageData.height) {
+    return { data: new Uint8ClampedArray(0), width: 0, height: 0 }
+  }
+  const s = effectiveScale(imageData.width, imageData.height, factor)
+  const sw = imageData.width, sh = imageData.height
+  const dw = sw * s, dh = sh * s
+  const src = imageData.data
+  const out = { data: new Uint8ClampedArray(dw * dh * 4), width: dw, height: dh }
+  const mode = detectMode(imageData)
+  const bg = mode === 'transparent' ? [0, 0, 0, 0] : mode === 'dark' ? [0, 0, 0, 255] : [255, 255, 255, 255]
+  for (let p = 0; p < dw * dh; p++) {
+    const i = p * 4
+    out.data[i] = bg[0]; out.data[i + 1] = bg[1]; out.data[i + 2] = bg[2]; out.data[i + 3] = bg[3]
+  }
+
+  const total = sw * sh
+  const core = new Uint8Array(total)
+  let ir = 0, ig = 0, ib = 0, inn = 0
+  for (let p = 0; p < total; p++) {
+    const i = p * 4
+    if (src[i + 3] < ALPHA_BG) continue
+    const l = luma(src[i], src[i + 1], src[i + 2])
+    const isInk = mode === 'transparent' ? src[i + 3] >= 128 : mode === 'light' ? l < 128 : l >= 128
+    if (!isInk) continue
+    core[p] = 1
+    ir += src[i]; ig += src[i + 1]; ib += src[i + 2]; inn++
+  }
+  const ink = inn ? [ir / inn, ig / inn, ib / inn] : [0, 0, 0]
+
+  // 近邻填充保证拓扑正确；边界带稍后按覆盖率重算，消除阶梯。
+  for (let oy = 0; oy < dh; oy++) {
+    const sy = Math.min(sh - 1, Math.floor((oy + 0.5) / s))
+    for (let ox = 0; ox < dw; ox++) {
+      const sx = Math.min(sw - 1, Math.floor((ox + 0.5) / s))
+      if (!core[sy * sw + sx]) continue
+      const i = (oy * dw + ox) * 4
+      out.data[i] = Math.round(ink[0]); out.data[i + 1] = Math.round(ink[1]); out.data[i + 2] = Math.round(ink[2])
+      out.data[i + 3] = 255
+    }
+  }
+
+  const loops = smoothBinaryLoops(traceBinaryLoops(core, sw, sh))
+  if (!loops.length) return out
+  const polys = []
+  for (const lp of loops) {
+    const poly = []
+    for (let i = 0; i < lp.n; i++) poly.push([lp.x[i] * s, lp.y[i] * s])
+    polys.push(poly)
+  }
+
+  // 空间桶 + 写入带：只在轮廓附近做线段距离查询，不全图逐段扫描。
+  const CELL = Math.max(4, s)
+  const nbx = Math.ceil(dw / CELL) + 1
+  const nby = Math.ceil(dh / CELL) + 1
+  const buckets = new Array(nbx * nby)
+  const band = new Uint8Array(dw * dh)
+  const bandRows = new Uint8Array(dh)
+  const sx1 = [], sy1 = [], sx2 = [], sy2 = []
+  const bandW = 2 * s + 2
+  const pushSeg = (x1, y1, x2, y2) => {
+    const id = sx1.length
+    sx1.push(x1); sy1.push(y1); sx2.push(x2); sy2.push(y2)
+    const lox = Math.min(x1, x2), hix = Math.max(x1, x2)
+    const loy = Math.min(y1, y2), hiy = Math.max(y1, y2)
+    const cx0 = Math.max(0, Math.floor(lox / CELL))
+    const cx1 = Math.min(nbx - 1, Math.floor(hix / CELL))
+    const cy0 = Math.max(0, Math.floor(loy / CELL))
+    const cy1 = Math.min(nby - 1, Math.floor(hiy / CELL))
+    for (let by = cy0; by <= cy1; by++) {
+      for (let bx = cx0; bx <= cx1; bx++) {
+        const bi = by * nbx + bx
+        if (buckets[bi]) buckets[bi].push(id)
+        else buckets[bi] = [id]
+      }
+    }
+    const px0 = Math.max(0, Math.floor(lox - bandW))
+    const px1 = Math.min(dw - 1, Math.floor(hix + bandW))
+    const py0 = Math.max(0, Math.floor(loy - bandW))
+    const py1 = Math.min(dh - 1, Math.floor(hiy + bandW))
+    for (let y = py0; y <= py1; y++) {
+      const row = y * dw
+      bandRows[y] = 1
+      for (let x = px0; x <= px1; x++) band[row + x] = 1
+    }
+  }
+  for (const poly of polys) {
+    for (let i = 0; i < poly.length; i++) {
+      const j = i + 1 === poly.length ? 0 : i + 1
+      pushSeg(poly[i][0], poly[i][1], poly[j][0], poly[j][1])
+    }
+  }
+
+  // 按扫描线预计算轮廓与水平线的交点：用偶奇规则替代逐像素遍历整条多边形。
+  // 多轮廓（外轮廓 + 孔洞）同样适用偶奇规则；线段可能落入多个桶，用行戳去重。
+  const rowCross = new Array(dh)
+  const segStamp = new Int32Array(sx1.length)
+  segStamp.fill(-1)
+  for (let y = 0; y < dh; y++) {
+    if (!bandRows[y]) continue
+    const cy = y + 0.5
+    const by = Math.min(nby - 1, Math.floor(cy / CELL))
+    const xs = []
+    for (let bx = 0; bx < nbx; bx++) {
+      const list = buckets[by * nbx + bx]
+      if (!list) continue
+      for (let q = 0; q < list.length; q++) {
+        const id = list[q]
+        if (segStamp[id] === y) continue
+        segStamp[id] = y
+        const y1 = sy1[id], y2 = sy2[id]
+        if (y1 === y2) continue
+        if ((y1 <= cy && cy < y2) || (y2 <= cy && cy < y1)) {
+          xs.push(sx1[id] + (sx2[id] - sx1[id]) * ((cy - y1) / (y2 - y1)))
+        }
+      }
+    }
+    xs.sort((a, b) => a - b)
+    rowCross[y] = xs
+  }
+  const insideAt = (px, y) => {
+    const xs = rowCross[y]
+    if (!xs || !xs.length) return false
+    let lo = 0, hi = xs.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (xs[mid] <= px) lo = mid + 1
+      else hi = mid
+    }
+    return ((xs.length - lo) & 1) === 1
+  }
+
+  for (let oy = 0; oy < dh; oy++) {
+    const row = oy * dw
+    for (let ox = 0; ox < dw; ox++) {
+      const p = row + ox
+      if (!band[p]) continue
+      const cx = ox + 0.5, cy = oy + 0.5
+      let best = Infinity
+      const bx0 = Math.max(0, Math.floor(cx / CELL) - 1)
+      const bx1 = Math.min(nbx - 1, Math.floor(cx / CELL) + 1)
+      const by0 = Math.max(0, Math.floor(cy / CELL) - 1)
+      const by1 = Math.min(nby - 1, Math.floor(cy / CELL) + 1)
+      for (let by = by0; by <= by1; by++) {
+        for (let bx = bx0; bx <= bx1; bx++) {
+          const list = buckets[by * nbx + bx]
+          if (!list) continue
+          for (let q = 0; q < list.length; q++) {
+            const id = list[q]
+            const ax = sx1[id], ay = sy1[id]
+            const ex = sx2[id] - ax, ey = sy2[id] - ay
+            const len2 = ex * ex + ey * ey
+            let t = len2 > 0 ? ((cx - ax) * ex + (cy - ay) * ey) / len2 : 0
+            if (t < 0) t = 0
+            else if (t > 1) t = 1
+            const dx = cx - (ax + ex * t)
+            const dy = cy - (ay + ey * t)
+            const d2 = dx * dx + dy * dy
+            if (d2 < best) best = d2
+          }
+        }
+      }
+      if (best === Infinity) continue
+      const dist = Math.sqrt(best)
+      const cov = insideAt(cx, oy) ? Math.min(1, 0.5 + dist) : Math.max(0, 0.5 - dist)
+      const i = p * 4
+      if (mode === 'transparent') {
+        out.data[i] = Math.round(ink[0]); out.data[i + 1] = Math.round(ink[1]); out.data[i + 2] = Math.round(ink[2])
+        out.data[i + 3] = Math.round(cov * 255)
+      } else {
+        out.data[i] = Math.round(ink[0] * cov + bg[0] * (1 - cov))
+        out.data[i + 1] = Math.round(ink[1] * cov + bg[1] * (1 - cov))
+        out.data[i + 2] = Math.round(ink[2] * cov + bg[2] * (1 - cov))
+        out.data[i + 3] = 255
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * 固定七步修复流水线：灰度 → 反相 → 去背景杂点 → 放大 → 曲线 → 补笔 → 擦除。
+ * 前三步由各纯函数自行判断底 mode（透明底自动跳过）；第 5 步只发事件，
+ * 清理完成后再重新生成最终曲线，保证 UI 拿到与最终像素一致、可直接微调的曲线。
+ */
+export function runRepairPipeline(imageData, {
+  requestedScale = 10,
+  maxHoleArea = 64,
+  maxSpeckArea = 8,
+  onStep = () => {},
+} = {}) {
+  const stats = {
+    grayscale: 0,
+    inverted: false,
+    removedSpecksBefore: 0,
+    filledHoles: 0,
+    removedSpecksAfter: 0,
+    smoothedPixels: 0,
+  }
+  if (!imageData || !imageData.data || !imageData.width || !imageData.height) {
+    return { imageData, scale: 1, mode: 'transparent', strokes: [], stats, vector: '' }
+  }
+  // 不改动调用方传入的 ImageData。
+  let img = {
+    data: new Uint8ClampedArray(imageData.data),
+    width: imageData.width,
+    height: imageData.height,
+  }
+
+  const beforeGray = detectMode(img) !== 'transparent' ? img.data.slice() : null
+  toGrayscale(img)
+  if (beforeGray) {
+    for (let i = 0; i < beforeGray.length; i += 4) {
+      if (beforeGray[i] !== img.data[i] || beforeGray[i + 1] !== img.data[i + 1] || beforeGray[i + 2] !== img.data[i + 2]) stats.grayscale++
+    }
+  }
+  onStep('grayscale')
+
+  const norm = normalizeInk(img)
+  stats.inverted = norm.inverted
+  const mode = norm.mode
+  onStep('invert')
+
+  const before = removeBackgroundAndSpecks(img, { maxSpeckArea })
+  stats.removedSpecksBefore = before.removed
+  onStep('background')
+
+  const scale = effectiveScale(img.width, img.height, requestedScale)
+  img = upscaleHighQuality(img, { factor: scale })
+  onStep('upscale')
+
+  // 第 5 步：只发曲线事件；补笔/擦除会改变像素，最终曲线在末尾统一生成，避免重复计算。
+  onStep('curve')
+
+  const holes = autoFillHoles(img, { maxHoleArea: maxHoleArea * scale * scale })
+  stats.filledHoles = holes.filledHoles
+  onStep('fill')
+
+  const specks = removeSpecks(img, { maxArea: maxSpeckArea * scale * scale })
+  stats.removedSpecksAfter = specks.removed
+  const smoothed = smoothEdges(img)
+  stats.smoothedPixels = smoothed.pixels
+  onStep('erase')
+
+  const final = extractStrokeCurves(img, {
+    mode,
+    epsilon: 1.0,
+    minHoleArea: 16 * scale * scale,
+    smooth: 2,
+  })
+  return {
+    imageData: img,
+    scale,
+    mode,
+    strokes: final.strokes,
+    stats,
+    vector: strokesToSvg(final.strokes, { width: img.width, height: img.height, smooth: 2 }),
+  }
+}
+
+/**
+ * 分步修复：只执行七步中的一步，供人工逐步微调使用。
+ * 每一步都接收当前画布图像，返回该步处理后的图像/模式/累计倍数/曲线/统计；
+ * 不修改调用方传入的 ImageData。步骤名与一键流水线的 onStep 事件保持一致。
+ */
+export function runRepairStep(imageData, step, options = {}) {
+  const applied = Math.max(1, Number(options.appliedScale) || 1)
+  const modeIn = options.mode || detectMode(imageData)
+  const base = { imageData, mode: modeIn, scale: applied, strokes: [], stats: {}, vector: '' }
+  if (!imageData || !imageData.data || !imageData.width || !imageData.height) return base
+  const img = {
+    data: new Uint8ClampedArray(imageData.data),
+    width: imageData.width,
+    height: imageData.height,
+  }
+  const stats = {}
+
+  if (step === 'grayscale') {
+    const before = modeIn !== 'transparent' ? img.data.slice() : null
+    toGrayscale(img)
+    let changed = 0
+    if (before) {
+      for (let i = 0; i < before.length; i += 4) {
+        if (before[i] !== img.data[i] || before[i + 1] !== img.data[i + 1] || before[i + 2] !== img.data[i + 2]) changed++
+      }
+    }
+    stats.grayscale = changed
+    return { imageData: img, mode: modeIn, scale: applied, strokes: [], stats, vector: '' }
+  }
+  if (step === 'invert') {
+    const norm = normalizeInk(img)
+    stats.inverted = norm.inverted
+    return { imageData: img, mode: norm.mode, scale: applied, strokes: [], stats, vector: '' }
+  }
+  if (step === 'background') {
+    const r = removeBackgroundAndSpecks(img, { maxSpeckArea: options.maxSpeckArea == null ? 8 : options.maxSpeckArea })
+    stats.removedSpecks = r.removed
+    stats.removedPixels = r.removedPixels
+    return { imageData: img, mode: modeIn, scale: applied, strokes: [], stats, vector: '' }
+  }
+  if (step === 'upscale') {
+    const factor = effectiveScale(img.width, img.height, options.factor == null ? recommendedScale(img.width, img.height) : options.factor)
+    const out = upscaleHighQuality(img, { factor })
+    stats.factor = factor
+    stats.from = [img.width, img.height]
+    stats.to = [out.width, out.height]
+    return { imageData: out, mode: modeIn, scale: applied * factor, strokes: [], stats, vector: '' }
+  }
+  if (step === 'curve') {
+    const s = extractStrokeCurves(img, {
+      mode: modeIn,
+      epsilon: options.epsilon == null ? 1.0 : options.epsilon,
+      minHoleArea: (options.minHoleArea == null ? 16 : options.minHoleArea) * applied * applied,
+      smooth: options.smooth == null ? 2 : options.smooth,
+    })
+    stats.strokes = s.strokes.length
+    return {
+      imageData: img,
+      mode: modeIn,
+      scale: applied,
+      strokes: s.strokes,
+      stats,
+      vector: strokesToSvg(s.strokes, { width: img.width, height: img.height, smooth: options.smooth == null ? 2 : options.smooth }),
+    }
+  }
+  if (step === 'fill') {
+    const r = autoFillHoles(img, { maxHoleArea: options.maxHoleArea == null ? 64 : options.maxHoleArea })
+    stats.filledHoles = r.filledHoles
+    stats.filledPixels = r.filledPixels
+    stats.whitePixels = r.whitePixels
+    return { imageData: img, mode: modeIn, scale: applied, strokes: [], stats, vector: '' }
+  }
+  if (step === 'erase') {
+    const a = removeSpecks(img, { maxArea: options.maxSpeckArea == null ? 8 : options.maxSpeckArea })
+    const b = smoothEdges(img)
+    stats.removedSpecks = a.removed
+    stats.removedPixels = a.removedPixels
+    stats.smoothedPixels = b.pixels
+    return { imageData: img, mode: modeIn, scale: applied, strokes: [], stats, vector: '' }
+  }
+  return base
+}
+
+// ---------------------------------------------------------------------------
 // 边缘曲线：外曲线 = 每个连通笔画的外轮廓；内曲线 = 笔画内部被围住的空白区域。
 // 坐标统一为输入 ImageData 的像素角点坐标（与画布 backing store 一致），
 // 便于叠加显示、拖动锚点、做点在多边形内的绘制拦截。
@@ -954,11 +1587,54 @@ function simplifyClosedLoopIndices(pts, eps) {
   return pts.map((_, i) => i)
 }
 
+/** 笔画像素到最近背景的 chamfer 距离（内部像素为 1），用于估计局部笔宽。 */
+function buildInkDistance(core, width, height) {
+  const inf = 1e6
+  const dist = new Float32Array(core.length).fill(inf)
+  for (let p = 0; p < core.length; p++) if (core[p]) dist[p] = 1
+  const relax = (p, q, cost) => { if (core[q] && dist[q] + cost < dist[p]) dist[p] = dist[q] + cost }
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const p = y * width + x
+      if (!core[p]) continue
+      if (x > 0) relax(p, p - 1, 1)
+      if (y > 0) relax(p, p - width, 1)
+      if (x > 0 && y > 0) relax(p, p - width - 1, 1.4142)
+      if (x < width - 1 && y > 0) relax(p, p - width + 1, 1.4142)
+    }
+  }
+  for (let y = height - 1; y >= 0; y--) {
+    for (let x = width - 1; x >= 0; x--) {
+      const p = y * width + x
+      if (!core[p]) continue
+      if (x < width - 1) relax(p, p + 1, 1)
+      if (y < height - 1) relax(p, p + width, 1)
+      if (x < width - 1 && y < height - 1) relax(p, p + width + 1, 1.4142)
+      if (x > 0 && y < height - 1) relax(p, p + width - 1, 1.4142)
+    }
+  }
+  return dist
+}
+
+/** 边界顶点的局部半宽：取该顶点相邻内部像素的最大墨迹距离；锚点仍只用原始顶点。 */
+function widthsAlongLoop(pts, core, dist, width, height) {
+  return pts.map(([x, y]) => {
+    let mx = 0
+    for (const [px, py] of [[x - 1, y - 1], [x, y - 1], [x - 1, y], [x, y]]) {
+      if (px < 0 || py < 0 || px >= width || py >= height) continue
+      const q = py * width + px
+      if (core[q] && dist[q] < 1e5) mx = Math.max(mx, dist[q])
+    }
+    return mx
+  })
+}
+
 /**
  * 尖角加密：拐角过急时，沿真实边界在角点两侧各保留一个近邻顶点（不落在弦上），
  * 让三次曲线在角点附近的圆角半径收小、贴合原边缘，同时锚点仍全部在边缘上。
+ * 传入 widths 时按毛笔笔法区分：方折/出锋仍加密，宽笔画的圆转交给渲染误差细化，避免碎点。
  */
-function densifyCornerIndices(pts, idx, near, minDeg) {
+function densifyCornerIndices(pts, idx, near, minDeg, widths) {
   const n = pts.length, m = idx.length
   if (m < 3) return idx.slice()
   // 沿环从 from 出发按 dir 前进，返回弧长首次 >= target 的顶点；限制在相邻锚点之前。
@@ -987,6 +1663,12 @@ function densifyCornerIndices(pts, idx, near, minDeg) {
     const cos = (ax * bx + ay * by) / (la * lb)
     const turn = Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI
     if (turn < minDeg || turn > 168) continue // 缓弯不补；近 180° 回折形态保持原样
+    if (widths) {
+      // 毛笔语义：折/顿/出锋保留近邻锚点；宽笔画的圆转不预加密，交给渲染误差按需补点。
+      const wd = widths[k] || 0
+      const brushCorner = turn >= 90 || (turn >= 60 && wd <= 3) || (turn >= 150 && wd <= 6)
+      if (!brushCorner) continue
+    }
     const target = Math.min(near, Math.min(la, lb) * 0.3)
     if (target < 1.2) continue
     const bwd = walk(k, -1, target, prev)
@@ -1045,19 +1727,21 @@ function _sampleCtrlForFit(b, steps = 8) {
   }
   return out
 }
-function _ptSegDistFit(px, py, ax, ay, bx, by) {
+// 返回平方距离：这里只比较大小、不累加，避免热循环里的 Math.hypot（V8 中明显慢于手写距离）。
+function _ptSegDistFitSq(px, py, ax, ay, bx, by) {
   const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1
   let t = ((px - ax) * dx + (py - ay) * dy) / l2
   t = Math.max(0, Math.min(1, t))
-  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t))
+  const ex = px - (ax + dx * t), ey = py - (ay + dy * t)
+  return ex * ex + ey * ey
 }
-function _distToArcPolyline(p, pts, a, b, n) {
+function _distToArcPolylineSq(p, pts, a, b, n) {
   let best = Infinity
   let i = a
   for (let guard = 0; guard < n; guard++) {
     if (i === b) break
     const j = (i + 1) % n
-    const d = _ptSegDistFit(p[0], p[1], pts[i][0], pts[i][1], pts[j][0], pts[j][1])
+    const d = _ptSegDistFitSq(p[0], p[1], pts[i][0], pts[i][1], pts[j][0], pts[j][1])
     if (d < best) best = d
     i = j
   }
@@ -1069,70 +1753,93 @@ function _distToArcPolyline(p, pts, a, b, n) {
  */
 function refineAnchorsByRenderError(pts, idx, tolCurve, tolCover, smooth, maxExtra = 400) {
   const n = pts.length
-  let out = [...new Set(idx)].sort((a, b) => a - b)
+  const out = [...new Set(idx)].sort((a, b) => a - b)
   if (out.length < 4) return out
-  const arcInterior = (a, b) => {
-    const arr = []
-    let j = (a + 1) % n
-    while (j !== b) { arr.push(j); j = (j + 1) % n; if (j === a) break }
-    return arr
-  }
-  let extra = 0
-  while (extra < maxExtra) {
+  const tolCurveSq = tolCurve * tolCurve
+  const tolCoverSq = tolCover * tolCover
+  let aps = out.map(i => pts[i])
+
+  // 计算单条弧的最大渲染偏差与应插入的真实顶点。全部在“平方距离 / 平方容差”空间比较，
+  // 与原 d/tol 单调等价；遍历顺序与严格 > 的取等规则也与原实现一致。
+  const evalArc = (q) => {
     const m = out.length
-    const aps = out.map(i => pts[i])
-    let worst = { violation: 0 }
-    for (let q = 0; q < m; q++) {
-      const a = out[q], b = out[(q + 1) % m]
-      const interior = arcInterior(a, b)
-      if (!interior.length) continue
-      const cs = _sampleCtrlForFit(_segCtrlForFit(aps, q, smooth), 8)
-      // 曲线 -> 真实边界弧：防止切角/飘离
-      for (let s = 1; s < cs.length; s++) {
-        const p = cs[s]
-        const d = _distToArcPolyline(p, pts, a, b, n)
-        const violation = d / tolCurve
-        if (violation > worst.violation) {
-          let chosen = interior[0], cd = Infinity
-          for (const j of interior) {
-            const dd = Math.hypot(p[0] - pts[j][0], p[1] - pts[j][1])
-            if (dd < cd) { cd = dd; chosen = j }
-          }
-          worst = { violation, raw: chosen }
+    const a = out[q], b = out[(q + 1) % m]
+    const interior = []
+    let j = (a + 1) % n
+    while (j !== b) { interior.push(j); j = (j + 1) % n; if (j === a) break }
+    if (!interior.length) return { violation: 0, raw: -1 }
+    const cs = _sampleCtrlForFit(_segCtrlForFit(aps, q, smooth), 8)
+    let worst = { violation: 0, raw: -1 }
+    // 曲线 -> 真实边界弧：防止切角/飘离
+    for (let s = 1; s < cs.length; s++) {
+      const p = cs[s]
+      const d2 = _distToArcPolylineSq(p, pts, a, b, n)
+      const violation = d2 / tolCurveSq
+      if (violation > worst.violation) {
+        let chosen = interior[0], cd2 = Infinity
+        for (const j of interior) {
+          const ex = p[0] - pts[j][0], ey = p[1] - pts[j][1]
+          const dd2 = ex * ex + ey * ey
+          if (dd2 < cd2) { cd2 = dd2; chosen = j }
         }
-      }
-      // 真实边界弧 -> 曲线：防止遗漏凸起/细节
-      if (tolCover > 0) {
-        for (let t = 1; t < interior.length; t++) {
-          const j = interior[t], p = pts[j]
-          let dmin = Infinity
-          for (let s = 0; s + 1 < cs.length; s++) {
-            const d = _ptSegDistFit(p[0], p[1], cs[s][0], cs[s][1], cs[s + 1][0], cs[s + 1][1])
-            if (d < dmin) dmin = d
-          }
-          const violation = dmin / tolCover
-          if (violation > worst.violation) worst = { violation, raw: j }
-        }
+        worst = { violation, raw: chosen }
       }
     }
-    if (worst.violation <= 1 || out.includes(worst.raw)) break
-    out.push(worst.raw)
-    out.sort((x, y) => x - y)
+    // 真实边界弧 -> 曲线：防止遗漏凸起/细节
+    if (tolCover > 0) {
+      for (let t = 1; t < interior.length; t++) {
+        const j = interior[t], p = pts[j]
+        let d2min = Infinity
+        for (let s = 0; s + 1 < cs.length; s++) {
+          const d2 = _ptSegDistFitSq(p[0], p[1], cs[s][0], cs[s][1], cs[s + 1][0], cs[s + 1][1])
+          if (d2 < d2min) d2min = d2
+        }
+        const violation = d2min / tolCoverSq
+        if (violation > worst.violation) worst = { violation, raw: j }
+      }
+    }
+    return worst
+  }
+
+  let evals = out.map((_, q) => evalArc(q))
+  let extra = 0
+  while (extra < maxExtra) {
+    let worst = { violation: 0, raw: -1 }
+    for (let q = 0; q < evals.length; q++) {
+      if (evals[q].violation > worst.violation) worst = evals[q]
+    }
+    if (worst.violation <= 1 || worst.raw < 0 || out.includes(worst.raw)) break
+
+    // 插入一个新锚点后，只有被拆分的弧及其相邻两条（切线控制点变化）需要重算：
+    // 新弧索引 r ∈ {k-2, k-1, k, k+1}；其余弧沿用缓存，仅做索引平移。
+    const raw = worst.raw
+    let k = 0
+    while (k < out.length && out[k] < raw) k++
+    out.splice(k, 0, raw)
+    aps = out.map(i => pts[i])
+    const newM = out.length
+    const affected = new Set([k - 2, k - 1, k, k + 1].map(r => (r + newM) % newM))
+    const next = new Array(newM)
+    for (let r = 0; r < newM; r++) {
+      next[r] = affected.has(r) ? evalArc(r) : evals[r < k ? r : r - 1]
+    }
+    evals = next
     extra++
   }
   return out
 }
 
-/** 边界环 → 锚点：锚点只取原始像素边缘顶点。RDP 给出稀疏种子，再按渲染偏差自适应补点，兼顾贴边与锚点数量。 */
-function anchorsFromLoop(flat, eps, cornerNear, cornerDeg, smooth = 2) {
+/** 边界环 → 锚点：锚点只取原始像素边缘顶点。RDP 给出稀疏种子，按笔法语义保折/锋，再按渲染偏差自适应补点。 */
+function anchorsFromLoop(flat, eps, cornerNear, cornerDeg, smooth, core, dist, width, height) {
   const pts = loopToPoints(flat)
   if (pts.length < 4) return pts
   const seedEps = Math.max(eps, 2.0)
   const idx = simplifyClosedLoopIndices(pts, seedEps)
-  // 仅对较尖的真实转角补近邻点（保住直角/尖角），再按渲染偏差补点捕获弧线误差
-  const dense = densifyCornerIndices(pts, idx, Math.min(cornerNear, 3), Math.max(cornerDeg, 50))
-  const tolCurve = 0.72
-  const tolCover = 1.15
+  const widths = widthsAlongLoop(pts, core, dist, width, height)
+  // 方折/出锋补近邻点保住笔形；宽笔画圆转不补，交给渲染偏差按需补点，减少碎锚点。
+  const dense = densifyCornerIndices(pts, idx, Math.min(cornerNear, 3), Math.max(cornerDeg, 50), widths)
+  const tolCurve = 0.8
+  const tolCover = 1.4
   return refineAnchorsByRenderError(pts, dense, tolCurve, tolCover, smooth, 500).map(i => [pts[i][0], pts[i][1]])
 }
 
@@ -1157,6 +1864,7 @@ export function extractStrokeCurves(imageData, options) {
   const smooth = opt.smooth == null ? 2 : opt.smooth
 
   const core = buildCurveCore(data, width, height, mode)
+  const inkDist = buildInkDistance(core, width, height)
   const { labels, comps } = labelCurveComponents(core, width, height)
   for (const comp of comps) {
     if (comp.count < minStrokeArea) continue
@@ -1168,13 +1876,13 @@ export function extractStrokeCurves(imageData, options) {
       const a = Math.abs(loopSignedArea(loops[i]))
       if (a > outerArea) { outerArea = a; outerIdx = i }
     }
-    const outer = anchorsFromLoop(loops[outerIdx], epsilon, cornerNear, cornerDeg, smooth)
+    const outer = anchorsFromLoop(loops[outerIdx], epsilon, cornerNear, cornerDeg, smooth, core, inkDist, width, height)
     const holes = []
     for (let i = 0; i < loops.length; i++) {
       if (i === outerIdx) continue
       const a = Math.abs(loopSignedArea(loops[i]))
       if (a < minHoleArea) continue
-      holes.push(anchorsFromLoop(loops[i], epsilon, cornerNear, cornerDeg, smooth))
+      holes.push(anchorsFromLoop(loops[i], epsilon, cornerNear, cornerDeg, smooth, core, inkDist, width, height))
     }
     res.strokes.push({ id: comp.id, area: comp.count, bbox: comp.bbox, outer, holes })
   }
