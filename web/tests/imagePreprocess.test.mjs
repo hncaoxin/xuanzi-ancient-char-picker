@@ -80,3 +80,29 @@ test('removeBackgroundAndSpecks 清理非透明底小杂点并保留主体', () 
   const bodyI = (12 * 30 + 12) * 4
   assert.equal(img.data[bodyI], 0, '主体黑块保留')
 })
+
+test('removeBackgroundAndSpecks makeTransparent 将非透明白底背景转透明并保留前景', () => {
+  const img = makeImage(20, 20, inBox(6, 6, 13, 13), { opaque: true }) // 白底黑字
+  const res = removeBackgroundAndSpecks(img, { makeTransparent: true })
+  assert.ok(res.transparentized > 0, '应有像素被转透明')
+  const bgI = (0 * 20 + 0) * 4
+  assert.equal(img.data[bgI + 3], 0, '背景像素 alpha 应为 0')
+  assert.equal(img.data[bgI], 255, '背景 RGB 仍收敛为白（兼容）')
+  const fgI = (10 * 20 + 10) * 4
+  assert.equal(img.data[fgI + 3], 255, '主体前景 alpha 应保持 255')
+  assert.equal(img.data[fgI], 0, '主体前景仍为黑')
+  // 透明底输入不做事
+  const transparentImg = makeImage(20, 20, inBox(6, 6, 13, 13)) // 默认透明底
+  const r2 = removeBackgroundAndSpecks(transparentImg, { makeTransparent: true })
+  assert.equal(r2.transparentized, 0)
+})
+
+test('removeBackgroundAndSpecks 默认不转透明（向后兼容）', () => {
+  const img = makeImage(20, 20, inBox(6, 6, 13, 13), { opaque: true })
+  const res = removeBackgroundAndSpecks(img)
+  assert.equal(res.transparentized, 0)
+  const bgI = (0 * 20 + 0) * 4
+  assert.equal(img.data[bgI + 3], 255, '默认模式下背景 alpha 仍为 255')
+  const fgI = (10 * 20 + 10) * 4
+  assert.equal(img.data[fgI + 3], 255)
+})

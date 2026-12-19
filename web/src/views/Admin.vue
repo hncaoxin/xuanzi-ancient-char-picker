@@ -118,6 +118,266 @@ let vectorUndo = []
 let vectorRedo = []
 let painting = false
 let lastPaintPt = null
+
+/* ---------- 浮动工具条（B 版） ---------- */
+const FLOAT_STEPS = [
+  { key: 'grayscale', name: '灰度',       hot: false },
+  { key: 'invert',    name: '反相',       hot: false },
+  { key: 'background',name: '去背景杂点', hot: false },
+  { key: 'upscale',   name: '放大',       hot: false },
+  { key: 'curve',     name: '曲线',       hot: true  },
+  { key: 'fill',      name: '补笔',       hot: true  },
+  { key: 'erase',     name: '擦除',       hot: true  },
+]
+const floatBar = ref({ x: 14, y: 72, dragging: false, moved: false, pointerId: null, startX: 0, startY: 0, baseX: 0, baseY: 0 })
+const floatStep = ref('')
+const floatPanelOpen = ref(false)
+const floatPreview = ref({ step: '', base: null, applied: false, running: false, timer: 0, token: 0 })
+const floatPanelStyle = computed(() => {
+  const left = Math.min(floatBar.value.x + 58, 99999)
+  const top = Math.max(8, floatBar.value.y)
+  return { left: left + 'px', top: top + 'px' }
+})
+const activeFloatStepMeta = computed(() => FLOAT_STEPS.find(s => s.key === floatStep.value) || null)
+
+function clearFloatPreviewTimer() {
+  if (floatPreview.value.timer) { clearTimeout(floatPreview.value.timer); floatPreview.value.timer = 0 }
+}
+function resetFloatPreviewSession() {
+  clearFloatPreviewTimer()
+  floatPreview.value.step = ''
+  floatPreview.value.base = null
+  floatPreview.value.applied = false
+  floatPreview.value.running = false
+  floatPreview.value.token++
+}
+function commitFloatPreviewIfApplied() {
+  if (floatPreview.value.applied && floatPreview.value.base) {
+    repairUndo.push(floatPreview.value.base)
+    if (repairUndo.length > 16) repairUndo.shift()
+    repairRedo = []
+    updateRepairHist()
+  }
+}
+function openFloatStep(step) {
+  if (!step) return
+  if (floatStep.value === step && floatPanelOpen.value) {
+    closeFloatPanel(true)
+    return
+  }
+  if (floatPreview.value.applied && floatPreview.value.base) {
+    commitFloatPreviewIfApplied()
+  }
+  resetFloatPreviewSession()
+  floatStep.value = step
+  floatPanelOpen.value = true
+}
+function closeFloatPanel(keepResult = true) {
+  if (!keepResult) { revertFloatPreview(); return }
+  if (floatPreview.value.applied && floatPreview.value.base) {
+    commitFloatPreviewIfApplied()
+  }
+  resetFloatPreviewSession()
+  floatPanelOpen.value = false
+}
+function beginFloatPreviewSession(step) {
+  if (floatPreview.value.step !== step || !floatPreview.value.base) {
+    if (floatPreview.value.applied && floatPreview.value.base) {
+      commitFloatPreviewIfApplied()
+      floatPreview.value.base = null
+      floatPreview.value.applied = false
+    }
+    const base = captureRepairSnapshot()
+    if (!base) return null
+    floatPreview.value.step = step
+    floatPreview.value.base = base
+    floatPreview.value.applied = false
+  } else {
+    restoreRepairSnapshot(floatPreview.value.base)
+    floatPreview.value.applied = false
+  }
+  return floatPreview.value.base
+}
+function scheduleFloatPreview(step) {
+  clearFloatPreviewTimer()
+  floatPreview.value.timer = window.setTimeout(() => {
+    floatPreview.value.timer = 0
+    runFloatStepPreview(step)
+  }, 220)
+}
+function buildStepOptions(step, base) {
+  const opts = {
+    mode: repair.value.mode,
+    maxHoleArea: repair.value.maxHoleArea,
+    maxSpeckArea: repair.value.maxSpeckArea,
+    factor: Math.max(1, Number(repair.value.requestedScale) || 1),
+    appliedScale: base?.scale || Math.max(1, Number(repair.value.appliedScale) || 1),
+  }
+  if (step === 'background') opts.makeTransparent = true
+  if (step === 'curve') {
+    opts.epsilon = 1.0
+    opts.minHoleArea = 16
+    opts.smooth = repair.value.curveSmooth
+  }
+  return opts
+}
+function stepNoop(step, st) {
+  return (step === 'grayscale' && !st.grayscale)
+    || (step === 'invert' && !st.inverted)
+    || (step === 'background' && !st.removedSpecks && !st.transparentized)
+    || (step === 'fill' && !st.filledHoles && !st.whitePixels)
+    || (step === 'erase' && !st.removedSpecks && !st.smoothedPixels)
+}
+async function applyRepairStepResult(step, result, { preview = false } = {}) {
+  const st = result.stats || {}
+  putRepairStepImage(result)
+  if (step === 'upscale') repair.value.appliedScale = Math.max(1, result.scale)
+  repair.value.mode = result.mode
+
+  if (step === 'curve') {
+    adoptGeneratedCurves(result.strokes)
+    repair.value.tool = 'curve'
+    repair.value.stepDone = { ...repair.value.stepDone, curve: true }
+  } else if (step === 'upscale') {
+    try {
+      const curveResult = await runRepairStepAsync('curve', result.imageData, {
+        appliedScale: result.scale,
+        mode: result.mode,
+        epsilon: 1.0,
+        minHoleArea: 16,
+        smooth: repair.value.curveSmooth,
+      })
+      adoptGeneratedCurves(curveResult.strokes)
+      repair.value.tool = 'curve'
+      repair.value.stepDone = { ...repair.value.stepDone, upscale: true, curve: true }
+      await nextTick(); syncCurveCanvas(); fitRepair(); drawRepairCurves()
+      return { curveStats: curveResult.stats || {} }
+    } catch (e) {
+      invalidateCurves()
+      repair.value.stepDone = { ...repair.value.stepDone, upscale: true }
+      repair.value.status = preview
+        ? ('放大预览完成，但自动生成曲线失败：' + e.message)
+        : ('放大完成，但自动生成曲线失败：' + e.message + '（可手动点击“生成曲线”）')
+      repair.value.dirty = true
+      await nextTick(); syncCurveCanvas(); fitRepair(); drawRepairCurves()
+      return { curveError: e }
+    }
+  } else {
+    const canAutoCurve = (Number(repair.value.appliedScale) || 1) > 1 || (['fill', 'erase'].includes(step) && repair.value.curves.strokes.length > 0)
+    if (canAutoCurve) {
+      regenerateCurvesFromPixels({ silent: true })
+    } else {
+      invalidateCurves()
+    }
+    if (step === 'fill') repair.value.tool = 'brush'
+    if (step === 'erase') repair.value.tool = 'eraser'
+    repair.value.stepDone = { ...repair.value.stepDone, [step]: true, curve: repair.value.curves.strokes.length > 0 }
+  }
+  if (step !== 'upscale') repair.value.stepDone = { ...repair.value.stepDone, [step]: true }
+  repair.value.dirty = true
+  await nextTick(); syncCurveCanvas(); fitRepair(); drawRepairCurves()
+  return { stats: st }
+}
+
+async function runFloatStepPreview(step) {
+  if (!repair.value.activeId || !repairCtx || repair.value.runningAuto || repair.value.runningStep) return
+  if (!REPAIR_STEP_ORDER.includes(step)) return
+  if (bitmapEditingDisabled.value && step !== 'curve') { repair.value.status = '放大后已禁用位图编辑，请使用矢量曲线工具'; return }
+  const base = beginFloatPreviewSession(step)
+  if (!base) return
+  const token = ++floatPreview.value.token
+  floatPreview.value.running = true
+  repair.value.status = '预览中：' + REPAIR_STEP_LABELS[step] + '…'
+  try {
+    const src = repairCtx.getImageData(repairCrop.value.x, repairCrop.value.y, repairCanvasSize.value.w, repairCanvasSize.value.h)
+    const result = await runRepairStepAsync(step, src, buildStepOptions(step, base))
+    if (token !== floatPreview.value.token) return
+    const st = result.stats || {}
+    if (stepNoop(step, st)) {
+      restoreRepairSnapshot(base)
+      floatPreview.value.applied = false
+      repair.value.stepDone = { ...repair.value.stepDone, [step]: true }
+      repair.value.status = REPAIR_STEP_LABELS[step] + '：当前图已满足要求，无需改动'
+      return
+    }
+    await applyRepairStepResult(step, result, { preview: true })
+    if (token !== floatPreview.value.token) return
+    floatPreview.value.applied = true
+    let msg = REPAIR_STEP_LABELS[step] + '预览'
+    if (step === 'grayscale') msg += '：调整 ' + (st.grayscale || 0) + ' 个像素'
+    if (step === 'invert') msg += st.inverted ? '：已反相为白底黑字' : '：已是白底黑字'
+    if (step === 'background') msg += '：去 ' + (st.removedSpecks || 0) + ' 个杂点（背景转透明）'
+    if (step === 'upscale') msg += '：累计 ' + repair.value.appliedScale + ' 倍'
+    if (step === 'curve') msg += '：' + ((st.strokes) || 0) + ' 条曲线'
+    if (step === 'fill') msg += '：补 ' + (st.filledHoles || 0) + ' 处空洞'
+    if (step === 'erase') msg += '：去 ' + (st.removedSpecks || 0) + ' 个杂点 / 平滑 ' + (st.smoothedPixels || 0) + ' 像素'
+    repair.value.status = msg
+  } catch (e) {
+    if (token !== floatPreview.value.token) return
+    restoreRepairSnapshot(base)
+    floatPreview.value.applied = false
+    repair.value.status = REPAIR_STEP_LABELS[step] + '预览失败：' + e.message
+    toast(repair.value.status)
+  } finally {
+    if (token === floatPreview.value.token) floatPreview.value.running = false
+  }
+}
+async function runFloatStepExecute(step) {
+  if (!repair.value.activeId || !repairCtx || repair.value.runningAuto || repair.value.runningStep) return
+  if (bitmapEditingDisabled.value && step !== 'curve') { toast('放大后已禁用位图编辑，请使用矢量曲线工具'); return }
+  if (floatPreview.value.step === step && floatPreview.value.applied && floatPreview.value.base) {
+    commitFloatPreviewIfApplied()
+    resetFloatPreviewSession()
+    toast(REPAIR_STEP_LABELS[step] + '已应用')
+    return
+  }
+  clearFloatPreviewTimer()
+  if (floatPreview.value.base && !floatPreview.value.applied) {
+    restoreRepairSnapshot(floatPreview.value.base)
+  }
+  resetFloatPreviewSession()
+  await runRepairStepManual(step)
+}
+function revertFloatPreview() {
+  if (floatPreview.value.base) restoreRepairSnapshot(floatPreview.value.base)
+  resetFloatPreviewSession()
+  repair.value.status = '已还原本步预览'
+  toast(repair.value.status)
+}
+function onFloatBarPointerDown(ev) {
+  if (ev.button !== 0) return
+  const handle = ev.target.closest('[data-float-handle]')
+  if (!handle) return
+  ev.preventDefault(); ev.stopPropagation()
+  const b = floatBar.value
+  b.dragging = true; b.moved = false; b.pointerId = ev.pointerId
+  b.startX = ev.clientX; b.startY = ev.clientY; b.baseX = b.x; b.baseY = b.y
+  try { ev.currentTarget.setPointerCapture(ev.pointerId) } catch {}
+}
+function onFloatBarPointerMove(ev) {
+  const b = floatBar.value
+  if (!b.dragging) return
+  ev.preventDefault(); ev.stopPropagation()
+  const dx = ev.clientX - b.startX
+  const dy = ev.clientY - b.startY
+  if (Math.abs(dx) > 2 || Math.abs(dy) > 2) b.moved = true
+  const stage = repairStageEl.value
+  const maxX = stage ? Math.max(0, stage.clientWidth - 60) : 2000
+  const maxY = stage ? Math.max(0, stage.clientHeight - 80) : 2000
+  b.x = Math.min(maxX, Math.max(0, b.baseX + dx))
+  b.y = Math.min(maxY, Math.max(0, b.baseY + dy))
+}
+function onFloatBarPointerUp(ev) {
+  const b = floatBar.value
+  if (!b.dragging) return
+  b.dragging = false
+  try { ev.currentTarget.releasePointerCapture(ev.pointerId) } catch {}
+}
+function onFloatStepClick(step) {
+  if (floatBar.value.moved) { floatBar.value.moved = false; return }
+  openFloatStep(step)
+}
+
 let originalObjectUrl = ''
 let repairTimer = null
 let goodTimer = null
@@ -2883,17 +3143,20 @@ async function runRepairStepManual(step) {
     const src = repairCtx.getImageData(
       repairCrop.value.x, repairCrop.value.y,
       repairCanvasSize.value.w, repairCanvasSize.value.h)
-    const result = await runRepairStepAsync(step, src, {
+    const stepOptions = {
       factor: Math.max(1, Number(repair.value.requestedScale) || 1),
       appliedScale: before.scale,
       mode: repair.value.mode,
       maxHoleArea: repair.value.maxHoleArea,
       maxSpeckArea: repair.value.maxSpeckArea,
-    })
+    }
+    if (step === 'background') stepOptions.makeTransparent = true
+    if (step === 'curve') { stepOptions.epsilon = 1.0; stepOptions.minHoleArea = 16; stepOptions.smooth = repair.value.curveSmooth }
+    const result = await runRepairStepAsync(step, src, stepOptions)
     const st = result.stats || {}
     const noop = (step === 'grayscale' && !st.grayscale)
       || (step === 'invert' && !st.inverted)
-      || (step === 'background' && !st.removedSpecks)
+      || (step === 'background' && !st.removedSpecks && !st.transparentized)
       || (step === 'fill' && !st.filledHoles && !st.whitePixels)
       || (step === 'erase' && !st.removedSpecks && !st.smoothedPixels)
     if (noop) {
@@ -4170,6 +4433,125 @@ onUnmounted(() => {
                       </div>
                     </div>
                     <span v-if="repair.activeId && !repair.loadingImage" class="repair-navhint" aria-hidden="true">滚轮缩放 · 空格/中键拖动平移</span>
+
+                    <!-- 浮动修复工具条（B 版） -->
+                    <div v-if="repair.activeId" class="repair-floatbar" :style="{ left: floatBar.x + 'px', top: floatBar.y + 'px' }"
+                      @pointerdown.stop @mousedown.stop @wheel.stop>
+                      <div class="rfb-handle" data-float-handle title="拖动工具条"
+                        @pointerdown="onFloatBarPointerDown" @pointermove="onFloatBarPointerMove" @pointerup="onFloatBarPointerUp" @pointercancel="onFloatBarPointerUp">
+                        <span></span><span></span><span></span>
+                      </div>
+                      <button class="rfb-btn rfb-oneclick" type="button" :disabled="!!repair.runningAuto || !!repair.runningStep"
+                        :title="'一键修复（预计 ' + plannedRepairScale + '×）'" @click.stop="runOneClickRepair">
+                        <svg class="i i-sm" aria-hidden="true"><use href="#i-wand"/></svg>
+                        <b>一键</b>
+                      </button>
+                      <div class="rfb-sep"></div>
+                      <button v-for="(s, i) in FLOAT_STEPS" :key="s.key" class="rfb-btn rfb-step"
+                        :class="{ on: floatStep === s.key && floatPanelOpen, hot: s.hot, done: repair.stepDone[s.key], running: repair.runningStep === s.key || (floatPreview.running && floatPreview.step === s.key), disabled: (bitmapEditingDisabled && s.key !== 'curve') }"
+                        type="button"
+                        :disabled="!!repair.runningStep || repair.runningAuto || (bitmapEditingDisabled && s.key !== 'curve')"
+                        :title="(bitmapEditingDisabled && s.key !== 'curve') ? (s.name + '（放大后已禁用位图编辑）') : (s.name + '：点击打开参数')"
+                        @click.stop="onFloatStepClick(s.key)">
+                        <span class="rfb-no">{{ i + 1 }}</span>
+                        <span class="rfb-name">{{ s.name }}</span>
+                        <span v-if="repair.stepDone[s.key]" class="rfb-dot" aria-hidden="true"></span>
+                      </button>
+                      <div class="rfb-sep"></div>
+                      <div class="rfb-history">
+                        <button class="rfb-icon" type="button" :disabled="!canUndo" title="撤销" aria-label="撤销" @click.stop="undoRepair"><svg class="i i-sm"><use href="#i-undo"/></svg></button>
+                        <button class="rfb-icon" type="button" :disabled="!canRedo" title="重做" aria-label="重做" @click.stop="redoRepair"><svg class="i i-sm"><use href="#i-redo"/></svg></button>
+                      </div>
+                    </div>
+
+                    <!-- 浮动参数面板 -->
+                    <div v-if="repair.activeId && floatPanelOpen && activeFloatStepMeta" class="repair-floatpanel" :style="floatPanelStyle"
+                      @pointerdown.stop @mousedown.stop @wheel.stop>
+                      <div class="rfp-head">
+                        <div class="rfp-title">
+                          <span class="rfp-no">{{ FLOAT_STEPS.findIndex(x=>x.key===floatStep)+1 }}</span>
+                          <b>{{ activeFloatStepMeta.name }}</b>
+                          <span v-if="activeFloatStepMeta.hot" class="rfp-hot">重点</span>
+                        </div>
+                        <button class="rfp-close" type="button" aria-label="收起" @click.stop="closeFloatPanel(true)">×</button>
+                      </div>
+                      <div class="rfp-body">
+                        <template v-if="floatStep === 'grayscale' || floatStep === 'invert'">
+                          <p class="rfp-note">无需参数，点击下方按钮即可执行。</p>
+                        </template>
+
+                        <template v-else-if="floatStep === 'background'">
+                          <label class="rfp-field">
+                            <span>杂点上限 <b>{{ repair.maxSpeckArea }}</b></span>
+                            <input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1"
+                              @change="scheduleFloatPreview('background')" @input="scheduleFloatPreview('background')">
+                          </label>
+                          <p class="rfp-note rfp-note-ok">背景将转为透明（强制）。</p>
+                        </template>
+
+                        <template v-else-if="floatStep === 'upscale'">
+                          <label class="rfp-field">
+                            <span>放大倍数 <b>{{ repair.requestedScale }}×</b></span>
+                            <select v-model.number="repair.requestedScale" class="rfp-select" @change="scheduleFloatPreview('upscale')">
+                              <option :value="1">1×</option>
+                              <option :value="2">2×</option>
+                              <option :value="4">4×</option>
+                              <option :value="10">10×</option>
+                              <option :value="20">20×</option>
+                              <option :value="50">50×</option>
+                              <option :value="100">100×</option>
+                            </select>
+                          </label>
+                          <p class="rfp-note">预计累计 {{ plannedRepairScale }}×（按原图尺寸自动收敛）。</p>
+                        </template>
+
+                        <template v-else-if="floatStep === 'curve'">
+                          <label class="rfp-field">
+                            <span>弧度 <b>{{ repair.curveSmooth }}</b></span>
+                            <input v-model.number="repair.curveSmooth" type="range" min="1" max="4" step="1"
+                              @input="scheduleFloatPreview('curve')" @change="scheduleFloatPreview('curve')">
+                          </label>
+                          <p class="rfp-note">弧度越大越圆润；预览会重建曲线。</p>
+                        </template>
+
+                        <template v-else-if="floatStep === 'fill'">
+                          <label class="rfp-field">
+                            <span>补洞上限 <b>{{ repair.maxHoleArea }}</b></span>
+                            <input v-model.number="repair.maxHoleArea" type="range" min="4" max="400" step="4"
+                              @input="scheduleFloatPreview('fill')" @change="scheduleFloatPreview('fill')">
+                          </label>
+                          <label class="rfp-field">
+                            <span>笔刷大小 <b>{{ repair.size }}</b></span>
+                            <input v-model.number="repair.size" type="range" min="2" max="80" step="1">
+                          </label>
+                          <p class="rfp-note">补洞参数改动即时预览；笔刷用于手动补笔。</p>
+                        </template>
+
+                        <template v-else-if="floatStep === 'erase'">
+                          <label class="rfp-field">
+                            <span>去杂上限 <b>{{ repair.maxSpeckArea }}</b></span>
+                            <input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1"
+                              @input="scheduleFloatPreview('erase')" @change="scheduleFloatPreview('erase')">
+                          </label>
+                          <label class="rfp-field">
+                            <span>笔刷大小 <b>{{ repair.size }}</b></span>
+                            <input v-model.number="repair.size" type="range" min="2" max="80" step="1">
+                          </label>
+                          <p class="rfp-note">去杂参数改动即时预览；笔刷用于手动擦除。</p>
+                        </template>
+                      </div>
+                      <div class="rfp-foot">
+                        <button class="btn btn-primary btn-sm" type="button"
+                          :disabled="!!repair.runningStep || repair.runningAuto || floatPreview.running || (bitmapEditingDisabled && floatStep !== 'curve')"
+                          @click.stop="runFloatStepExecute(floatStep)">
+                          {{ floatPreview.running ? '执行中…' : (floatPreview.applied && floatPreview.step===floatStep ? '应用本步' : '执行本步') }}
+                        </button>
+                        <button class="btn btn-quiet btn-sm" type="button"
+                          :disabled="!floatPreview.base && !(floatPreview.step===floatStep && floatPreview.applied)"
+                          @click.stop="revertFloatPreview">还原本步</button>
+                        <span class="rfp-status" v-if="floatPreview.running">预览中…</span>
+                      </div>
+                    </div>
                     <div v-if="repair.loadingImage" class="repair-loading">正在载入图片…</div>
                   </div>
 

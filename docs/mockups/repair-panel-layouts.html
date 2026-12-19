@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图片修复面板 · 布局选项</title>
+<style>
+  :root{
+    --ink:#1f2430; --muted:#6b7280; --line:#e5e7eb; --bg:#f6f7f9;
+    --panel:#fff; --accent:#2563eb; --accent-soft:#eff4ff;
+    --hot:#f59e0b; --hot-soft:#fff7e6; --ok:#16a34a;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;padding:24px}
+  h1{font-size:20px;margin:0 0 4px}
+  .sub{color:var(--muted);margin:0 0 22px}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;margin:0 0 22px;font-size:12px;color:var(--muted)}
+  .legend span{display:inline-flex;align-items:center;gap:6px}
+  .dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+  .opt{margin:0 0 30px;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden}
+  .opt-h{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);background:#fafbfc}
+  .letter{width:26px;height:26px;border-radius:8px;background:var(--ink);color:#fff;
+    display:flex;align-items:center;justify-content:center;font-weight:700;flex:none}
+  .opt-h h2{font-size:16px;margin:0}
+  .opt-h .tag{font-size:12px;color:var(--muted);margin-left:auto}
+  .opt-body{padding:16px 18px}
+
+  /* panel chrome */
+  .win{border:1px solid var(--line);border-radius:10px;background:#fbfcfd;overflow:hidden}
+  .win-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);background:#f3f4f6;font-size:12px;color:var(--muted)}
+  .win-bar b{color:var(--ink)}
+  .win-bar .spacer{margin-left:auto}
+  .win-in{padding:14px}
+
+  /* one-click bar */
+  .oneclick{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:10px;
+    background:linear-gradient(90deg,#eef3ff,#f7faff);border:1px solid #d8e3ff;margin-bottom:14px}
+  .oneclick .big{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px 18px;font-weight:700;font-size:14px;cursor:pointer}
+  .oneclick .lbl{font-size:12px;color:var(--muted)}
+  select,input[type=range]{font:inherit}
+  .sel{border:1px solid var(--line);border-radius:6px;padding:6px 8px;background:#fff}
+  .hint{font-size:11px;color:var(--muted)}
+
+  /* Option A grid */
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  .card{border:1px solid var(--line);border-radius:9px;padding:11px;background:#fff;position:relative}
+  .card.hot{border-color:#f4cf8a;background:var(--hot-soft)}
+  .card .top{display:flex;align-items:center;gap:6px;margin-bottom:9px}
+  .card .nm{font-weight:600;font-size:13px}
+  .badge{font-size:10px;padding:1px 6px;border-radius:20px;background:var(--hot);color:#fff}
+  .run{border:1px solid var(--accent);color:var(--accent);background:#fff;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer;font-weight:600}
+  .card.hot .run{border-color:#b45309;color:#b45309}
+  .param{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:11px;color:var(--muted)}
+  .param input{flex:1}
+  .param b{color:var(--ink);min-width:30px;text-align:right;font-variant-numeric:tabular-nums}
+  .toggle{display:inline-flex;align-items:center;gap:6px;margin-top:9px;font-size:11px;color:var(--muted)}
+  .sw{width:30px;height:17px;border-radius:20px;background:var(--ok);position:relative;flex:none}
+  .sw::after{content:"";position:absolute;right:2px;top:2px;width:13px;height:13px;border-radius:50%;background:#fff}
+
+  /* Option B accordion */
+  .rows{display:flex;flex-direction:column;gap:7px}
+  .row{border:1px solid var(--line);border-radius:9px;background:#fff;overflow:hidden}
+  .row.hot{border-color:#f4cf8a}
+  .row-h{display:flex;align-items:center;gap:9px;padding:9px 11px}
+  .row-h .nm{font-weight:600;font-size:13px}
+  .row-h .run{margin-left:auto}
+  .chev{color:var(--muted);font-size:12px;transform:rotate(90deg)}
+  .row-b{padding:0 12px 11px;border-top:1px dashed var(--line);margin-top:0;padding-top:9px}
+  .row-b .param{margin-top:0}
+  .toolbar3{display:flex;gap:6px;margin-bottom:12px}
+  .seg{border:1px solid var(--line);border-radius:7px;padding:6px 14px;font-size:12px;background:#fff;cursor:pointer}
+  .seg.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600}
+
+  /* Option C grouped */
+  .groups{display:flex;flex-direction:column;gap:11px}
+  .group{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#fff}
+  .group-h{padding:7px 12px;background:#f3f4f6;font-size:12px;font-weight:600;color:var(--muted);border-bottom:1px solid var(--line)}
+  .group-b{padding:10px 12px;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .mini{border:1px solid var(--line);border-radius:8px;padding:9px;display:flex;align-items:center;gap:8px}
+  .mini.hot{border-color:#f4cf8a;background:var(--hot-soft)}
+  .mini .nm{font-size:12px;font-weight:600;min-width:52px}
+  .mini .param{margin:0;flex:1}
+  .mini .param input{width:100%}
+
+  .ask{margin-top:6px;padding:14px 18px;border-radius:12px;background:var(--ink);color:#fff;font-size:14px}
+  .ask b{color:#93c5fd}
+  .pc{display:flex;gap:12px;margin-top:12px;font-size:12px}
+  .pc>div{flex:1;background:#f9fafb;border:1px solid var(--line);border-radius:8px;padding:10px}
+  .pc h4{margin:0 0 6px;font-size:12px}
+  .pc ul{margin:0;padding-left:16px;color:var(--muted)}
+</style>
+</head>
+<body>
+<h1>图片修复面板 · 7 个独立功能 + 一键修复</h1>
+<p class="sub">每版都保留「一键修复」总按钮；7 个功能各自有独立执行按钮与参数。<b style="color:var(--hot)">橙色</b> = 你重点关注的三步（曲线 / 补笔 / 擦除）。去背景杂点默认把背景转为透明。</p>
+<div class="legend">
+  <span><i class="dot" style="background:var(--accent)"></i>执行按钮</span>
+  <span><i class="dot" style="background:var(--hot)"></i>常用重点步骤</span>
+  <span><i class="dot" style="background:var(--ok)"></i>背景转透明（默认开）</span>
+</div>
+
+<!-- OPTION A -->
+<section class="opt">
+  <div class="opt-h"><div class="letter">A</div><h2>卡片网格 · 一屏全览</h2><span class="tag">7 张卡片并排，参数就地可调</span></div>
+  <div class="opt-body">
+  <div class="win"><div class="win-bar"><b>字库修复</b> · 永和九年 · 候选图 #86456 <span class="spacer"></span>原图 / 修复图</div>
+    <div class="win-in">
+      <div class="oneclick"><button class="big">⚡ 一键修复</button>
+        <span class="lbl">放大倍数</span><select class="sel"><option>5×</option><option>10×</option></select>
+        <span class="hint">按推荐参数一次跑完 7 步</span></div>
+      <div class="grid">
+        <div class="card"><div class="top"><span class="nm">灰度</span><button class="run">执行</button></div><div class="hint">无参数 · 透明底自动跳过</div></div>
+        <div class="card"><div class="top"><span class="nm">反相</span><button class="run">执行</button></div><div class="hint">深底自动反为浅底</div></div>
+        <div class="card"><div class="top"><span class="nm">去背景杂点</span><button class="run">执行</button></div>
+          <div class="param">杂点上限 <input type="range" min="1" max="48" value="8"><b>8</b></div>
+          <div class="toggle"><span class="sw"></span>背景转透明（默认开）</div></div>
+        <div class="card"><div class="top"><span class="nm">放大</span><button class="run">执行</button></div>
+          <div class="param">倍数 <input type="range" min="1" max="20" value="5"><b>5×</b></div></div>
+        <div class="card hot"><div class="top"><span class="nm">曲线</span><span class="badge">重点</span><button class="run">执行</button></div>
+          <div class="param">平滑 <input type="range" min="0" max="8" value="3"><b>3</b></div>
+          <div class="param">最小孔 <input type="range" min="4" max="64" value="16"><b>16</b></div></div>
+        <div class="card hot"><div class="top"><span class="nm">补笔</span><span class="badge">重点</span><button class="run">执行</button></div>
+          <div class="param">笔刷 <input type="range" min="2" max="80" value="16"><b>16</b></div>
+          <div class="param">补洞上限 <input type="range" min="4" max="400" value="64"><b>64</b></div></div>
+        <div class="card hot"><div class="top"><span class="nm">擦除</span><span class="badge">重点</span><button class="run">执行</button></div>
+          <div class="param">笔刷 <input type="range" min="2" max="80" value="16"><b>16</b></div>
+          <div class="param">去杂上限 <input type="range" min="1" max="48" value="8"><b>8</b></div></div>
+      </div>
+    </div></div>
+  </div>
+  <div class="pc"><div><h4>优点</h4><ul><li>一屏看全 7 步与全部参数</li><li>重点步骤一眼可见</li></ul></div><div><h4>代价</h4><ul><li>卡片多、占面积大</li><li>小屏需滚动</li></ul></div></div>
+  </section>
+
+<!-- OPTION B -->
+<section class="opt">
+  <div class="opt-h"><div class="letter">B</div><h2>步骤清单 · 点开调参</h2><span class="tag">紧凑列表，参数折叠展开</span></div>
+  <div class="opt-body">
+  <div class="win"><div class="win-bar"><b>字库修复</b> · 永和九年 · 候选图 #86456 <span class="spacer"></span>原图 / 修复图</div>
+    <div class="win-in">
+      <div class="oneclick"><button class="big">⚡ 一键修复</button>
+        <span class="lbl">放大倍数</span><select class="sel"><option>5×</option><option>10×</option></select>
+        <span class="hint">按推荐参数一次跑完 7 步</span></div>
+      <div class="toolbar3"><span class="seg">补笔</span><span class="seg">擦除</span><span class="seg">曲线</span><span class="hint">手绘工具（与下列自动步骤并存）</span></div>
+      <div class="rows">
+        <div class="row"><div class="row-h"><span class="nm">灰度</span><button class="run">执行</button><span class="chev">›</span></div></div>
+        <div class="row"><div class="row-h"><span class="nm">反相</span><button class="run">执行</button><span class="chev">›</span></div></div>
+        <div class="row"><div class="row-h"><span class="nm">去背景杂点</span><button class="run">执行</button><span class="chev">›</span></div>
+          <div class="row-b"><div class="param">杂点上限 <input type="range" min="1" max="48" value="8"><b>8</b></div>
+          <div class="toggle"><span class="sw"></span>背景转透明（默认开）</div></div></div>
+        <div class="row"><div class="row-h"><span class="nm">放大</span><button class="run">执行</button><span class="chev">›</span></div>
+          <div class="row-b"><div class="param">倍数 <input type="range" min="1" max="20" value="5"><b>5×</b></div></div></div>
+        <div class="row hot"><div class="row-h"><span class="nm">曲线</span><span class="badge">重点</span><button class="run">执行</button><span class="chev">▾</span></div>
+          <div class="row-b"><div class="param">平滑 <input type="range" min="0" max="8" value="3"><b>3</b></div>
+          <div class="param">最小孔 <input type="range" min="4" max="64" value="16"><b>16</b></div></div></div>
+        <div class="row hot"><div class="row-h"><span class="nm">补笔</span><span class="badge">重点</span><button class="run">执行</button><span class="chev">▾</span></div>
+          <div class="row-b"><div class="param">笔刷 <input type="range" min="2" max="80" value="16"><b>16</b></div>
+          <div class="param">补洞上限 <input type="range" min="4" max="400" value="64"><b>64</b></div></div></div>
+        <div class="row hot"><div class="row-h"><span class="nm">擦除</span><span class="badge">重点</span><button class="run">执行</button><span class="chev">▾</span></div>
+          <div class="row-b"><div class="param">笔刷 <input type="range" min="2" max="80" value="16"><b>16</b></div>
+          <div class="param">去杂上限 <input type="range" min="1" max="48" value="8"><b>8</b></div></div></div>
+      </div>
+    </div></div>
+  </div>
+  <div class="pc"><div><h4>优点</h4><ul><li>紧凑，重点步骤默认展开</li><li>贴近现有「补笔按钮 + 行内滑块」</li></ul></div><div><h4>代价</h4><ul><li>需点开才看到参数</li><li>步骤顺序感弱</li></ul></div></div>
+  </section>
+
+<!-- OPTION C -->
+<section class="opt">
+  <div class="opt-h"><div class="letter">C</div><h2>分组工具箱 · 按用途归类</h2><span class="tag">预处理 / 结构 / 修补 三组</span></div>
+  <div class="opt-body">
+  <div class="win"><div class="win-bar"><b>字库修复</b> · 永和九年 · 候选图 #86456 <span class="spacer"></span>原图 / 修复图</div>
+    <div class="win-in">
+      <div class="oneclick"><button class="big">⚡ 一键修复</button>
+        <span class="lbl">放大倍数</span><select class="sel"><option>5×</option><option>10×</option></select>
+        <span class="hint">按推荐参数一次跑完 7 步</span></div>
+      <div class="groups">
+        <div class="group"><div class="group-h">① 预处理</div><div class="group-b">
+          <div class="mini"><span class="nm">灰度</span><button class="run">执行</button></div>
+          <div class="mini"><span class="nm">反相</span><button class="run">执行</button></div>
+          <div class="mini" style="grid-column:1 / -1"><span class="nm">去背景杂点</span><button class="run">执行</button>
+            <span class="param">杂点 <input type="range" min="1" max="48" value="8"><b>8</b></span>
+            <span class="toggle" style="margin:0"><span class="sw"></span>背景→透明</span></div>
+        </div></div>
+        <div class="group"><div class="group-h">② 结构</div><div class="group-b">
+          <div class="mini"><span class="nm">放大</span><span class="param"><input type="range" min="1" max="20" value="5"><b>5×</b></span><button class="run">执行</button></div>
+          <div class="mini hot"><span class="nm">曲线</span><span class="param"><input type="range" min="0" max="8" value="3"><b>3</b></span><button class="run">执行</button></div>
+        </div></div>
+        <div class="group"><div class="group-h">③ 修补</div><div class="group-b">
+          <div class="mini hot"><span class="nm">补笔</span><span class="param"><input type="range" min="2" max="80" value="16"><b>16</b></span><button class="run">执行</button></div>
+          <div class="mini hot"><span class="nm">擦除</span><span class="param"><input type="range" min="2" max="80" value="16"><b>16</b></span><button class="run">执行</button></div>
+        </div></div>
+      </div>
+    </div></div>
+  </div>
+  <div class="pc"><div><h4>优点</h4><ul><li>按用途分组，心智负担低</li><li>修补组把三个高频工具聚在一起</li></ul></div><div><h4>代价</h4><ul><li>打散原生 7 步顺序</li><li>部分步骤参数被简化隐藏</li></ul></div></div>
+  </section>
+
+<div class="ask">看好了在终端告诉我：<b>选 A / B / C</b>，或说「混搭」——比如 B 的紧凑列表 + C 的分组。也可以直接指出哪几步的参数要增/减。</div>
+</body>
+</html>

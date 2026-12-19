@@ -68,6 +68,17 @@ test('分步修复与一键七步等效：最终尺寸、倍数与曲线数量�
   assert.equal(applied, oneClick.scale)
 })
 
+test('background 步骤 makeTransparent=true 时转透明并切换 mode', () => {
+  const img = makeImage(40, 40) // 白底黑字，不透明
+  const out = runRepairStep(img, 'background', { maxSpeckArea: 8, makeTransparent: true })
+  assert.equal(out.mode, 'transparent')
+  assert.ok(out.stats.transparentized > 0, '应统计转透明像素数')
+  const bgI = (0 * 40 + 0) * 4
+  assert.equal(out.imageData.data[bgI + 3], 0, '背景应透明')
+  const fgI = (20 * 40 + 20) * 4
+  assert.equal(out.imageData.data[fgI + 3], 255, '前景应保留')
+})
+
 test('Worker 消息协议：单步请求走 step 通道，与一键请求不串台', () => {
   const img = makeImage(40, 40)
   const msgs = []

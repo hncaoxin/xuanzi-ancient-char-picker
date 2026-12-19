@@ -141,11 +141,15 @@ export function normalizeInk(imageData) {
 /**
  * 去背景与杂点：非透明底把近白收敛为白、近黑收敛为黑，再清理小连通杂点；
  * 透明底只按 alpha 清理杂点，不改颜色。
+ * makeTransparent=true 且为非透明底时，把判定为背景的像素 alpha 置 0（转透明）。
  */
-export function removeBackgroundAndSpecks(imageData, { maxSpeckArea = 8 } = {}) {
-  if (!imageData || !imageData.data) return { removed: 0, removedPixels: 0 }
-  if (detectMode(imageData) !== 'transparent') {
+export function removeBackgroundAndSpecks(imageData, { maxSpeckArea = 8, makeTransparent = false } = {}) {
+  if (!imageData || !imageData.data) return { removed: 0, removedPixels: 0, transparentized: 0 }
+  const mode = detectMode(imageData)
+  let transparentized = 0
+  if (mode !== 'transparent') {
     const { data } = imageData
+    const { isBg } = makeClassifiers(mode, data)
     for (let i = 0; i < data.length; i += 4) {
       if (data[i + 3] < ALPHA_BG) continue
       const l = luma(data[i], data[i + 1], data[i + 2])
@@ -154,9 +158,14 @@ export function removeBackgroundAndSpecks(imageData, { maxSpeckArea = 8 } = {}) 
       } else if (l <= BLACK_TH) {
         data[i] = 0; data[i + 1] = 0; data[i + 2] = 0
       }
+      if (makeTransparent && isBg(i)) {
+        data[i + 3] = 0
+        transparentized++
+      }
     }
   }
-  return removeSpecks(imageData, { maxArea: maxSpeckArea })
+  const specks = removeSpecks(imageData, { maxArea: maxSpeckArea })
+  return { ...specks, transparentized }
 }
 
 /**
@@ -1264,11 +1273,13 @@ export function runRepairPipeline(imageData, {
 
   const norm = normalizeInk(img)
   stats.inverted = norm.inverted
-  const mode = norm.mode
+  let mode = norm.mode
   onStep('invert')
 
-  const before = removeBackgroundAndSpecks(img, { maxSpeckArea })
+  const before = removeBackgroundAndSpecks(img, { maxSpeckArea, makeTransparent: true })
   stats.removedSpecksBefore = before.removed
+  stats.transparentized = before.transparentized || 0
+  if (stats.transparentized > 0) mode = 'transparent'
   onStep('background')
 
   const scale = effectiveScale(img.width, img.height, requestedScale)
@@ -1340,10 +1351,16 @@ export function runRepairStep(imageData, step, options = {}) {
     return { imageData: img, mode: norm.mode, scale: applied, strokes: [], stats, vector: '' }
   }
   if (step === 'background') {
-    const r = removeBackgroundAndSpecks(img, { maxSpeckArea: options.maxSpeckArea == null ? 8 : options.maxSpeckArea })
+    const makeTransparent = !!options.makeTransparent
+    const r = removeBackgroundAndSpecks(img, {
+      maxSpeckArea: options.maxSpeckArea == null ? 8 : options.maxSpeckArea,
+      makeTransparent,
+    })
     stats.removedSpecks = r.removed
     stats.removedPixels = r.removedPixels
-    return { imageData: img, mode: modeIn, scale: applied, strokes: [], stats, vector: '' }
+    stats.transparentized = r.transparentized || 0
+    const modeOut = makeTransparent && modeIn !== 'transparent' && stats.transparentized > 0 ? 'transparent' : modeIn
+    return { imageData: img, mode: modeOut, scale: applied, strokes: [], stats, vector: '' }
   }
   if (step === 'upscale') {
     const factor = effectiveScale(img.width, img.height, options.factor == null ? recommendedScale(img.width, img.height) : options.factor)

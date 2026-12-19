@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PS 风格浮动工具栏 · 图片修复</title>
+<style>
+  :root{
+    --ps-bg:#1e1e1e; --ps-panel:#2b2b2b; --ps-line:#3a3a3a;
+    --ps-opt:#323232; --ps-txt:#d6d6d6; --ps-dim:#8a8a8a;
+    --accent:#0a84ff; --accent-soft:#123a5e; --hot:#f5a623; --ok:#32c755;
+    --page:#f4f5f7; --ink:#1f2430;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--page);color:var(--ink);
+    font:14px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;padding:24px}
+  h1{font-size:20px;margin:0 0 4px}
+  .sub{color:#6b7280;margin:0 0 22px;max-width:900px}
+  section{margin:0 0 32px}
+  .sec-h{display:flex;align-items:center;gap:10px;margin:0 0 12px}
+  .sec-h .n{width:26px;height:26px;border-radius:8px;background:var(--ink);color:#fff;
+    display:flex;align-items:center;justify-content:center;font-weight:700}
+  .sec-h h2{font-size:17px;margin:0}
+  .sec-h .t{color:#6b7280;font-size:12px;margin-left:auto}
+
+  /* ---------- Photoshop window ---------- */
+  .ps{border:1px solid #111;border-radius:8px;overflow:hidden;background:var(--ps-bg);color:var(--ps-txt);
+    box-shadow:0 8px 28px rgba(0,0,0,.28);font-size:12px}
+  .ps-menu{display:flex;align-items:center;gap:14px;padding:7px 12px;background:#171717;border-bottom:1px solid #000}
+  .ps-menu .pslogo{color:#31a8ff;font-weight:800;font-size:14px;letter-spacing:.5px}
+  .ps-menu a{color:var(--ps-txt);text-decoration:none}
+  .ps-menu .spacer{margin-left:auto}
+  .quick{background:linear-gradient(90deg,#0a5fb4,#0a84ff);color:#fff;border:0;border-radius:5px;
+    padding:5px 12px;font-weight:700;cursor:pointer;font-size:12px}
+
+  .ps-opt{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:7px 12px;background:var(--ps-opt);
+    border-bottom:1px solid #111;min-height:40px}
+  .ps-opt .cur{display:flex;align-items:center;gap:6px;font-weight:700;color:#fff;
+    background:#1f1f1f;border:1px solid #000;border-radius:5px;padding:4px 9px}
+  .ps-opt .cur .ic{font-size:15px}
+  .ps-opt .p{display:flex;align-items:center;gap:6px;color:#c9c9c9}
+  .ps-opt input[type=range]{width:96px;accent-color:var(--accent)}
+  .ps-opt .v{background:#1f1f1f;border:1px solid #000;border-radius:4px;padding:2px 7px;min-width:34px;text-align:center}
+  .ps-opt .note{color:var(--ps-dim);font-size:11px;margin-left:auto}
+  .ps-opt .tr-on{display:flex;align-items:center;gap:5px;color:var(--ok)}
+  .ps-opt .tr-on .sw{width:26px;height:14px;border-radius:20px;background:var(--ok);position:relative}
+  .ps-opt .tr-on .sw::after{content:"";position:absolute;right:2px;top:2px;width:10px;height:10px;
+    border-radius:50%;background:#fff}
+
+  .ps-work{display:flex;min-height:330px}
+  .ps-tools{width:62px;flex:none;background:var(--ps-panel);border-right:1px solid #111;padding:7px 5px}
+  .tools-grid{display:grid;grid-template-columns:1fr 1fr;gap:3px}
+  .tool{position:relative;height:40px;border:1px solid transparent;border-radius:5px;background:#333;
+    color:#e6e6e6;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:18px;
+    transition:background .12s,border-color .12s}
+  .tool:hover{background:#454545}
+  .tool.on{background:var(--accent-soft);border-color:var(--accent)}
+  .tool.hot::after{content:"";position:absolute;inset:-1px;border:1px solid var(--hot);border-radius:5px;pointer-events:none}
+  .tool .kbd{position:absolute;bottom:1px;right:3px;font-size:8px;color:#9a9a9a}
+  .tool .submark{position:absolute;bottom:2px;left:3px;width:0;height:0;
+    border-left:4px solid transparent;border-bottom:4px solid #c8c8c8}
+  .tool.quicktool{margin-top:6px;background:#0a5fb4;border-color:#0a84ff;color:#fff;grid-column:1 / -1;height:34px;font-size:13px;font-weight:700}
+  .toolsep{grid-column:1 / -1;height:1px;background:#111;margin:4px 0}
+  .tool-legend{color:var(--ps-dim);font-size:9px;text-align:center;margin-top:6px;line-height:1.4}
+
+  .ps-canvas{flex:1;position:relative;min-width:0;background:#262626;
+    display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .chess{width:210px;height:210px;border:1px solid #555;position:relative;
+    background-color:#fff;
+    background-image:linear-gradient(45deg,#ddd 25%,transparent 25%),
+      linear-gradient(-45deg,#ddd 25%,transparent 25%),
+      linear-gradient(45deg,transparent 75%,#ddd 75%),
+      linear-gradient(-45deg,transparent 75%,#ddd 75%);
+    background-size:24px 24px;background-position:0 0,0 12px,12px -12px,-12px 0}
+  .chess .glyph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    font-size:120px;color:#111;font-family:"KaiTi","STKaiti",serif}
+  .canvas-tag{position:absolute;left:10px;top:8px;color:#9a9a9a;font-size:10px}
+  .floatbar{position:absolute;left:16px;top:50%;transform:translateY(-50%);
+    background:#2b2b2b;border:1px solid #111;border-radius:8px;padding:5px;
+    box-shadow:0 6px 20px rgba(0,0,0,.5);display:flex;flex-direction:column;gap:3px}
+  .floatbar .handle{text-align:center;color:#777;font-size:10px;letter-spacing:2px;cursor:grab;padding-bottom:3px}
+  .floatbar .tool{width:36px;height:36px}
+  .floater{position:absolute;left:70px;top:44%;background:#2b2b2b;border:1px solid #111;border-radius:8px;
+    padding:10px 12px;box-shadow:0 6px 20px rgba(0,0,0,.5);min-width:180px}
+  .floater h5{margin:0 0 8px;color:#fff;font-size:12px;display:flex;gap:6px;align-items:center}
+  .floater .p{display:flex;align-items:center;gap:8px;margin:6px 0;color:#c9c9c9}
+  .floater input[type=range]{flex:1;accent-color:var(--accent)}
+
+  .ps-side{width:150px;flex:none;background:var(--ps-panel);border-left:1px solid #111;padding:8px}
+  .ps-side .tab{display:flex;gap:4px;margin-bottom:8px}
+  .ps-side .tab span{flex:1;text-align:center;background:#333;border-radius:4px;padding:4px;color:#9a9a9a}
+  .ps-side .tab span.on{background:var(--accent-soft);color:#fff}
+  .layer{border:1px solid #444;border-radius:4px;padding:6px;margin-bottom:5px;background:#333}
+  .layer.cur{border-color:var(--accent)}
+  .layer .l1{display:flex;align-items:center;gap:6px}
+  .layer .l2{color:var(--ps-dim);font-size:10px;margin-top:3px}
+  .groupfly{position:relative;margin-top:8px;border:1px dashed #555;border-radius:6px;padding:8px}
+  .groupfly .pop{position:absolute;left:calc(100% + 8px);top:0;background:#2b2b2b;border:1px solid #111;
+    border-radius:8px;padding:6px;display:flex;flex-direction:column;gap:4px;box-shadow:0 6px 18px rgba(0,0,0,.5);z-index:3}
+  .groupfly .pop .tool{width:34px;height:34px}
+
+  .ps-status{padding:5px 12px;background:#171717;border-top:1px solid #000;color:var(--ps-dim);display:flex;gap:14px}
+
+  .pc{display:flex;gap:12px;margin-top:12px;font-size:12px}
+  .pc>div{flex:1;background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:10px}
+  .pc h4{margin:0 0 6px;font-size:12px}
+  .pc ul{margin:0;padding-left:16px;color:#6b7280}
+  .ask{margin-top:6px;padding:14px 18px;border-radius:12px;background:var(--ink);color:#fff;font-size:14px}
+  .ask b{color:#93c5fd}
+  .tip{font-size:11px;color:#6b7280;margin:8px 0 0}
+</style>
+</head>
+<body>
+<h1>PS 风格浮动工具栏 · 图片修复</h1>
+<p class="sub">把 7 个修复功能做成工具箱里的独立工具图标，点选后顶部「选项栏」换成该工具的参数——这就是 Photoshop 的核心交互：一个工具一个按钮、一组参数。橙框＝你重点关注的曲线 / 补笔 / 擦除；工具图标右下角小三角＝同组还有子工具（长按展开）。下面 <b>A 版可点击</b>，点左侧图标看选项栏怎么切。</p>
+
+<!-- ============ A ============ -->
+<section>
+  <div class="sec-h"><div class="n">A</div><h2>经典工作区：工具箱 + 顶部选项栏</h2><span class="t">可停靠，也可拖出来浮动</span></div>
+  <div class="ps">
+    <div class="ps-menu">
+      <span class="pslogo">Ps</span><a>文件</a><a>编辑</a><a>图像</a><a>修复</a><a>视图</a>
+      <span class="spacer"></span><button class="quick">⚡ 一键修复</button>
+    </div>
+    <div class="ps-opt" id="optbar"></div>
+    <div class="ps-work">
+      <div class="ps-tools">
+        <div class="tools-grid" id="toolgrid"></div>
+        <div class="tool-legend">橙框＝常用<br>▾＝同组子工具</div>
+      </div>
+      <div class="ps-canvas">
+        <div class="canvas-tag">永和九年 · 修复图 @ 500%</div>
+        <div class="chess"><div class="glyph">永</div></div>
+      </div>
+      <div class="ps-side">
+        <div class="tab"><span class="on">图层</span><span>历史</span></div>
+        <div class="layer cur"><div class="l1">🖼 修复图层</div><div class="l2">RGBA · 透明背景</div></div>
+        <div class="layer"><div class="l1">🖼 原图</div><div class="l2">锁定</div></div>
+        <div class="groupfly">▾ 长按展开子工具
+          <div class="pop">
+            <div class="tool hot" title="曲线">〰</div>
+            <div class="tool hot" title="补笔">🖌</div>
+            <div class="tool hot" title="擦除">🧽</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="ps-status"><span>100%</span><span>86456 × 86456 px</span><span>RGBA / 8</span><span id="statetip">就绪</span></div>
+  </div>
+  <p class="tip">↑ 点左侧任意工具图标，顶部选项栏与底部状态提示会跟着切换；「⚡ 一键修复」在最右上，随时可用。</p>
+  <div class="pc"><div><h4>优点</h4><ul><li>最像 PS，老用户零学习成本</li><li>工具常驻、参数就位，反复调曲线/补笔/擦除很顺</li></ul></div>
+    <div><h4>代价</h4><ul><li>要重做现有 Admin.vue 工具区</li><li>7 步顺序感弱，靠「已执行」状态提示</li></ul></div></div>
+</section>
+
+<!-- ============ B ============ -->
+<section>
+  <div class="sec-h"><div class="n">B</div><h2>纯浮动：画布上一条可拖工具条 + 参数浮层</h2><span class="t">不占固定边栏</span></div>
+  <div class="ps">
+    <div class="ps-menu"><span class="pslogo">Ps</span><a>文件</a><a>编辑</a><a>图像</a><a>修复</a>
+      <span class="spacer"></span><button class="quick">⚡ 一键修复</button></div>
+    <div class="ps-work" style="min-height:300px">
+      <div class="ps-canvas" style="background:#242424">
+        <div class="canvas-tag">画布（棋盘格＝透明背景）</div>
+        <div class="chess"><div class="glyph">永</div></div>
+        <div class="floatbar">
+          <div class="handle">⠿</div>
+          <div class="tool" title="灰度">◐</div>
+          <div class="tool" title="反相">◑</div>
+          <div class="tool" title="去背景杂点">✨</div>
+          <div class="tool" title="放大">🔍</div>
+          <div class="tool hot on" title="曲线">〰</div>
+          <div class="tool hot" title="补笔">🖌</div>
+          <div class="tool hot" title="擦除">🧽</div>
+          <div class="toolsep"></div>
+          <div class="tool" title="撤销">↶</div>
+        </div>
+        <div class="floater">
+          <h5>〰 曲线 <span style="color:var(--hot);font-size:10px">重点</span></h5>
+          <div class="p"><span style="width:42px">平滑</span><input type="range" min="0" max="8" value="3"><b style="width:20px">3</b></div>
+          <div class="p"><span style="width:42px">最小孔</span><input type="range" min="4" max="64" value="16"><b style="width:26px">16</b></div>
+          <div style="border-top:1px solid #444;margin-top:8px;padding-top:8px;color:var(--ok);font-size:11px">● 背景转透明：开</div>
+        </div>
+      </div>
+    </div>
+    <div class="ps-status"><span>⠿ 拖动工具条到任意位置</span><span>点工具弹出参数浮层</span></div>
+  </div>
+  <p class="tip">↑ 工具条浮在画布上、可任意拖动；点工具就地弹出参数浮层，关掉后画布无遮挡。</p>
+  <div class="pc"><div><h4>优点</h4><ul><li>不占屏幕边栏，画布空间最大</li><li>「浮动」最彻底，随用随放</li></ul></div>
+    <div><h4>代价</h4><ul><li>浮层会遮挡画面，需手动挪开</li><li>多工具参数同时展开会乱</li></ul></div></div>
+</section>
+
+<div class="ask">哪种更接近你想要的？回 <b>A</b> / <b>B</b> / <b>混搭</b>（例如 A 的工具箱 + B 的浮动参数浮层）。也可直接说：哪些工具要放进子工具组、一键修复的位置、以及去背景杂点转透明的开关放哪。</div>
+
+<script>
+const TOOLS = [
+  {k:'gray',   name:'灰度',       icon:'◐', hot:false, kbd:'G', note:'无参数 · 透明底自动跳过', params:[]},
+  {k:'invert', name:'反相',       icon:'◑', hot:false, kbd:'I', note:'深底自动反为浅底', params:[]},
+  {k:'bg',     name:'去背景杂点', icon:'✨', hot:false, kbd:'B', note:'清杂点并把背景转为透明',
+    params:[{label:'杂点上限',min:1,max:48,val:8}], transparent:true},
+  {k:'upscale',name:'放大',       icon:'🔍', hot:false, kbd:'S', note:'轮廓几何重建放大',
+    params:[{label:'倍数',min:1,max:20,val:5,unit:'×'}]},
+  {k:'curve',  name:'曲线',       icon:'〰', hot:true,  kbd:'C', note:'提取笔画轮廓曲线',
+    params:[{label:'平滑',min:0,max:8,val:3},{label:'最小孔',min:4,max:64,val:16}]},
+  {k:'fill',   name:'补笔',       icon:'🖌', hot:true,  kbd:'P', note:'自动补洞 + 手绘补笔',
+    params:[{label:'笔刷',min:2,max:80,val:16},{label:'补洞上限',min:4,max:400,val:64}]},
+  {k:'erase',  name:'擦除',       icon:'🧽', hot:true,  kbd:'E', note:'去小杂点 + 手绘擦除',
+    params:[{label:'笔刷',min:2,max:80,val:16},{label:'去杂上限',min:1,max:48,val:8}]},
+];
+let current = 'curve';
+const byKey = k => TOOLS.find(t=>t.k===k);
+
+function buildTools(){
+  const g = document.getElementById('toolgrid');
+  g.innerHTML = '';
+  TOOLS.forEach(t=>{
+    const el = document.createElement('div');
+    el.className = 'tool' + (t.hot?' hot':'') + (t.k===current?' on':'');
+    el.title = t.name + '（' + t.kbd + '）';
+    el.innerHTML = t.icon + '<span class="kbd">'+t.kbd+'</span>' + (t.hot?'':'<span class="submark"></span>');
+    el.onclick = ()=>{ current=t.k; buildTools(); renderOpt(); document.getElementById('statetip').textContent='已选：'+t.name; };
+    g.appendChild(el);
+  });
+  const sep=document.createElement('div'); sep.className='toolsep'; g.appendChild(sep);
+  const q=document.createElement('div'); q.className='tool quicktool'; q.textContent='⚡ 一键修复';
+  q.onclick=()=>{document.getElementById('statetip').textContent='一键修复：按推荐参数跑完 7 步';};
+  g.appendChild(q);
+}
+
+function renderOpt(){
+  const t = byKey(current), bar = document.getElementById('optbar');
+  let h = '<div class="cur"><span class="ic">'+t.icon+'</span>'+t.name+'</div>';
+  t.params.forEach(p=>{
+    h += '<div class="p"><span>'+p.label+'</span><input type="range" min="'+p.min+'" max="'+p.max+'" value="'+p.val+'">'+
+         '<span class="v">'+p.val+(p.unit||'')+'</span></div>';
+  });
+  if(t.transparent) h += '<div class="tr-on"><span class="sw"></span>背景转透明</div>';
+  h += '<div class="note">'+t.note+'</div>';
+  bar.innerHTML = h;
+  bar.querySelectorAll('input[type=range]').forEach(inp=>{
+    inp.oninput=()=>{ const v=inp.nextElementSibling; v.textContent=inp.value+(byKey(current).params.find(p=>p.label===v.dataset.l)||{}).unit||inp.value; };
+  });
+}
+buildTools(); renderOpt();
+</script>
+</body>
+</html>

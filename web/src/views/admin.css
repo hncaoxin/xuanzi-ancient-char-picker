@@ -793,3 +793,133 @@ select.select {
   padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px;
   background: rgba(255, 255, 255, .84); backdrop-filter: blur(4px);
 }
+
+
+/* ---------- 浮动修复工具条（B 版） ---------- */
+.repair-floatbar {
+  position: absolute;
+  z-index: 30;
+  width: 52px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 12px;
+  background: rgba(43, 38, 34, .94);
+  border: 1px solid rgba(255,255,255,.08);
+  box-shadow: 0 10px 28px rgba(0,0,0,.28), 0 2px 6px rgba(0,0,0,.18);
+  color: #F3EEE8;
+  user-select: none;
+  backdrop-filter: blur(6px);
+}
+.rfb-handle {
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: grab;
+  border-radius: 6px;
+  margin-bottom: 2px;
+}
+.rfb-handle:active { cursor: grabbing; }
+.rfb-handle span { width: 3px; height: 3px; border-radius: 50%; background: rgba(255,255,255,.45); display:block; }
+.rfb-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 42px;
+  padding: 4px 2px;
+  border: 1px solid rgba(255,255,255,.08);
+  border-radius: 8px;
+  background: rgba(255,255,255,.06);
+  color: #EFEAE4;
+  font-size: 10px;
+  line-height: 1.1;
+  cursor: pointer;
+  transition: background .14s, border-color .14s, transform .04s;
+}
+.rfb-btn:hover:not(:disabled) { background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.18); }
+.rfb-btn:active:not(:disabled) { transform: translateY(1px); }
+.rfb-btn:disabled { opacity: .45; cursor: not-allowed; }
+.rfb-btn.on { background: rgba(163,93,58,.35); border-color: #D08A5A; box-shadow: inset 0 0 0 1px rgba(208,138,90,.35); }
+.rfb-btn.hot { border-color: rgba(208,138,90,.45); }
+.rfb-btn.hot .rfb-no { color: #F2C18E; }
+.rfb-btn.done .rfb-dot { background: #7ED9A3; }
+.rfb-btn.running { border-color: #D08A5A; }
+.rfb-btn.running::after {
+  content:""; position:absolute; inset:-1px; border-radius:8px;
+  border:1px solid rgba(208,138,90,.8); animation: rfbPulse 1s ease-in-out infinite; pointer-events:none;
+}
+@keyframes rfbPulse { 0%,100%{opacity:.25} 50%{opacity:1} }
+.rfb-oneclick { background: linear-gradient(180deg, #A35D3A, #8B422F); border-color: #C07A52; color:#fff; min-height:44px; }
+.rfb-oneclick:hover:not(:disabled) { background: linear-gradient(180deg, #B56A45, #974A35); }
+.rfb-oneclick b { font-size: 10px; font-weight: 700; }
+.rfb-no { font-size: 9px; color: rgba(255,255,255,.55); font-variant-numeric: tabular-nums; }
+.rfb-name { font-size: 10px; font-weight: 600; writing-mode: horizontal-tb; text-align:center; }
+.rfb-dot { position:absolute; top:4px; right:4px; width:6px; height:6px; border-radius:50%; background: rgba(255,255,255,.35); }
+.rfb-sep { height:1px; background: rgba(255,255,255,.12); margin: 2px 2px; }
+.rfb-history { display:flex; gap:4px; }
+.rfb-icon {
+  flex:1; height:28px; display:flex; align-items:center; justify-content:center;
+  border:1px solid rgba(255,255,255,.1); border-radius:7px; background: rgba(255,255,255,.05); color:#F3EEE8; cursor:pointer;
+}
+.rfb-icon:hover:not(:disabled) { background: rgba(255,255,255,.14); }
+.rfb-icon:disabled { opacity:.4; cursor:not-allowed; }
+.rfb-icon .i { width:14px; height:14px; }
+
+/* 参数浮层 */
+.repair-floatpanel {
+  position: absolute;
+  z-index: 31;
+  width: 260px;
+  border-radius: 12px;
+  background: #FBF8F4;
+  border: 1px solid #D9D1C6;
+  box-shadow: 0 12px 30px rgba(29,27,24,.18), 0 2px 8px rgba(29,27,24,.08);
+  color: #1D1B18;
+  overflow: hidden;
+}
+.rfp-head {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding: 10px 12px;
+  background: #F3EEE8;
+  border-bottom: 1px solid #E3DBCF;
+}
+.rfp-title { display:flex; align-items:center; gap:8px; min-width:0; }
+.rfp-no {
+  width:20px; height:20px; border-radius:6px; background:#E8D4CC; color:#7A3E2A;
+  display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; flex:none;
+}
+.rfp-title b { font-size:13px; color:#1D1B18; }
+.rfp-hot { font-size:10px; color:#A35D3A; background:#F5EAE6; border:1px solid #ECDDD6; padding:1px 6px; border-radius:999px; }
+.rfp-close {
+  width:24px; height:24px; border:0; border-radius:6px; background:transparent; color:#756E62;
+  font-size:18px; line-height:1; cursor:pointer;
+}
+.rfp-close:hover { background:#EAE3D9; color:#1D1B18; }
+.rfp-body { padding: 10px 12px; display:flex; flex-direction:column; gap:10px; }
+.rfp-field { display:flex; flex-direction:column; gap:6px; font-size:12px; color:#4A4640; }
+.rfp-field > span { display:flex; justify-content:space-between; gap:8px; }
+.rfp-field b { color:#1D1B18; font-variant-numeric: tabular-nums; }
+.rfp-field input[type="range"] { width:100%; }
+.rfp-select {
+  width:100%; height:30px; padding:0 8px; border:1px solid #D4CCBF; border-radius:7px;
+  background:#fff; color:#1D1B18; font-size:12px;
+}
+.rfp-note { margin:0; font-size:11px; line-height:1.6; color:#756E62; }
+.rfp-note-ok { color:#5E7A4A; background:#F2F7EE; border:1px solid #DEE9D5; padding:6px 8px; border-radius:8px; }
+.rfp-foot {
+  display:flex; align-items:center; gap:8px; padding: 10px 12px;
+  border-top:1px solid #E3DBCF; background:#FBF8F4;
+}
+.rfp-status { margin-left:auto; font-size:11px; color:#8B422F; }
+
+@media (max-width: 900px) {
+  .repair-floatbar { width:48px; padding:5px; }
+  .rfb-name { font-size:9px; }
+  .repair-floatpanel { width: 230px; }
+}

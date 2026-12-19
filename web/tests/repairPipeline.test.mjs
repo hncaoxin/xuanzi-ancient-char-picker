@@ -59,3 +59,16 @@ test('透明底输入跳过前三步但保持七步事件顺序', () => {
   assert.equal(out.mode, 'transparent')
   assert.ok(out.strokes.length >= 1)
 })
+
+test('非透明输入经 pipeline 后背景转透明且 mode 为 transparent', () => {
+  const out = runRepairPipeline(makeFixture(), { requestedScale: 2 })
+  assert.equal(out.mode, 'transparent')
+  assert.ok(out.stats.transparentized > 0, '应统计转透明像素数')
+  // 左上角背景应为透明
+  const bgI = 0
+  assert.equal(out.imageData.data[bgI + 3], 0, '背景像素应透明')
+  // 主体区域应保留不透明（取中心黑块区域）
+  const w = out.imageData.width
+  const fgI = (30 * 2 * w + 30 * 2) * 4
+  assert.equal(out.imageData.data[fgI + 3], 255, '主体前景应不透明')
+})
