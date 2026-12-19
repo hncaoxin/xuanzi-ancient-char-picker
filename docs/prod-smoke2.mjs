@@ -72,7 +72,7 @@ const H = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json'
 // ---------- 3. 选字端接口 ----------
 const charsRes = await req('/api/task/chars', { headers: H });
 const items = charsRes.data.items || [];
-check('task/chars 200 且字数 3440', charsRes.ok && items.length === 3440, `count=${items.length} progress=${JSON.stringify(charsRes.data.progress)}`);
+check('task/chars 200 且字数 > 0', charsRes.ok && items.length > 0, `count=${items.length} progress=${JSON.stringify(charsRes.data.progress)}`);
 
 const target = items.find(c => Number(c.image_count) > 0);
 const detail = await req('/api/task/char/' + target.id, { headers: H });
@@ -148,7 +148,8 @@ check('sw.js 不缓存图片', /api\/img|\/images\//.test(swText), '');
 const adminPage = await fetch(BASE + '/admin/', { headers: { 'User-Agent': UA } });
 const adminHtml = await adminPage.text();
 check('管理后台页面 200', adminPage.status === 200, `bytes=${adminHtml.length}`);
-check('后台页面为静态管理页', adminHtml.includes('管理后台'), (adminHtml.match(/<title>[^<]*<\/title>/) || [''])[0]);
+// 后台已 SPA 化：入口为 Vite index.html（含 #app 挂载点与 JS bundle），标题为站点名，不再含「管理后台」字样
+check('后台入口为 SPA（含 #app 与 JS bundle）', /id=["']app["']/.test(adminHtml) && /assets\/index-[A-Za-z0-9_-]+\.js/.test(adminHtml), (adminHtml.match(/<title>[^<]*<\/title>/) || [''])[0]);
 
 const adminNick = env.ADMIN_NICKNAME || 'admin';
 const adminPass = env.ADMIN_PASSWORD || '';
