@@ -4249,153 +4249,6 @@ onUnmounted(() => {
                     </div>
                   </header>
 
-                  <div class="repair-tools">
-                    <div class="rt-row rt-primary">
-                      <div class="rt-cluster rt-modes">
-                        <span class="rt-cluster-label">工具</span>
-                        <div class="tool-seg" role="group" aria-label="工具">
-                          <button class="tool-btn" :class="{ on: repair.tool === 'brush' }" type="button" title="补笔（曲线锁定为参考）" @click="selectTool('brush')">
-                            <svg class="i i-sm"><use href="#i-brush"/></svg><span class="rt-txt">补笔</span>
-                          </button>
-                          <button class="tool-btn" :class="{ on: repair.tool === 'eraser' }" type="button" title="擦除（曲线锁定为参考）" @click="selectTool('eraser')">
-                            <svg class="i i-sm"><use href="#i-eraser"/></svg><span class="rt-txt">擦除</span>
-                          </button>
-                          <button class="tool-btn" :class="{ on: repair.tool === 'curve' }" type="button" title="曲线编辑：拖锚点/手柄；Alt 转换/单侧；双击锚点切换平滑/角点" @click="selectTool('curve')">
-                            <svg class="i i-sm"><use href="#i-curve"/></svg><span class="rt-txt">曲线</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      <template v-if="repair.tool === 'brush'">
-                        <template v-if="!bitmapEditingDisabled">
-                          <div class="rt-group" aria-label="补笔笔刷">
-                            <input v-model.number="repair.size" class="tool-range rt-range" type="range" min="2" max="80" step="1" aria-label="补笔粗细" title="补笔粗细">
-                            <b class="tool-value">{{ repair.size }}</b>
-                            <div class="brush-presets" role="group" aria-label="补笔预设">
-                              <button v-for="p in [6, 16, 32]" :key="p" type="button" :class="{ on: repair.size === p }" :title="`${p}px`" @click="repair.size = p">{{ p }}</button>
-                            </div>
-                          </div>
-                          <div class="rt-group" aria-label="补洞">
-                            <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.activeId" title="智能补洞（封闭小空洞）" @click="runAutoFill">补洞</button>
-                            <label class="tool-mini rt-mini" title="补洞面积上限">上限<input v-model.number="repair.maxHoleArea" type="range" min="4" max="400" step="4" aria-label="补洞面积上限"><b>{{ repair.maxHoleArea }}</b></label>
-                          </div>
-                        </template>
-                        <template v-else>
-                          <div class="rt-group" aria-label="矢量补笔">
-                            <button class="btn btn-quiet btn-sm rt-btn" type="button" :class="{ 'is-on': repair.curveDrawMode }" title="手动画外轮廓补笔" @click="repair.curveDrawMode = !repair.curveDrawMode; if(repair.curveDrawMode){ repair.curveDrawTarget='outer'; repair.curveAddMode=false; }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button>
-                            <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!activeCurve" :class="{ 'is-on': repair.curveAddMode }" title="在已有曲线上加点" @click="repair.curveAddMode = !repair.curveAddMode; if(repair.curveAddMode){ repair.curveDrawMode=false; cancelCurveDraft() }">{{ repair.curveAddMode ? '加点中' : '加点' }}</button>
-                            <span class="rt-tip">画外轮廓并闭合</span>
-                          </div>
-                        </template>
-                      </template>
-
-                      <template v-else-if="repair.tool === 'eraser'">
-                        <template v-if="!bitmapEditingDisabled">
-                          <div class="rt-group" aria-label="擦除笔刷">
-                            <input v-model.number="repair.size" class="tool-range rt-range" type="range" min="2" max="80" step="1" aria-label="擦除粗细" title="擦除粗细">
-                            <b class="tool-value">{{ repair.size }}</b>
-                            <div class="brush-presets" role="group" aria-label="擦除预设">
-                              <button v-for="p in [6, 16, 32]" :key="p" type="button" :class="{ on: repair.size === p }" :title="`${p}px`" @click="repair.size = p">{{ p }}</button>
-                            </div>
-                          </div>
-                          <div class="rt-group" aria-label="清理">
-                            <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.activeId" title="去除杂点" @click="runRemoveSpecks">去杂</button>
-                            <label class="tool-mini rt-mini" title="杂点面积上限">上限<input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" aria-label="杂点面积上限"><b>{{ repair.maxSpeckArea }}</b></label>
-                            <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.activeId" title="按覆盖率重算轮廓边界像素，消除锯齿但不模糊笔画" @click="runSmoothEdges">消锯齿</button>
-                          </div>
-                        </template>
-                        <template v-else>
-                          <div class="rt-group" aria-label="矢量擦除">
-                            <button class="btn btn-quiet btn-sm rt-btn" type="button" :class="{ 'is-on': repair.curveDrawMode }" title="手动画内孔擦除" @click="repair.curveDrawMode = !repair.curveDrawMode; if(repair.curveDrawMode){ repair.curveDrawTarget='hole'; repair.curveAddMode=false; }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button>
-                            <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!activeCurve" :class="{ 'is-on': repair.curveAddMode }" title="在已有曲线上加点" @click="repair.curveAddMode = !repair.curveAddMode; if(repair.curveAddMode){ repair.curveDrawMode=false; cancelCurveDraft() }">{{ repair.curveAddMode ? '加点中' : '加点' }}</button>
-                            <span class="rt-tip">画内孔并闭合</span>
-                          </div>
-                        </template>
-                      </template>
-
-                      <template v-else>
-                        <div class="rt-group rt-group-curve" aria-label="边缘曲线">
-                          <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.activeId" title="生成边缘曲线（品红=外曲线，青绿=内曲线）" @click="generateCurves">生成曲线</button>
-                          <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.curves.strokes.length" :title="repair.showCurves ? '隐藏曲线' : '显示曲线'" @click="toggleCurveDisplay">{{ repair.showCurves ? '隐曲线' : '显曲线' }}</button>
-                          <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.curves.strokes.length" :title="repair.hideImageForCurve ? '显示底图' : '隐藏底图，只显示曲线（方便看完整形态）'" @click="repair.hideImageForCurve = !repair.hideImageForCurve">
-                            <svg class="i i-sm"><use :href="repair.hideImageForCurve ? '#i-eye' : '#i-eye-off'"/></svg>{{ repair.hideImageForCurve ? '显图' : '隐图' }}
-                          </button>
-                          <div class="curve-switch" role="group" aria-label="切换笔画">
-                            <button class="pg" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="上一笔" title="上一笔" @click="switchStroke(-1)">‹</button>
-                            <span class="curve-switch-val" :title="curveSummary">{{ curveSummary }}</span>
-                            <button class="pg" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="下一笔" title="下一笔" @click="switchStroke(1)">›</button>
-                          </div>
-                          <label class="tool-mini rt-mini" title="弧度（越大越圆润）">弧度<input v-model.number="repair.curveSmooth" type="range" min="1" max="4" step="1" aria-label="曲线弧度" :disabled="!repair.curves.strokes.length" @input="drawRepairCurves(); scheduleRepairVectorSync()"><b>{{ repair.curveSmooth }}</b></label>
-                          <button class="btn btn-quiet btn-sm rt-btn" type="button" :class="{ 'is-on': repair.curveDrawMode }" :title="repair.curveDrawMode ? '手动画线中：单击落点，拖拽拉手柄，点起点/回车闭合（Esc取消）' : '手动画线：手动添加锚点创建新曲线（默认外轮廓，可选内孔）'" @click="repair.curveDrawMode = !repair.curveDrawMode; if(!repair.curveDrawMode) cancelCurveDraft(); else { repair.curveAddMode=false; repair.status = repair.curveDrawTarget==='hole' ? '手动画线：内孔模式，单击落点，点起点/回车闭合' : '手动画线：外轮廓模式，单击落点，点起点/回车闭合' }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button>
-                          <select v-if="repair.curveDrawMode" v-model="repair.curveDrawTarget" class="tool-mini rt-select rt-select-sm" title="手动画线目标" aria-label="手动画线目标">
-                            <option value="outer">外轮廓</option>
-                            <option value="hole">内孔</option>
-                          </select>
-                          <span v-if="repair.curveDrawMode && repair.curves.draft" class="rt-tip">点起点/Enter 闭合 · Backspace 撤销点 · Esc 取消</span>
-                          <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!activeCurve" :class="{ 'is-on': repair.curveAddMode }" :title="repair.curveAddMode ? '加点中：单击曲线新增锚点（再点退出）' : '加点模式：单击曲线新增锚点'" @click="repair.curveAddMode = !repair.curveAddMode; if(repair.curveAddMode){ repair.curveDrawMode=false; cancelCurveDraft() }">{{ repair.curveAddMode ? '加点中' : '加点' }}</button>
-                          <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.curves.selectedSegment" :class="{ 'is-on': !!repair.curves.selectedSegment }" title="切换选中段的外弧/内弧（F）" @click="toggleSegmentArc">{{ arcToggleLabel }}</button>
-                          <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.curves.selectedSegment" title="切换选中段为直线/曲线（L），直线为特殊曲线" @click="toggleSegmentMode">直线/曲线</button>
-                          <button class="btn btn-quiet btn-sm rt-btn" type="button" :disabled="!repair.curves.selectedAnchor" title="删除选中锚点（Delete/Backspace）" @click="deleteSelectedAnchor">删点</button>
-                        </div>
-                      </template>
-
-                      <div class="rt-group rt-history" aria-label="历史">
-                        <button class="icon-btn ring rt-icon" type="button" :disabled="!canUndo" title="撤销（Ctrl+Z）" aria-label="撤销" @click="undoRepair"><svg class="i i-sm"><use href="#i-undo"/></svg></button>
-                        <button class="icon-btn ring rt-icon" type="button" :disabled="!canRedo" title="重做（Ctrl+Shift+Z）" aria-label="重做" @click="redoRepair"><svg class="i i-sm"><use href="#i-redo"/></svg></button>
-                      </div>
-                    </div>
-
-                    <div class="rt-row rt-secondary">
-                      <div class="rt-cluster rt-oneclick">
-                        <span class="rt-cluster-label">一键修复</span>
-                        <div class="rt-group" aria-label="一键修复">
-                          <button class="btn btn-primary btn-sm rt-btn rt-oneclick-btn" type="button" :disabled="!repair.activeId || repair.runningAuto" :title="`按顺序执行全部 7 个修复工具：灰度→反相→去背景杂点→放大→曲线→补笔→擦除（预计 ${plannedRepairScale} 倍）`" @click="runOneClickRepair">
-                            <svg class="i i-sm" aria-hidden="true"><use href="#i-wand"/></svg>{{ repair.runningAuto ? '执行中…' : '一键修复' }}
-                          </button>
-                          <select v-model.number="repair.requestedScale" class="tool-mini rt-select" title="一键放大倍数（1–100）" aria-label="一键放大倍数">
-                            <option :value="1">1×</option>
-                            <option :value="2">2×</option>
-                            <option :value="4">4×</option>
-                            <option :value="10">10×</option>
-                            <option :value="20">20×</option>
-                            <option :value="50">50×</option>
-                            <option :value="100">100×</option>
-                          </select>
-                          <span class="rt-tip">→ {{ plannedRepairScale }}×</span>
-                        </div>
-                      </div>
-
-                      <div class="rt-cluster rt-step-tools">
-                        <span class="rt-cluster-label">修复工具</span>
-                        <div class="rt-step-grid" role="group" aria-label="修复工具（7 个步骤）">
-                          <button v-for="(s, i) in REPAIR_STEP_ORDER" :key="s" class="rt-step-tool"
-                            :class="{ done: repair.stepDone[s], running: repair.runningStep === s, 'is-disabled-bitmap': bitmapEditingDisabled && s !== 'curve' }"
-                            type="button" :disabled="!repair.activeId || !!repair.runningStep || repair.runningAuto || (bitmapEditingDisabled && s !== 'curve')"
-                            :title="bitmapEditingDisabled && s !== 'curve' ? `放大后已禁用位图编辑（${REPAIR_STEP_LABELS[s]}）` : `${REPAIR_STEP_LABELS[s]}：单独执行，可在步骤间手动微调`"
-                            @click="runRepairStepManual(s)">
-                            <span class="rt-step-no">{{ i + 1 }}</span>
-                            <span class="rt-step-name">{{ REPAIR_STEP_LABELS[s] }}</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      <div class="rt-cluster rt-output">
-                        <span class="rt-cluster-label">输出</span>
-                        <div class="rt-group" aria-label="矢量图">
-                          <button class="btn btn-quiet btn-sm rt-btn" type="button"
-                            :disabled="!repair.vectorText || repair.vectorStale"
-                            :class="{ 'is-on': repair.vectorMode === 'vector' }"
-                            :title="repair.vectorMode === 'vector' ? '切回位图视图' : '矢量视图：SVG 叠加，可放大到 100× 不失真'"
-                            @click="toggleRepairVectorMode">{{ repair.vectorMode === 'vector' ? '位图' : '矢量' }}</button>
-                          <button class="btn btn-quiet btn-sm rt-btn" type="button"
-                            :disabled="!repair.vectorText || repair.vectorStale"
-                            title="下载当前矢量图（SVG，可无限放大）" @click="downloadRepairVector">导出SVG</button>
-                          <span v-if="repair.vectorText" class="rt-tip" :class="{ warn: repair.vectorStale }">{{ vectorStateLabel }}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
                   <div
                     ref="repairStageEl"
                     class="repair-stage"
@@ -4458,6 +4311,16 @@ onUnmounted(() => {
                         <span v-if="repair.stepDone[s.key]" class="rfb-dot" aria-hidden="true"></span>
                       </button>
                       <div class="rfb-sep"></div>
+                      <div class="rfb-tools" role="group" aria-label="编辑工具">
+                        <button class="rfb-icon" type="button" :class="{ on: repair.tool === 'brush' }" :aria-pressed="repair.tool === 'brush'" title="补笔：画布上画笔 / 放大后矢量补笔" aria-label="补笔" @click.stop="selectTool('brush'); openFloatStep('fill')"><svg class="i i-sm"><use href="#i-brush"/></svg></button>
+                        <button class="rfb-icon" type="button" :class="{ on: repair.tool === 'eraser' }" :aria-pressed="repair.tool === 'eraser'" title="擦除：画布上橡皮 / 放大后矢量擦除" aria-label="擦除" @click.stop="selectTool('eraser'); openFloatStep('erase')"><svg class="i i-sm"><use href="#i-eraser"/></svg></button>
+                        <button class="rfb-icon" type="button" :class="{ on: repair.tool === 'curve' }" :aria-pressed="repair.tool === 'curve'" title="曲线编辑：拖锚点/手柄；Alt 转换/单侧；双击切换平滑/角点" aria-label="曲线编辑" @click.stop="selectTool('curve'); openFloatStep('curve')"><svg class="i i-sm"><use href="#i-curve"/></svg></button>
+                      </div>
+                      <div class="rfb-tools" role="group" aria-label="输出">
+                        <button class="rfb-icon" type="button" :class="{ on: repair.vectorMode === 'vector' }" :disabled="!repair.vectorText || repair.vectorStale" :title="vectorStateLabel + '：' + (repair.vectorMode === 'vector' ? '切回位图' : '矢量视图，可放大不失真')" :aria-label="repair.vectorMode === 'vector' ? '切回位图' : '矢量视图'" @click.stop="toggleRepairVectorMode"><svg class="i i-sm"><use href="#i-grid"/></svg></button>
+                        <button class="rfb-icon" type="button" :disabled="!repair.vectorText || repair.vectorStale" title="导出 SVG" aria-label="导出 SVG" @click.stop="downloadRepairVector"><svg class="i i-sm"><use href="#i-download"/></svg></button>
+                      </div>
+                      <div class="rfb-sep"></div>
                       <div class="rfb-history">
                         <button class="rfb-icon" type="button" :disabled="!canUndo" title="撤销" aria-label="撤销" @click.stop="undoRepair"><svg class="i i-sm"><use href="#i-undo"/></svg></button>
                         <button class="rfb-icon" type="button" :disabled="!canRedo" title="重做" aria-label="重做" @click.stop="redoRepair"><svg class="i i-sm"><use href="#i-redo"/></svg></button>
@@ -4507,11 +4370,44 @@ onUnmounted(() => {
 
                         <template v-else-if="floatStep === 'curve'">
                           <label class="rfp-field">
-                            <span>弧度 <b>{{ repair.curveSmooth }}</b></span>
+                            <span>平滑度 <b>{{ repair.curveSmooth }}</b></span>
                             <input v-model.number="repair.curveSmooth" type="range" min="1" max="4" step="1"
                               @input="scheduleFloatPreview('curve')" @change="scheduleFloatPreview('curve')">
                           </label>
-                          <p class="rfp-note">弧度越大越圆润；预览会重建曲线。</p>
+                          <p class="rfp-note">越大越圆润；改动即时重建曲线预览。</p>
+                          <div class="rfp-group">
+                            <div class="rfp-group-title">生成与显示</div>
+                            <div class="rfp-btn-row">
+                              <button class="rfp-mini-btn" type="button" :disabled="!repair.activeId" title="生成边缘曲线（品红=外曲线，青绿=内曲线）" @click.stop="generateCurves">生成曲线</button>
+                              <button class="rfp-mini-btn" type="button" :disabled="!repair.curves.strokes.length" :title="repair.showCurves ? '隐藏曲线' : '显示曲线'" @click.stop="toggleCurveDisplay">{{ repair.showCurves ? '隐曲线' : '显曲线' }}</button>
+                              <button class="rfp-mini-btn" type="button" :disabled="!repair.curves.strokes.length" :title="repair.hideImageForCurve ? '显示底图' : '隐藏底图，只看曲线'" @click.stop="repair.hideImageForCurve = !repair.hideImageForCurve">{{ repair.hideImageForCurve ? '显图' : '隐图' }}</button>
+                            </div>
+                            <div class="rfp-btn-row rfp-stroke-row">
+                              <button class="rfp-pg" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="上一笔" title="上一笔" @click.stop="switchStroke(-1)">‹</button>
+                              <span class="rfp-stroke-val" :title="curveSummary">{{ curveSummary }}</span>
+                              <button class="rfp-pg" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="下一笔" title="下一笔" @click.stop="switchStroke(1)">›</button>
+                            </div>
+                          </div>
+                          <div class="rfp-group">
+                            <div class="rfp-group-title">手动编辑</div>
+                            <div class="rfp-btn-row">
+                              <button class="rfp-mini-btn" type="button" :class="{ on: repair.curveDrawMode }" :title="repair.curveDrawMode ? '手动画线中：单击落点，拖拽拉手柄，点起点/回车闭合（Esc 取消）' : '手动画线：添加锚点创建新曲线'" @click.stop="repair.curveDrawMode = !repair.curveDrawMode; if(!repair.curveDrawMode) cancelCurveDraft(); else { repair.curveAddMode=false; repair.status = repair.curveDrawTarget==='hole' ? '手动画线：内孔模式，单击落点，点起点/回车闭合' : '手动画线：外轮廓模式，单击落点，点起点/回车闭合' }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button>
+                              <button class="rfp-mini-btn" type="button" :disabled="!activeCurve" :class="{ on: repair.curveAddMode }" title="单击曲线新增锚点" @click.stop="repair.curveAddMode = !repair.curveAddMode; if(repair.curveAddMode){ repair.curveDrawMode=false; cancelCurveDraft() }">{{ repair.curveAddMode ? '加点中' : '加点' }}</button>
+                            </div>
+                            <select v-if="repair.curveDrawMode" v-model="repair.curveDrawTarget" class="rfp-select" title="手动画线目标" aria-label="手动画线目标">
+                              <option value="outer">外轮廓</option>
+                              <option value="hole">内孔</option>
+                            </select>
+                            <p v-if="repair.curveDrawMode && repair.curves.draft" class="rfp-note">点起点/Enter 闭合 · Backspace 撤销点 · Esc 取消</p>
+                          </div>
+                          <div class="rfp-group">
+                            <div class="rfp-group-title">选中段操作</div>
+                            <div class="rfp-btn-row">
+                              <button class="rfp-mini-btn" type="button" :disabled="!repair.curves.selectedSegment" :class="{ on: !!repair.curves.selectedSegment }" title="切换选中段的外弧/内弧（F）" @click.stop="toggleSegmentArc">{{ arcToggleLabel }}</button>
+                              <button class="rfp-mini-btn" type="button" :disabled="!repair.curves.selectedSegment" title="切换选中段为直线/曲线（L）" @click.stop="toggleSegmentMode">直线/曲线</button>
+                              <button class="rfp-mini-btn" type="button" :disabled="!repair.curves.selectedAnchor" title="删除选中锚点（Delete/Backspace）" @click.stop="deleteSelectedAnchor">删点</button>
+                            </div>
+                          </div>
                         </template>
 
                         <template v-else-if="floatStep === 'fill'">
@@ -4520,11 +4416,25 @@ onUnmounted(() => {
                             <input v-model.number="repair.maxHoleArea" type="range" min="4" max="400" step="4"
                               @input="scheduleFloatPreview('fill')" @change="scheduleFloatPreview('fill')">
                           </label>
-                          <label class="rfp-field">
-                            <span>笔刷大小 <b>{{ repair.size }}</b></span>
-                            <input v-model.number="repair.size" type="range" min="2" max="80" step="1">
-                          </label>
-                          <p class="rfp-note">补洞参数改动即时预览；笔刷用于手动补笔。</p>
+                          <template v-if="!bitmapEditingDisabled">
+                            <label class="rfp-field">
+                              <span>笔刷大小 <b>{{ repair.size }}</b></span>
+                              <input v-model.number="repair.size" type="range" min="2" max="80" step="1">
+                            </label>
+                            <div class="rfp-btn-row">
+                              <button v-for="p in [6, 16, 32]" :key="p" class="rfp-mini-btn" type="button" :class="{ on: repair.size === p }" @click.stop="repair.size = p">{{ p }}px</button>
+                              <button class="rfp-mini-btn rfp-accent" type="button" :disabled="!repair.activeId" title="智能补洞（封闭小空洞）" @click.stop="runAutoFill">补洞</button>
+                            </div>
+                            <p class="rfp-note">补洞参数即时预览；笔刷用于画布手动补笔。</p>
+                          </template>
+                          <div v-else class="rfp-group">
+                            <div class="rfp-group-title">矢量补笔（放大后）</div>
+                            <div class="rfp-btn-row">
+                              <button class="rfp-mini-btn" type="button" :class="{ on: repair.curveDrawMode }" title="手动画外轮廓补笔" @click.stop="repair.curveDrawMode = !repair.curveDrawMode; if(repair.curveDrawMode){ repair.curveDrawTarget='outer'; repair.curveAddMode=false; }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button>
+                              <button class="rfp-mini-btn" type="button" :disabled="!activeCurve" :class="{ on: repair.curveAddMode }" title="在已有曲线上加点" @click.stop="repair.curveAddMode = !repair.curveAddMode; if(repair.curveAddMode){ repair.curveDrawMode=false; cancelCurveDraft() }">{{ repair.curveAddMode ? '加点中' : '加点' }}</button>
+                            </div>
+                            <p class="rfp-note">画外轮廓并闭合；配合曲线工具拖锚点精修。</p>
+                          </div>
                         </template>
 
                         <template v-else-if="floatStep === 'erase'">
@@ -4533,11 +4443,26 @@ onUnmounted(() => {
                             <input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1"
                               @input="scheduleFloatPreview('erase')" @change="scheduleFloatPreview('erase')">
                           </label>
-                          <label class="rfp-field">
-                            <span>笔刷大小 <b>{{ repair.size }}</b></span>
-                            <input v-model.number="repair.size" type="range" min="2" max="80" step="1">
-                          </label>
-                          <p class="rfp-note">去杂参数改动即时预览；笔刷用于手动擦除。</p>
+                          <template v-if="!bitmapEditingDisabled">
+                            <label class="rfp-field">
+                              <span>笔刷大小 <b>{{ repair.size }}</b></span>
+                              <input v-model.number="repair.size" type="range" min="2" max="80" step="1">
+                            </label>
+                            <div class="rfp-btn-row">
+                              <button v-for="p in [6, 16, 32]" :key="p" class="rfp-mini-btn" type="button" :class="{ on: repair.size === p }" @click.stop="repair.size = p">{{ p }}px</button>
+                              <button class="rfp-mini-btn" type="button" :disabled="!repair.activeId" title="去除杂点" @click.stop="runRemoveSpecks">去杂</button>
+                              <button class="rfp-mini-btn" type="button" :disabled="!repair.activeId" title="按覆盖率重算轮廓边界像素，消除锯齿但不模糊笔画" @click.stop="runSmoothEdges">消锯齿</button>
+                            </div>
+                            <p class="rfp-note">去杂参数即时预览；笔刷用于画布手动擦除。</p>
+                          </template>
+                          <div v-else class="rfp-group">
+                            <div class="rfp-group-title">矢量擦除（放大后）</div>
+                            <div class="rfp-btn-row">
+                              <button class="rfp-mini-btn" type="button" :class="{ on: repair.curveDrawMode }" title="手动画内孔擦除" @click.stop="repair.curveDrawMode = !repair.curveDrawMode; if(repair.curveDrawMode){ repair.curveDrawTarget='hole'; repair.curveAddMode=false; }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button>
+                              <button class="rfp-mini-btn" type="button" :disabled="!activeCurve" :class="{ on: repair.curveAddMode }" title="在已有曲线上加点" @click.stop="repair.curveAddMode = !repair.curveAddMode; if(repair.curveAddMode){ repair.curveDrawMode=false; cancelCurveDraft() }">{{ repair.curveAddMode ? '加点中' : '加点' }}</button>
+                            </div>
+                            <p class="rfp-note">画内孔并闭合；配合曲线工具拖锚点精修。</p>
+                          </div>
                         </template>
                       </div>
                       <div class="rfp-foot">
