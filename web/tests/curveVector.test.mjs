@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { strokesToSvg, curveSegmentControls, segModeAt, arcSideAt, curvAt } from '../src/lib/curveGeometry.js'
+import {
+  strokesToSvg, curveSegmentControls, segModeAt, arcSideAt, curvAt,
+  imageStrokesToBoard, boardStrokesToImage,
+} from '../src/lib/curveGeometry.js'
 import { runRepairPipeline, runRepairStep } from '../src/lib/imageRepair.js'
 
 const square = [[0, 0], [40, 0], [40, 40], [0, 40]]
@@ -56,6 +59,32 @@ test('空笔画与无笔画返回合法空 SVG；尺寸至少为 1', () => {
   const svg = strokesToSvg([], { width: 0, height: 0 })
   assert.match(svg, /viewBox="0 0 1 1"/)
   assert.ok(!svg.includes('<path'))
+})
+
+test('图像坐标曲线写入工作板时只平移绝对锚点，导出时可逆回图像坐标', () => {
+  const stroke = {
+    outer: [[5, 7], [35, 7], [35, 37], [5, 37]],
+    holes: [[[12, 14], [12, 26], [26, 26], [26, 14]]],
+    arcs: { outer: [1, -1, 1, 1], holes: [[1, 1, 1, 1]] },
+    segModes: { outer: ['curve', 'line', 'curve', 'curve'], holes: [['curve', 'curve', 'curve', 'curve']] },
+    segCurv: { outer: [1.5, 1, 1, 1] },
+    handles: { outer: [{ out: { x: 3, y: -2 } }], holes: [[]] },
+  }
+  const crop = { x: 125, y: 150 }
+  const board = imageStrokesToBoard([stroke], crop)
+  assert.deepEqual(board[0].outer, [[130, 157], [160, 157], [160, 187], [130, 187]])
+  assert.deepEqual(board[0].holes, [[[137, 164], [137, 176], [151, 176], [151, 164]]])
+  // 控制柄是相对锚点的偏移，跨坐标系不能平移，否则曲线形状会变。
+  assert.deepEqual(board[0].handles.outer[0].out, { x: 3, y: -2 })
+  assert.equal(board[0].arcs.outer[1], -1)
+  assert.equal(board[0].segModes.outer[1], 'line')
+  assert.equal(board[0].segCurv.outer[0], 1.5)
+
+  const svg = strokesToSvg(boardStrokesToImage(board, crop), { width: 1000, height: 1200 })
+  assert.match(svg, /M5 7/)
+  assert.ok(svg.includes('C8 5'), '可逆回图像坐标，控制柄保持相对偏移')
+  assert.match(svg, /viewBox="0 0 1000 1200"/)
+  assert.deepEqual(boardStrokesToImage(board, crop), [stroke])
 })
 
 test('一键与分步生成的曲线结果自动附带合法 SVG', () => {

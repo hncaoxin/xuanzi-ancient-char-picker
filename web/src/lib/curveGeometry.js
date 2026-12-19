@@ -98,6 +98,37 @@ export function curveSegmentControls(pts, i, smooth, arcs, modes, bodySide, curv
 }
 
 // ---------------------------------------------------------------------------
+// 坐标系转换
+// ---------------------------------------------------------------------------
+
+/**
+ * 平移笔画的绝对锚点；handles/arcs/segModes/segCurv 都是相对信息，必须原样保留。
+ * 编辑器工作板把导出图放在 (crop.x, crop.y) 偏移处：
+ * - 曲线提取器返回图像坐标 → imageStrokesToBoard 加偏移后才能叠加到画布；
+ * - SVG 导出 / 矢量叠加层使用图像坐标 → boardStrokesToImage 减偏移。
+ */
+export function offsetStrokePoints(strokes, dx = 0, dy = 0) {
+  const ox = Number(dx) || 0
+  const oy = Number(dy) || 0
+  const shift = pts => (pts || []).map(p => [p[0] + ox, p[1] + oy])
+  return (strokes || []).map(s => ({
+    ...s,
+    outer: shift(s.outer),
+    holes: (s.holes || []).map(shift),
+  }))
+}
+
+/** 图像坐标（导出图像素角点）→ 工作板坐标（含 1.25 留白偏移）。 */
+export function imageStrokesToBoard(strokes, crop = {}) {
+  return offsetStrokePoints(strokes, crop.x || 0, crop.y || 0)
+}
+
+/** 工作板坐标 → 图像坐标，供 SVG 序列化与矢量叠加层使用。 */
+export function boardStrokesToImage(strokes, crop = {}) {
+  return offsetStrokePoints(strokes, -(crop.x || 0), -(crop.y || 0))
+}
+
+// ---------------------------------------------------------------------------
 // SVG 序列化
 // ---------------------------------------------------------------------------
 

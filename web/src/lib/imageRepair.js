@@ -1288,11 +1288,12 @@ export function runRepairPipeline(imageData, {
   stats.smoothedPixels = smoothed.pixels
   onStep('erase')
 
+  // 清理完成后按当前（已放大）像素生成最终曲线/矢量，避免放大前曲线错位。
   const final = extractStrokeCurves(img, {
     mode,
     epsilon: 1.0,
     minHoleArea: 16 * scale * scale,
-    smooth: 2,
+    smooth: 3,
   })
   return {
     imageData: img,
@@ -1300,7 +1301,7 @@ export function runRepairPipeline(imageData, {
     mode,
     strokes: final.strokes,
     stats,
-    vector: strokesToSvg(final.strokes, { width: img.width, height: img.height, smooth: 2 }),
+    vector: strokesToSvg(final.strokes, { width: img.width, height: img.height, smooth: 3 }),
   }
 }
 
@@ -1357,7 +1358,7 @@ export function runRepairStep(imageData, step, options = {}) {
       mode: modeIn,
       epsilon: options.epsilon == null ? 1.0 : options.epsilon,
       minHoleArea: (options.minHoleArea == null ? 16 : options.minHoleArea) * applied * applied,
-      smooth: options.smooth == null ? 2 : options.smooth,
+      smooth: options.smooth == null ? 3 : options.smooth,
     })
     stats.strokes = s.strokes.length
     return {
@@ -1366,7 +1367,7 @@ export function runRepairStep(imageData, step, options = {}) {
       scale: applied,
       strokes: s.strokes,
       stats,
-      vector: strokesToSvg(s.strokes, { width: img.width, height: img.height, smooth: options.smooth == null ? 2 : options.smooth }),
+      vector: strokesToSvg(s.strokes, { width: img.width, height: img.height, smooth: options.smooth == null ? 3 : options.smooth }),
     }
   }
   if (step === 'fill') {
@@ -1833,7 +1834,8 @@ function refineAnchorsByRenderError(pts, idx, tolCurve, tolCover, smooth, maxExt
 function anchorsFromLoop(flat, eps, cornerNear, cornerDeg, smooth, core, dist, width, height) {
   const pts = loopToPoints(flat)
   if (pts.length < 4) return pts
-  const seedEps = Math.max(eps, 2.0)
+  // 种子更稀疏可减少波峰波谷；后续 refineAnchorsByRenderError 会在真实偏差超限处按需补点。
+  const seedEps = Math.max(eps, 2.6)
   const idx = simplifyClosedLoopIndices(pts, seedEps)
   const widths = widthsAlongLoop(pts, core, dist, width, height)
   // 方折/出锋补近邻点保住笔形；宽笔画圆转不补，交给渲染偏差按需补点，减少碎锚点。
