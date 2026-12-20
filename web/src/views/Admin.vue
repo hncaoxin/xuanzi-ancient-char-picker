@@ -53,8 +53,18 @@ const loginLoading = ref(false)
 
 const page = ref('overview')
 const railOpen = ref(false)
+const RAIL_COLLAPSED_KEY = 'gz-admin-rail-collapsed'
+function readRailCollapsed() { try { return localStorage.getItem(RAIL_COLLAPSED_KEY) === '1' } catch { return false } }
+const railCollapsed = ref(readRailCollapsed())
+const groupOpen = ref({ data: true, manage: true })
+const libraryOpen = ref(true)
+const libraryFlyoutOpen = ref(false)
+const libraryFlyoutStyle = ref({ top: '0px', left: '0px' })
+const libraryBtnRef = ref(null)
 const exportOpen = ref(false)
 const exportWrap = ref(null)
+const exportBtnRef = ref(null)
+const exportMenuStyle = ref({ top: '0px', left: '0px', minWidth: '180px' })
 
 const overview = ref(null)
 const stats = ref(null)
@@ -806,11 +816,62 @@ async function loadAudits(p) {
 }
 
 /* ---------- navigation ---------- */
+const libraryPages = new Set(['repair', 'good'])
+function isLibraryActive() { return libraryPages.has(page.value) }
+function toggleGroup(key) { groupOpen.value[key] = !groupOpen.value[key] }
+function toggleLibrary() { libraryOpen.value = !libraryOpen.value }
+function openLibraryAndGo(p) { libraryOpen.value = true; groupOpen.value.data = true; goPage(p) }
+function canUseRailFlyout() { return railCollapsed.value && window.innerWidth > 1024 }
+function showLibraryFlyout() {
+  const el = libraryBtnRef.value
+  if (!el || !canUseRailFlyout()) return
+  exportOpen.value = false
+  const r = el.getBoundingClientRect()
+  const top = Math.min(r.top, window.innerHeight - 160)
+  libraryFlyoutStyle.value = { top: top + 'px', left: (r.right + 8) + 'px' }
+  libraryFlyoutOpen.value = true
+}
+function hideLibraryFlyout() { libraryFlyoutOpen.value = false }
+function toggleLibraryFlyout() { libraryFlyoutOpen.value ? hideLibraryFlyout() : showLibraryFlyout() }
+function showExportMenu() {
+  const el = exportBtnRef.value
+  if (!el) { exportOpen.value = !exportOpen.value; return }
+  const r = el.getBoundingClientRect()
+  const menuW = 200
+  const left = railCollapsed.value ? Math.min(r.right + 8, window.innerWidth - menuW - 8) : r.left
+  const top = railCollapsed.value ? Math.min(r.top, window.innerHeight - 140) : (r.bottom + 4)
+  const width = railCollapsed.value ? menuW : r.width
+  exportMenuStyle.value = { top: top + 'px', left: left + 'px', width: width + 'px' }
+  exportOpen.value = !exportOpen.value
+}
+function onLibraryParentClick() {
+  if (canUseRailFlyout()) { toggleLibraryFlyout(); return }
+  toggleLibrary()
+}
+function toggleRailCollapsed() {
+  railCollapsed.value = !railCollapsed.value
+  try { localStorage.setItem(RAIL_COLLAPSED_KEY, railCollapsed.value ? '1' : '0') } catch {}
+  exportOpen.value = false
+  hideLibraryFlyout()
+}
+function onDocPointerDown(e) {
+  if (!libraryFlyoutOpen.value) return
+  const fly = e.target.closest && e.target.closest('.library-flyout')
+  const btn = e.target.closest && e.target.closest('.nav-parent-main')
+  if (!fly && !btn) hideLibraryFlyout()
+}
+function onGlobalResize() { hideLibraryFlyout(); exportOpen.value = false }
+function onDocKeydown(e) {
+  if (e.key === 'Escape' && libraryFlyoutOpen.value) { hideLibraryFlyout(); libraryBtnRef.value?.focus?.(); return }
+}
 function goPage(p) {
   if (!PAGE_META[p]) p = 'overview'
   page.value = p
   railOpen.value = false
   exportOpen.value = false
+  hideLibraryFlyout()
+  if (libraryPages.has(p)) { libraryOpen.value = true; groupOpen.value.data = true }
+  if (p === 'users' || p === 'audits' || p === 'settings') groupOpen.value.manage = true
   if (p === 'overview') loadOverview()
   else if (p === 'analytics') loadAnalytics()
   else if (p === 'repair') { loadRepairImages(repair.value.page); nextTick(() => requestAnimationFrame(() => { if (repair.value.fit) fitRepair() })) }
@@ -3688,6 +3749,9 @@ onMounted(async () => {
   window.addEventListener('keyup', onKeyUp)
   window.addEventListener('blur', onBlurWindow)
   window.addEventListener('resize', onRepairResize)
+  window.addEventListener('resize', hideLibraryFlyout)
+  document.addEventListener('pointerdown', onDocPointerDown, true)
+  document.addEventListener('keydown', onDocKeydown)
   if (authed.value) {
     // 服务重启会让内存里的图片会话失效，先用现有管理员 token 补发 cookie，避免缩略图 403
     await adminApi.imgSession().catch(() => {})
@@ -3706,11 +3770,14 @@ onMounted(async () => {
   }
 })
 onUnmounted(() => {
+  document.removeEventListener('pointerdown', onDocPointerDown, true)
+  document.removeEventListener('keydown', onDocKeydown)
   document.removeEventListener('click', onDocClick)
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('keyup', onKeyUp)
   window.removeEventListener('blur', onBlurWindow)
   window.removeEventListener('resize', onRepairResize)
+  window.removeEventListener('resize', onGlobalResize)
   if (repairRO) { repairRO.disconnect(); repairRO = null }
   cancelAnimationFrame(repairFitRaf)
   clearTimeout(userTimer)
@@ -3738,6 +3805,9 @@ onUnmounted(() => {
       <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></symbol>
       <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/><path d="M19 6v12"/></symbol>
+      <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/><path d="M5 6v12"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2H9l2 2h7.5a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
       <symbol id="i-eraser" viewBox="0 0 24 24"><path d="m15.5 3.5 5 5-8.2 8.2a2.2 2.2 0 0 1-3.1 0l-3.4-3.4a2.2 2.2 0 0 1 0-3.1l9.7-6.7Z"/><path d="m8.5 6.5 9 9"/><path d="M4 21h16"/></symbol>
       <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 7 4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 6 6"/></symbol>
       <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 7 5 5-5 5"/><path d="M20 12h-9a6 6 0 0 0-6 6"/></symbol>
@@ -3780,55 +3850,130 @@ onUnmounted(() => {
     </div>
 
     <template v-else>
-      <div class="shell" :class="{ 'fit-repair': page === 'repair' }">
-        <aside class="rail" aria-label="后台导航">
+      <div class="shell" :class="{ 'fit-repair': page === 'repair', 'rail-collapsed': railCollapsed }">
+                <aside class="rail" :class="{ collapsed: railCollapsed, open: railOpen }" aria-label="后台导航">
           <div class="rail-head">
-            <button class="brand" type="button" @click="goPage('overview')">
-              <span class="brand-mark">古</span>
-              <span class="brand-text"><span class="brand-name">古字真迹</span><span class="brand-sub">ADMIN</span></span>
+            <button class="brand" type="button" @click="goPage('overview')" :title="railCollapsed ? '古字真迹' : ''" aria-label="回到数据总览" data-tip="古字真迹">
+              <span class="brand-mark" aria-hidden="true">古</span>
+              <span class="brand-text">
+                <span class="brand-name">古字真迹</span>
+                <span class="brand-sub">ADMIN CONSOLE</span>
+              </span>
             </button>
-            <button class="icon-btn rail-close" type="button" aria-label="收起导航" @click="railOpen = false">
-              <svg class="i i-sm"><use href="#i-x"/></svg>
-            </button>
-          </div>
-          <nav class="rail-nav">
-            <div class="nav-group">
-              <span class="nav-label">数据</span>
-              <button class="nav-item" :class="{ on: page === 'overview' }" type="button" @click="goPage('overview')"><svg class="i"><use href="#i-grid"/></svg>总览</button>
-              <button class="nav-item" :class="{ on: page === 'analytics' }" type="button" @click="goPage('analytics')"><svg class="i"><use href="#i-chart"/></svg>统计分析</button>
-              <button class="nav-item" :class="{ on: page === 'selections' }" type="button" @click="goPage('selections')"><svg class="i"><use href="#i-image"/></svg>选票明细<span class="nav-count">{{ navSelCount }}</span></button>
-              <button class="nav-item" :class="{ on: page === 'repair' }" type="button" @click="goPage('repair')"><svg class="i"><use href="#i-brush"/></svg>字库修复</button>
-              <button class="nav-item" :class="{ on: page === 'good' }" type="button" @click="goPage('good')"><svg class="i"><use href="#i-image"/></svg>好字库<span class="nav-count">{{ navGoodCount }}</span></button>
-            </div>
-            <div class="nav-group">
-              <span class="nav-label">管理</span>
-              <button class="nav-item" :class="{ on: page === 'users' }" type="button" @click="goPage('users')"><svg class="i"><use href="#i-users"/></svg>用户<span class="nav-count">{{ navUserCount }}</span></button>
-              <button class="nav-item" :class="{ on: page === 'audits' }" type="button" @click="goPage('audits')"><svg class="i"><use href="#i-log"/></svg>审计日志<span class="nav-count">{{ navAuditCount }}</span></button>
-              <button class="nav-item" :class="{ on: page === 'settings' }" type="button" @click="goPage('settings')"><svg class="i"><use href="#i-cog"/></svg>设置</button>
-            </div>
-          </nav>
-          <div class="rail-foot">
-            <div class="admin-id">
-              <span class="avatar">{{ initials(me?.username) }}</span>
-              <div><b>{{ me?.username || 'admin' }}</b><span>管理员</span></div>
-            </div>
-            <button class="rail-link" type="button" @click="refreshPage"><svg class="i i-sm"><use href="#i-refresh"/></svg>刷新数据</button>
-            <div ref="exportWrap" class="menu-wrap">
-              <button class="rail-link" type="button" aria-haspopup="menu" :aria-expanded="exportOpen" @click.stop="exportOpen = !exportOpen">
-                <svg class="i i-sm"><use href="#i-download"/></svg>导出选票<svg class="i i-sm rail-chev"><use href="#i-chev"/></svg>
+            <div class="rail-head-actions head-actions">
+              <button class="icon-btn rail-collapse collapse-btn" type="button" :aria-label="railCollapsed ? '展开导航' : '收起为图标栏'" :aria-expanded="String(!railCollapsed)" aria-controls="rail-nav-main" :title="railCollapsed ? '展开导航' : '收起为图标栏'" @click="toggleRailCollapsed">
+                <svg class="i i-sm"><use :href="railCollapsed ? '#i-chev-right' : '#i-chev-left'"/></svg>
               </button>
-              <div v-if="exportOpen" class="menu rail-menu" role="menu" @click.stop>
-                <button role="menuitem" type="button" @click="runExport('masked')"><b>脱敏导出</b><span>隐去账号与 IP，适合对外分享</span></button>
-                <button role="menuitem" type="button" @click="runExport('full')"><b>完整导出</b><span>含全部字段，仅限内部使用</span></button>
+              <button class="icon-btn rail-close" type="button" aria-label="收起导航" @click="railOpen = false">
+                <svg class="i i-sm"><use href="#i-x"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <nav class="rail-nav rail-scroll" id="rail-nav-main">
+            <div class="nav-group" :class="{ collapsed: !groupOpen.data }" id="group-data">
+              <div class="group-head">
+                <button class="group-toggle nav-group-toggle" type="button" :aria-expanded="String(groupOpen.data)" aria-controls="nav-group-data" @click="toggleGroup('data')" :title="railCollapsed ? '数据' : ''">
+                  <span class="group-toggle-label nav-group-label">数据</span>
+                  <svg class="i i-sm chev nav-group-chev" aria-hidden="true"><use href="#i-chev"/></svg>
+                </button>
+                <span class="group-note nav-group-note">日常查看</span>
+              </div>
+              <div class="nav-list nav-group-body" id="nav-group-data" v-show="groupOpen.data || railCollapsed">
+                <button class="nav-item" :class="{ 'is-active': page === 'overview', on: page === 'overview' }" type="button" :title="railCollapsed ? '总览' : ''" :aria-current="page === 'overview' ? 'page' : undefined" @click="goPage('overview')" data-tip="总览">
+                  <svg class="i" aria-hidden="true"><use href="#i-grid"/></svg><span class="nav-text">总览</span>
+                </button>
+                <button class="nav-item" :class="{ 'is-active': page === 'analytics', on: page === 'analytics' }" type="button" :title="railCollapsed ? '统计分析' : ''" :aria-current="page === 'analytics' ? 'page' : undefined" @click="goPage('analytics')" data-tip="统计分析">
+                  <svg class="i" aria-hidden="true"><use href="#i-chart"/></svg><span class="nav-text">统计分析</span>
+                </button>
+                <button class="nav-item" :class="{ 'is-active': page === 'selections', on: page === 'selections' }" type="button" :title="railCollapsed ? '选票明细' : ''" :aria-current="page === 'selections' ? 'page' : undefined" @click="goPage('selections')" data-tip="选票明细">
+                  <svg class="i" aria-hidden="true"><use href="#i-image"/></svg><span class="nav-text">选票明细</span><span class="nav-count">{{ navSelCount }}</span>
+                </button>
+
+                <div class="nav-parent" :class="{ open: libraryOpen, 'has-active': isLibraryActive() }">
+                  <div class="nav-parent-row">
+                    <button ref="libraryBtnRef" class="nav-item nav-parent-main" :class="{ 'is-active': isLibraryActive(), on: isLibraryActive() }" type="button" :title="railCollapsed ? '字库' : ''" @click="onLibraryParentClick()" :aria-expanded="String(railCollapsed ? libraryFlyoutOpen : libraryOpen)" :aria-controls="railCollapsed ? 'library-flyout' : 'submenu-library'" aria-haspopup="menu" data-tip="字库">
+                      <svg class="i" aria-hidden="true"><use href="#i-folder"/></svg><span class="nav-text">字库</span><span class="nav-count nav-count-soft">{{ navGoodCount }}</span>
+                    </button>
+                    <button class="submenu-toggle submenu-caret" type="button" :aria-label="libraryOpen ? '收起字库二级菜单' : '展开字库二级菜单'" :aria-expanded="String(libraryOpen)" aria-controls="submenu-library" @click.stop="toggleLibrary()">
+                      <svg class="i i-sm chev nav-caret" aria-hidden="true"><use href="#i-chev"/></svg>
+                    </button>
+                  </div>
+                  <div class="submenu" id="submenu-library" v-show="libraryOpen && !railCollapsed">
+                    <button class="sub-item nav-item nav-sub" :class="{ 'is-active': page === 'repair', on: page === 'repair' }" type="button" :title="railCollapsed ? '字库修复' : ''" :aria-current="page === 'repair' ? 'page' : undefined" @click="goPage('repair')" data-tip="字库修复">
+                      <span class="sub-dot" aria-hidden="true"></span><span class="nav-text">字库修复</span>
+                    </button>
+                    <button class="sub-item nav-item nav-sub" :class="{ 'is-active': page === 'good', on: page === 'good' }" type="button" :title="railCollapsed ? '好字库' : ''" :aria-current="page === 'good' ? 'page' : undefined" @click="goPage('good')" data-tip="好字库">
+                      <span class="sub-dot" aria-hidden="true"></span><span class="nav-text">好字库</span><span class="nav-count">{{ navGoodCount }}</span>
+                    </button>
+                  </div>
+                </div>
+                <Teleport to="body">
+                  <div v-if="libraryFlyoutOpen && railCollapsed" id="library-flyout" class="flyout library-flyout" :style="libraryFlyoutStyle" role="menu" aria-label="字库" @click.stop>
+                    <div class="flyout-title library-flyout-title">字库</div>
+                    <button class="sub-item nav-item nav-sub" :class="{ 'is-active': page === 'repair', on: page === 'repair' }" type="button" role="menuitem" :aria-current="page === 'repair' ? 'page' : undefined" @click="goPage('repair'); hideLibraryFlyout()">
+                      <span class="sub-dot" aria-hidden="true"></span><span class="nav-text">字库修复</span>
+                    </button>
+                    <button class="sub-item nav-item nav-sub" :class="{ 'is-active': page === 'good', on: page === 'good' }" type="button" role="menuitem" :aria-current="page === 'good' ? 'page' : undefined" @click="goPage('good'); hideLibraryFlyout()">
+                      <span class="sub-dot" aria-hidden="true"></span><span class="nav-text">好字库</span><span class="nav-count">{{ navGoodCount }}</span>
+                    </button>
+                  </div>
+                </Teleport>
               </div>
             </div>
-            <a class="rail-link" href="/" target="_blank" rel="noopener"><svg class="i i-sm"><use href="#i-out"/></svg>查看选字端</a>
-            <button class="rail-link" type="button" @click="logout"><svg class="i i-sm"><use href="#i-shield"/></svg>退出登录</button>
-            <div class="rail-ver">v1.4.2</div>
+
+            <div class="nav-group" :class="{ collapsed: !groupOpen.manage }" id="group-manage">
+              <div class="group-head">
+                <button class="group-toggle nav-group-toggle" type="button" :aria-expanded="String(groupOpen.manage)" aria-controls="nav-group-manage" @click="toggleGroup('manage')" :title="railCollapsed ? '管理' : ''">
+                  <span class="group-toggle-label nav-group-label">管理</span>
+                  <svg class="i i-sm chev nav-group-chev" aria-hidden="true"><use href="#i-chev"/></svg>
+                </button>
+              </div>
+              <div class="nav-list nav-group-body" id="nav-group-manage" v-show="groupOpen.manage || railCollapsed">
+                <div class="menu-wrap nav-menu-wrap" ref="exportWrap">
+                  <button class="nav-item" type="button" aria-haspopup="menu" :aria-expanded="exportOpen" :title="railCollapsed ? '导出选票' : ''" @click.stop="exportOpen = !exportOpen; hideLibraryFlyout()" data-tip="导出选票">
+                    <svg class="i" aria-hidden="true"><use href="#i-download"/></svg><span class="nav-text">导出选票</span><svg class="i i-sm nav-inline-chev" :class="{ open: exportOpen }" aria-hidden="true"><use href="#i-chev"/></svg>
+                  </button>
+                  <div v-if="exportOpen" class="menu rail-menu rail-menu-inline" role="menu" @click.stop>
+                    <button role="menuitem" type="button" @click="runExport('masked')"><b>脱敏导出</b><span>隐去账号与 IP</span></button>
+                    <button role="menuitem" type="button" @click="runExport('full')"><b>完整导出</b><span>含全部字段</span></button>
+                  </div>
+                </div>
+                <button class="nav-item" :class="{ 'is-active': page === 'users', on: page === 'users' }" type="button" :title="railCollapsed ? '用户' : ''" :aria-current="page === 'users' ? 'page' : undefined" @click="goPage('users')" data-tip="用户">
+                  <svg class="i" aria-hidden="true"><use href="#i-users"/></svg><span class="nav-text">用户</span><span class="nav-count">{{ navUserCount }}</span>
+                </button>
+                <button class="nav-item" :class="{ 'is-active': page === 'audits', on: page === 'audits' }" type="button" :title="railCollapsed ? '审计日志' : ''" :aria-current="page === 'audits' ? 'page' : undefined" @click="goPage('audits')" data-tip="审计日志">
+                  <svg class="i" aria-hidden="true"><use href="#i-log"/></svg><span class="nav-text">审计日志</span><span class="nav-count">{{ navAuditCount }}</span>
+                </button>
+                <button class="nav-item" :class="{ 'is-active': page === 'settings', on: page === 'settings' }" type="button" :title="railCollapsed ? '设置' : ''" :aria-current="page === 'settings' ? 'page' : undefined" @click="goPage('settings')" data-tip="设置">
+                  <svg class="i" aria-hidden="true"><use href="#i-cog"/></svg><span class="nav-text">设置</span>
+                </button>
+              </div>
+            </div>
+          </nav>
+
+          <div class="rail-foot">
+            <div class="account-card admin-id" :title="(me?.username || 'admin') + ' · 管理员'">
+              <span class="avatar" aria-hidden="true">{{ initials(me?.username) }}</span>
+              <div class="account-meta admin-id-text">
+                <strong>{{ me?.username || 'admin' }}</strong>
+                <span>系统管理员</span>
+              </div>
+            </div>
+            <div class="rail-actions" aria-label="快捷操作">
+              <button class="rail-icon-btn" type="button" @click="refreshPage" title="刷新数据" aria-label="刷新数据">
+                <svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg>
+              </button>
+              <a class="rail-icon-btn" href="/" target="_blank" rel="noopener" title="查看选字页" aria-label="查看选字页">
+                <svg class="i" aria-hidden="true"><use href="#i-out"/></svg>
+              </a>
+              <button class="rail-icon-btn danger" type="button" @click="logout" title="退出登录" aria-label="退出登录">
+                <svg class="i" aria-hidden="true"><use href="#i-shield"/></svg>
+              </button>
+            </div>
           </div>
         </aside>
-
-        <main class="main">
+<main class="main">
           <button class="rail-fab" type="button" aria-label="展开导航" @click="railOpen = true"><svg class="i"><use href="#i-menu"/></svg></button>
 
           <div class="content">
