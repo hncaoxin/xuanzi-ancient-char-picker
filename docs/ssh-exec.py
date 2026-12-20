@@ -13,6 +13,20 @@ import sys
 import paramiko
 
 
+def _configure_stdio() -> None:
+    # Windows 控制台默认 GBK 时，远端输出中的 Unicode（如 ✓）会触发
+    # UnicodeEncodeError；改为 UTF-8 + replace，避免本地误报但不丢失主体输出。
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            # 不影响主流程（上传/执行/退出码透传）
+            pass
+
+
 def connect():
     host = os.environ.get("SSH_HOST")
     port = int(os.environ.get("SSH_PORT", "22"))
@@ -29,6 +43,7 @@ def connect():
 
 
 def main():
+    _configure_stdio()
     args = sys.argv[1:]
     client = connect()
     try:
