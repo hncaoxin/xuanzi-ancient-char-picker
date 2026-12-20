@@ -145,6 +145,7 @@ const floatPanelOpen = ref(false)
 const floatPreview = ref({ step: '', base: null, applied: false, running: false, timer: 0, token: 0 })
 const repairToolPanelCollapsed = ref(false)
 const repairToolPanelDocked = ref(true)
+const repairTab = ref('edit')
 const floatPanelStyle = computed(() => {
   const left = Math.min(floatBar.value.x + 58, 99999)
   const top = Math.max(8, floatBar.value.y)
@@ -528,6 +529,8 @@ const userPages = computed(() => Math.max(1, Math.ceil((users.value.total || 0) 
 const selPages = computed(() => Math.max(1, Math.ceil((sels.value.total || 0) / (sels.value.pageSize || 1))))
 const auditPages = computed(() => Math.max(1, Math.ceil((audits.value.total || 0) / (audits.value.pageSize || 1))))
 const repairPages = computed(() => Math.max(1, Math.ceil((repair.value.total || 0) / (repair.value.pageSize || 1))))
+const repairPendingTotal = computed(() => Math.max(0, (overview.value?.images || 0) - (overview.value?.repairedImages || 0)))
+const repairRepairedTotal = computed(() => overview.value?.repairedImages || 0)
 const goodPages = computed(() => Math.max(1, Math.ceil((good.value.total || 0) / (good.value.pageSize || 1))))
 // 一键修复实际会达到的累计倍数：按原图尺寸收敛到 1–100 与 8192/1600 万像素上限。
 const plannedRepairScale = computed(() => {
@@ -1451,11 +1454,15 @@ function onStageMouseDown(ev) {
 }
 async function openRepair(item, { force = false } = {}) {
   if (!item?.id) return
-  if (!force && repair.value.activeId === item.id) return
+  if (!force && repair.value.activeId === item.id) {
+    repairTab.value = 'edit'
+    return
+  }
   if (!force && repair.value.dirty) {
     const ok = await askDiscardUnsaved(item)
     if (!ok) return
   }
+  repairTab.value = 'edit'
   repair.value.loadingImage = true
   repair.value.showOriginal = false
   releaseOriginalUrl()
@@ -4320,67 +4327,87 @@ onUnmounted(() => {
 
             <!-- repair -->
             <section v-show="page === 'repair'" class="view repair-view" aria-label="字库修复">
-              <div class="toolbar repair-filterbar">
-                <div class="tool-seg" role="group" aria-label="字库视图">
-                  <button class="tool-btn" :class="{ on: repair.state === '' }" type="button" title="基础字库：全部启用原图（含已修复项）" @click="repair.state=''; applyRepairFilter()">基础字库</button>
-                  <button class="tool-btn" :class="{ on: repair.state === 'repaired' }" type="button" title="修复库：只显示已有修复版本的字迹" @click="repair.state='repaired'; applyRepairFilter()">修复库</button>
+              <div class="tabs-bar repair-main-tabs">
+                <div class="tabs" role="tablist" aria-label="字库修复标签页">
+                  <button id="repair-tabbtn-select" class="tab-btn" :class="{ 'is-active': repairTab === 'select' }" type="button" role="tab" :aria-selected="repairTab === 'select'" aria-controls="repair-panel-select" @click="repairTab = 'select'">文字选择 <span class="tab-badge">{{ fmt(repair.total) }}</span></button>
+                  <button id="repair-tabbtn-edit" class="tab-btn" :class="{ 'is-active': repairTab === 'edit' }" type="button" role="tab" :aria-selected="repairTab === 'edit'" aria-controls="repair-panel-edit" @click="repairTab = 'edit'">编辑修复 <span class="tab-badge">7 工具</span></button>
                 </div>
-                <div class="search"><svg class="i i-sm"><use href="#i-search"/></svg><input v-model="repair.q" type="search" placeholder="搜索字、作者、朝代或来源" aria-label="搜索字迹" @input="onRepairSearch"></div>
-                <div class="repair-filters">
-                  <select v-model="repair.char" class="select" aria-label="按字筛选" @change="applyRepairFilter">
-                    <option value="">全部字</option>
-                    <option v-for="c in filterOptions.chars" :key="c" :value="c">{{ c }}</option>
-                  </select>
-                  <select v-model="repair.style" class="select" aria-label="按书体筛选" @change="applyRepairFilter">
-                    <option value="">全部书体</option>
-                    <option v-for="s in filterOptions.styles" :key="s" :value="s">{{ s }}</option>
-                  </select>
-                  <select v-model="repair.state" class="select" aria-label="按修复状态筛选" @change="applyRepairFilter">
-                    <option value="">全部状态</option>
-                    <option value="pending">未修复</option>
-                    <option value="repaired">已修复</option>
-                    <option value="removed">已移除</option>
-                  </select>
-                </div>
-                <span class="tool-count">共 {{ fmt(repair.total) }} 张</span>
-                <span class="size">每页<select v-model.number="repair.pageSize" class="select" aria-label="每页张数" @change="changeRepairPageSize"><option :value="12">12</option><option :value="24">24</option><option :value="36">36</option></select></span>
+                <div class="tabs-right"><span><span class="status-dot" aria-hidden="true"></span>已同步 · 实时数据</span></div>
               </div>
 
-              <div class="repair-layout">
-                <aside class="card repair-list" aria-label="字迹列表">
-                  <header class="repair-list-head">
-                    <span class="repair-list-title">{{ repair.state === 'repaired' ? '修复库' : '基础字库' }}</span>
-                  </header>
-                  <div class="repair-list-scroll">
+              <div v-show="repairTab === 'select'" id="repair-panel-select" class="tab-panel repair-select-panel" role="tabpanel" aria-labelledby="repair-tabbtn-select">
+                <section class="panel filter-panel" aria-label="筛选区">
+                  <div class="filter-row">
+                    <div class="filter-group">
+                      <span class="filter-label">范围</span>
+                      <div class="seg" role="group" aria-label="字库范围">
+                        <button class="seg-btn" :class="{ 'is-active': repair.state !== 'repaired' && repair.state !== 'pending' }" type="button" @click="repair.state=''; applyRepairFilter()">基础字库</button>
+                        <button class="seg-btn" :class="{ 'is-active': repair.state === 'repaired' }" type="button" @click="repair.state='repaired'; applyRepairFilter()">修复库</button>
+                      </div>
+                    </div>
+                    <div class="filter-group">
+                      <span class="filter-label">状态</span>
+                      <div class="seg" role="group" aria-label="修复状态">
+                        <button class="seg-btn" :class="{ 'is-active': repair.state === 'pending' }" type="button" @click="repair.state='pending'; applyRepairFilter()">待修复</button>
+                        <button class="seg-btn" :class="{ 'is-active': repair.state === 'repaired' }" type="button" @click="repair.state='repaired'; applyRepairFilter()">已修复</button>
+                        <button class="seg-btn" :class="{ 'is-active': !repair.state }" type="button" @click="repair.state=''; applyRepairFilter()">全部</button>
+                      </div>
+                    </div>
+                    <div class="filter-group repair-search-group">
+                      <span class="filter-label">检索</span>
+                      <div class="input-wrap search"><svg class="i i-sm"><use href="#i-search"/></svg><input v-model="repair.q" type="search" placeholder="搜索字、作者、出处" aria-label="搜索字迹" @input="onRepairSearch"></div>
+                    </div>
+                    <div class="filter-group">
+                      <span class="filter-label">书体</span>
+                      <div class="seg" role="group" aria-label="书体">
+                        <button class="seg-btn" :class="{ 'is-active': !repair.style }" type="button" @click="repair.style=''; applyRepairFilter()">全部书体</button>
+                        <button v-for="s in ['草书','行书','楷书']" :key="s" class="seg-btn" :class="{ 'is-active': repair.style === s }" type="button" @click="repair.style=s; applyRepairFilter()">{{ s }}</button>
+                      </div>
+                    </div>
+                    <div class="filter-stats">
+                      <span class="fstat"><i class="dot warn"></i>待修复 <b>{{ fmt(repairPendingTotal) }}</b></span>
+                      <span class="fstat"><i class="dot ok"></i>已修复 <b>{{ fmt(repairRepairedTotal) }}</b></span>
+                      <span class="fstat">当前筛选 <b>{{ fmt(repair.total) }}</b></span>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="panel list-panel" aria-label="字迹列表">
+                  <div class="panel-head">
+                    <div>
+                      <div class="panel-title">{{ repair.state === 'repaired' ? '已修复 · 字迹' : (repair.state === 'pending' ? '待修复 · 字迹' : '全部 · 字迹') }}</div>
+                      <div class="panel-sub">点击字迹可选中并进入编辑修复</div>
+                    </div>
+                    <span class="panel-tag">第 {{ repair.page }} / {{ repairPages }} 页</span>
+                  </div>
+                  <div class="list-body">
                     <button
                       v-for="it in repair.items" :key="it.id" type="button"
-                      class="repair-item" :class="{ on: repair.activeId === it.id, removed: !it.enabled }"
+                      class="glyph-item" :class="{ 'is-active': repair.activeId === it.id, removed: !it.enabled }"
                       :aria-current="repair.activeId === it.id ? 'true' : undefined"
                       @click="openRepair(it)">
-                      <span class="repair-thumb"><img :src="it.url" alt="" loading="lazy" decoding="async"></span>
-                      <span class="repair-meta">
-                        <span class="repair-meta-line">
-                          <b>{{ it.char }}</b>
-                          <i v-if="it.style" class="repair-style">{{ it.style }}</i>
-                          <i v-if="it.repaired && it.enabled" class="repair-dot" title="已有修复版本" aria-label="已修复"></i>
-                        </span>
-                        <span class="repair-meta-sub">{{ it.author || '佚名' }}<template v-if="it.dynasty"> · {{ it.dynasty }}</template></span>
-                        <span class="repair-meta-sub is-faint">{{ it.source_title || '无出处' }}</span>
+                      <span class="glyph-thumb"><img :src="it.url" alt="" loading="lazy" decoding="async"></span>
+                      <span class="glyph-meta">
+                        <span class="glyph-name">{{ it.char }} <span class="g-badge" :class="it.enabled === 0 ? 'warn' : (it.repaired ? 'ok' : 'warn')">{{ it.enabled === 0 ? '已移除' : (it.repaired ? '已修复' : '待修复') }}</span></span>
+                        <span class="glyph-style">{{ it.style || '书体未标注' }} · {{ it.author || '佚名' }}</span>
+                        <span class="glyph-origin">{{ it.source_title || '无出处' }}<template v-if="it.dynasty"> · {{ it.dynasty }}</template></span>
                       </span>
-                      <span v-if="!it.enabled" class="repair-flag is-removed" title="已移出选字库">已移除</span>
+                      <span class="status-dot-sm" :class="it.enabled === 0 ? '' : (it.repaired ? 'ok' : 'warn')" aria-hidden="true"></span>
                     </button>
                     <div v-if="!repair.items.length" class="empty">{{ repair.loading ? '加载中…' : '没有匹配的字迹' }}</div>
                   </div>
-                  <div class="pager">
-                    <span class="pager-info">共 <b>{{ fmt(repair.total) }}</b> 张 · 第 {{ repair.page }} / {{ repairPages }} 页</span>
-                    <div class="pager-btns">
-                      <button class="pg" type="button" :disabled="repair.page <= 1" @click="loadRepairImages(repair.page - 1)">上一页</button>
-                      <span class="pg-cur">{{ repair.page }} / {{ repairPages }}</span>
-                      <button class="pg" type="button" :disabled="repair.page >= repairPages" @click="loadRepairImages(repair.page + 1)">下一页</button>
+                  <div class="list-foot">
+                    <span>共 <b>{{ fmt(repair.total) }}</b> 条 · 每页 <select v-model.number="repair.pageSize" class="select" aria-label="每页张数" @change="changeRepairPageSize"><option :value="12">12</option><option :value="24">24</option><option :value="36">36</option></select> 张</span>
+                    <div class="pager">
+                      <button class="pager-btn pg" type="button" :disabled="repair.page <= 1" aria-label="上一页" @click="loadRepairImages(repair.page - 1)">‹</button>
+                      <span class="pager-num">{{ repair.page }} / {{ repairPages }}</span>
+                      <button class="pager-btn pg" type="button" :disabled="repair.page >= repairPages" aria-label="下一页" @click="loadRepairImages(repair.page + 1)">›</button>
                     </div>
                   </div>
-                </aside>
+                </section>
+              </div>
 
+              <div v-show="repairTab === 'edit'" id="repair-panel-edit" class="tab-panel repair-edit-panel" role="tabpanel" aria-labelledby="repair-tabbtn-edit">
                 <section class="card repair-editor" aria-label="修复编辑器">
                   <div class="repair-stage-top" aria-label="画布控制">
                     <div class="repair-stage-tabs" role="tablist" aria-label="编辑模式">

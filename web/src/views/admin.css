@@ -1012,3 +1012,92 @@ select.select {
     width: auto; max-width: none;
   }
 }
+
+/* 静态稿同款双 TAB：文字选择 / 编辑修复 */
+.repair-view { display: flex; flex-direction: column; min-height: 0; }
+.repair-main-tabs { flex: none; margin-bottom: 12px; padding: 0 2px; border-bottom: 1px solid var(--line); }
+.repair-main-tabs .tabs { display: flex; align-items: center; gap: 4px; }
+.repair-main-tabs .tab-btn {
+  min-height: 40px; padding: 0 14px; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink-2);
+}
+.repair-main-tabs .tab-btn:hover { color: var(--ink); }
+.repair-main-tabs .tab-btn.is-active { color: var(--accent); font-weight: 600; border-bottom-color: var(--accent); }
+.repair-main-tabs .tab-badge {
+  font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #F3F1EC;
+  border: 1px solid #EAE6DE; color: #7A746A; font-weight: 500; font-variant-numeric: tabular-nums;
+}
+.repair-main-tabs .tab-btn.is-active .tab-badge { background: #F6EBE7; border-color: #ECDDD7; color: var(--accent); }
+.repair-main-tabs .tabs-right { display: flex; align-items: center; padding-bottom: 8px; font-size: 12px; color: var(--ink-3); }
+.repair-main-tabs .status-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #6C8A73; margin-right: 6px; vertical-align: middle; }
+.repair-select-panel, .repair-edit-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 14px; }
+.repair-select-panel .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.repair-select-panel .filter-panel { padding: 14px 16px; }
+.repair-select-panel .filter-row { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+.repair-select-panel .filter-group { display: grid; gap: 6px; }
+.repair-select-panel .filter-label { font-size: 11px; font-weight: 600; color: #7A746A; letter-spacing: .02em; }
+.repair-select-panel .seg { display: inline-flex; padding: 3px; gap: 3px; background: #F3F1EC; border: 1px solid #EBE7DF; border-radius: 9px; }
+.repair-select-panel .seg-btn { min-height: 32px; padding: 0 12px; border-radius: 7px; font-size: 13px; color: var(--ink-2); }
+.repair-select-panel .seg-btn:hover { color: var(--ink); }
+.repair-select-panel .seg-btn.is-active { background: var(--surface); color: var(--ink); font-weight: 500; box-shadow: 0 1px 2px rgba(29,27,24,.06); }
+.repair-select-panel .input-wrap { position: relative; width: 260px; min-width: 160px; }
+.repair-select-panel .input-wrap .i { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: #8A847A; pointer-events: none; }
+.repair-select-panel .input-wrap input { width: 100%; min-height: 38px; padding: 8px 12px 8px 34px; border-radius: 8px; border: 1px solid var(--line); background: #FCFCFA; font-size: 13px; outline: none; }
+.repair-select-panel .input-wrap input:focus { border-color: #C9A9A1; box-shadow: 0 0 0 3px rgba(163,58,38,.06); }
+.repair-select-panel .filter-stats { display: flex; align-items: center; gap: 14px; margin-left: auto; flex-wrap: wrap; }
+.repair-select-panel .fstat { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.repair-select-panel .fstat b { font-size: 13px; color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.repair-select-panel .dot { width: 6px; height: 6px; border-radius: 50%; background: #CFC7BA; display: inline-block; }
+.repair-select-panel .dot.warn { background: #D2A45A; }
+.repair-select-panel .dot.ok { background: #6C8A73; }
+.repair-select-panel .list-panel { display: flex; flex-direction: column; min-width: 0; flex: 1; min-height: 420px; overflow: hidden; }
+.repair-select-panel .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.repair-select-panel .panel-title { font-size: 14px; font-weight: 600; color: var(--ink); }
+.repair-select-panel .panel-sub { margin-top: 3px; font-size: 12px; color: var(--ink-3); }
+.repair-select-panel .panel-tag { font-size: 11px; color: var(--ink-2); background: #F6F4EF; border: 1px solid var(--line); padding: 4px 8px; border-radius: 999px; white-space: nowrap; }
+.repair-select-panel .list-body { padding: 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; flex: 1; overflow: auto; align-content: start; }
+.repair-select-panel .glyph-item {
+  width: 100%; display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; align-items: center; gap: 12px;
+  padding: 10px; border-radius: 10px; border: 1px solid #ECEAE5; background: #FCFCFA; text-align: left;
+}
+.repair-select-panel .glyph-item:hover { background: #F7F5F1; border-color: #E3DDD2; }
+.repair-select-panel .glyph-item.is-active { background: #FBF6F4; border-color: #ECDDD7; box-shadow: inset 3px 0 0 var(--accent); }
+.repair-select-panel .glyph-item.removed { opacity: .62; }
+.repair-select-panel .glyph-thumb { width: 52px; height: 52px; border-radius: 8px; border: 1px solid #EAE6DE; background: #FBFAF7; display: grid; place-items: center; overflow: hidden; }
+.repair-select-panel .glyph-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.repair-select-panel .glyph-meta { min-width: 0; display: grid; gap: 2px; }
+.repair-select-panel .glyph-name { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--ink); }
+.repair-select-panel .g-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 500; border: 1px solid transparent; }
+.repair-select-panel .g-badge.warn { color: #8A5A1A; background: #FBF6EA; border-color: #F0E4C8; }
+.repair-select-panel .g-badge.ok { color: #3E6B4F; background: #F1F6F2; border-color: #DCE8DF; }
+.repair-select-panel .glyph-style { font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repair-select-panel .glyph-origin { font-size: 11px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.repair-select-panel .status-dot-sm { width: 8px; height: 8px; border-radius: 50%; background: #D6D0C6; }
+.repair-select-panel .status-dot-sm.warn { background: #D2A45A; box-shadow: 0 0 0 3px #FAF3E3; }
+.repair-select-panel .status-dot-sm.ok { background: #6C8A73; box-shadow: 0 0 0 3px #EDF3EE; }
+.repair-select-panel .list-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-3); }
+.repair-select-panel .list-foot b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.repair-select-panel .list-foot .select { min-height: 28px; margin: 0 4px; }
+.repair-select-panel .pager { display: inline-flex; align-items: center; gap: 6px; }
+.repair-select-panel .pager-btn { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); }
+.repair-select-panel .pager-btn:hover:not(:disabled) { background: var(--surface2); }
+.repair-select-panel .pager-btn:disabled { opacity: .45; pointer-events: none; }
+.repair-select-panel .pager-num { min-width: 56px; text-align: center; font-variant-numeric: tabular-nums; }
+.repair-edit-panel .repair-editor { height: 100%; min-height: min(78vh, 860px); }
+
+.shell.fit-repair .repair-select-panel,
+.shell.fit-repair .repair-edit-panel { flex: 1; min-height: 0; }
+.shell.fit-repair .repair-select-panel .list-panel { min-height: 0; }
+.shell.fit-repair .repair-edit-panel .repair-editor { height: 100%; min-height: 0; }
+
+@media (max-width: 960px) {
+  .repair-select-panel .list-body { grid-template-columns: 1fr; }
+}
+@media (max-width: 780px) {
+  .shell.fit-repair .repair-view { display: flex; }
+  .repair-select-panel .filter-row { gap: 12px; }
+  .repair-select-panel .filter-stats { margin-left: 0; }
+  .repair-select-panel .input-wrap { width: 100%; }
+  .repair-select-panel .repair-search-group { flex: 1 1 100%; }
+  .repair-edit-panel .repair-editor { min-height: 560px; }
+}
