@@ -2236,6 +2236,23 @@ function toggleCurveDisplay() {
   repair.value.showCurves = !repair.value.showCurves
   drawRepairCurves()
 }
+function cancelCurves() {
+  const hadAnything = repair.value.curves.strokes.length
+    || !!repair.value.curves.draft
+    || repair.value.curveDrawMode
+    || repair.value.curveAddMode
+    || !!repair.value.vectorText
+  if (!hadAnything) { repair.value.status = '暂无可取消的曲线'; return }
+  repair.value.curveDrawMode = false
+  repair.value.curveAddMode = false
+  if (repair.value.curves.draft) cancelCurveDraft()
+  repair.value.hideImageForCurve = false
+  clearRepairVector()
+  invalidateCurves()
+  repair.value.dirty = true
+  repair.value.status = '已取消曲线，可重新生成'
+  drawRepairCurves()
+}
 function switchStroke(delta) {
   const n = repair.value.curves.strokes.length
   if (!n) return
@@ -4495,6 +4512,7 @@ onUnmounted(() => {
                           <label class="rtp-field"><span>平滑度 <b>{{ repair.curveSmooth }}</b></span><input v-model.number="repair.curveSmooth" type="range" min="1" max="4" step="1" @input="scheduleFloatPreview('curve')" @change="scheduleFloatPreview('curve')"></label>
                           <div class="rtp-btn-row">
                             <button class="rtp-btn" type="button" @click.stop="generateCurves">生成曲线</button>
+                            <button class="rtp-btn" type="button" :disabled="!repair.curves.strokes.length && !repair.curves.draft && !repair.curveDrawMode && !repair.curveAddMode && !repair.vectorText" @click.stop="cancelCurves">取消曲线</button>
                             <button class="rtp-btn" type="button" :disabled="!repair.curves.strokes.length" @click.stop="toggleCurveDisplay">{{ repair.showCurves ? '隐曲线' : '显曲线' }}</button>
                             <button class="rtp-btn" type="button" :disabled="!repair.curves.strokes.length" @click.stop="repair.hideImageForCurve = !repair.hideImageForCurve">{{ repair.hideImageForCurve ? '显底图' : '隐底图' }}</button>
                             <button class="rtp-btn" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="上一笔" @click.stop="switchStroke(-1)">‹</button>
