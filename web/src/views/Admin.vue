@@ -3908,7 +3908,7 @@ onUnmounted(() => {
                     </button>
                   </div>
                 </div>
-                <Teleport to="body">
+                <Teleport to=".admin-root">
                   <div v-if="libraryFlyoutOpen && railCollapsed" id="library-flyout" class="flyout library-flyout" :style="libraryFlyoutStyle" role="menu" aria-label="字库" @click.stop>
                     <div class="flyout-title library-flyout-title">字库</div>
                     <button class="sub-item nav-item nav-sub" :class="{ 'is-active': page === 'repair', on: page === 'repair' }" type="button" role="menuitem" :aria-current="page === 'repair' ? 'page' : undefined" @click="goPage('repair'); hideLibraryFlyout()">
