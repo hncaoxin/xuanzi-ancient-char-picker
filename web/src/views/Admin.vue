@@ -100,6 +100,7 @@ const repair = ref({
 const repairCanvasEl = ref(null)
 const repairCurveEl = ref(null)
 const repairStageEl = ref(null)
+const repairEditorEl = ref(null)
 const repairMenuOpen = ref(false)
 const spaceHeld = ref(false)
 const panning = ref(false)
@@ -152,7 +153,7 @@ const floatPanelStyle = computed(() => {
   return { left: left + 'px', top: top + 'px' }
 })
 const repairToolPanelStyle = computed(() => repairToolPanelDocked.value
-  ? { right: '16px', top: '16px' }
+  ? { right: '16px', top: '60px' }
   : { left: Math.max(0, floatBar.value.x) + 'px', top: Math.max(0, floatBar.value.y) + 'px' })
 const activeToolChip = computed(() => {
   if (floatStep.value === 'fill') return 'brush'
@@ -243,7 +244,7 @@ function buildStepOptions(step, base) {
     factor: Math.max(1, Number(repair.value.requestedScale) || 1),
     appliedScale: base?.scale || Math.max(1, Number(repair.value.appliedScale) || 1),
   }
-  if (step === 'background') opts.makeTransparent = true
+  if (step === 'background') { opts.makeTransparent = true; opts.pureBlackInk = true }
   if (step === 'curve') {
     opts.epsilon = 1.0
     opts.minHoleArea = 16
@@ -254,7 +255,7 @@ function buildStepOptions(step, base) {
 function stepNoop(step, st) {
   return (step === 'grayscale' && !st.grayscale)
     || (step === 'invert' && !st.inverted)
-    || (step === 'background' && !st.removedSpecks && !st.transparentized)
+    || (step === 'background' && !st.removedSpecks && !st.transparentized && !st.blackened)
     || (step === 'fill' && !st.filledHoles && !st.whitePixels)
     || (step === 'erase' && !st.removedSpecks && !st.smoothedPixels)
 }
@@ -269,29 +270,12 @@ async function applyRepairStepResult(step, result, { preview = false } = {}) {
     repair.value.tool = 'curve'
     repair.value.stepDone = { ...repair.value.stepDone, curve: true }
   } else if (step === 'upscale') {
-    try {
-      const curveResult = await runRepairStepAsync('curve', result.imageData, {
-        appliedScale: result.scale,
-        mode: result.mode,
-        epsilon: 1.0,
-        minHoleArea: 16,
-        smooth: repair.value.curveSmooth,
-      })
-      adoptGeneratedCurves(curveResult.strokes)
-      repair.value.tool = 'curve'
-      repair.value.stepDone = { ...repair.value.stepDone, upscale: true, curve: true }
-      await nextTick(); syncCurveCanvas(); fitRepair(); drawRepairCurves()
-      return { curveStats: curveResult.stats || {} }
-    } catch (e) {
-      invalidateCurves()
-      repair.value.stepDone = { ...repair.value.stepDone, upscale: true }
-      repair.value.status = preview
-        ? ('放大预览完成，但自动生成曲线失败：' + e.message)
-        : ('放大完成，但自动生成曲线失败：' + e.message + '（可手动点击“生成曲线”）')
-      repair.value.dirty = true
-      await nextTick(); syncCurveCanvas(); fitRepair(); drawRepairCurves()
-      return { curveError: e }
-    }
+    // 放大只改像素，不自动生成曲线/矢量；旧曲线基于放大前尺寸，需失效后由用户显式生成。
+    invalidateCurves()
+    repair.value.stepDone = { ...repair.value.stepDone, upscale: true, curve: false }
+    repair.value.status = preview
+      ? '放大预览完成；如需矢量，请点击“生成曲线”后导出 SVG'
+      : '放大完成；如需矢量，请点击“生成曲线”后导出 SVG'
   } else {
     const canAutoCurve = (Number(repair.value.appliedScale) || 1) > 1 || (['fill', 'erase'].includes(step) && repair.value.curves.strokes.length > 0)
     if (canAutoCurve) {
@@ -299,8 +283,11 @@ async function applyRepairStepResult(step, result, { preview = false } = {}) {
     } else {
       invalidateCurves()
     }
-    if (step === 'fill') repair.value.tool = 'brush'
-    if (step === 'erase') repair.value.tool = 'eraser'
+    if (step === 'fill' || step === 'erase') {
+      repair.value.tool = step === 'fill' ? 'brush' : 'eraser'
+      repair.value.curveDrawMode = false
+      repair.value.curveAddMode = false
+    }
     repair.value.stepDone = { ...repair.value.stepDone, [step]: true, curve: repair.value.curves.strokes.length > 0 }
   }
   if (step !== 'upscale') repair.value.stepDone = { ...repair.value.stepDone, [step]: true }
@@ -381,9 +368,9 @@ function onFloatBarPointerDown(ev) {
   ev.preventDefault(); ev.stopPropagation()
   const b = floatBar.value
   if (repairToolPanelDocked.value) {
-    const stage = repairStageEl.value
-    b.baseX = stage ? Math.max(8, stage.clientWidth - 244) : 16
-    b.baseY = 16
+    const editor = repairEditorEl.value
+    b.baseX = editor ? Math.max(8, editor.clientWidth - 244) : 16
+    b.baseY = 60
     b.x = b.baseX; b.y = b.baseY
     repairToolPanelDocked.value = false
   }
@@ -398,9 +385,9 @@ function onFloatBarPointerMove(ev) {
   const dx = ev.clientX - b.startX
   const dy = ev.clientY - b.startY
   if (Math.abs(dx) > 2 || Math.abs(dy) > 2) b.moved = true
-  const stage = repairStageEl.value
-  const maxX = stage ? Math.max(8, stage.clientWidth - 236) : 2000
-  const maxY = stage ? Math.max(8, stage.clientHeight - 56) : 2000
+  const editor = repairEditorEl.value
+  const maxX = editor ? Math.max(8, editor.clientWidth - 236) : 2000
+  const maxY = editor ? Math.max(60, editor.clientHeight - 56) : 2000
   b.x = Math.min(maxX, Math.max(0, b.baseX + dx))
   b.y = Math.min(maxY, Math.max(0, b.baseY + dy))
 }
@@ -646,8 +633,11 @@ const activeCurve = computed(() => {
   return s.length ? s[Math.min(repair.value.activeStroke, s.length - 1)] : null
 })
 // 曲线只在“曲线”工具下可编辑；补笔/擦除时曲线仅作为参考显示，不响应锚点/加点操作。
-const curveEditable = computed(() => repair.value.tool === 'curve' || repair.value.tool === 'brush' || repair.value.tool === 'eraser')
-const bitmapEditingDisabled = computed(() => (Number(repair.value.appliedScale) || 1) > 1)
+// 只有曲线工具才进入矢量编辑；补笔/擦除是独立位图笔刷，不能被曲线命中拦截。
+const curveEditable = computed(() => repair.value.tool === 'curve')
+// 七个工具彼此独立：放大后仍可执行灰度/反相/去背/补笔/擦除等位图步骤。
+// 放大不再自动生成曲线，也不再强制切换到矢量手绘模式。
+const bitmapEditingDisabled = computed(() => false)
 const arcToggleLabel = computed(() => {
   const sel = repair.value.curves.selectedSegment
   if (!sel) return '翻弧'
@@ -2218,29 +2208,26 @@ function selectTool(tool) {
   lastPaintPt = null
   if (tool === 'curve') {
     repair.value.curveDrawMode = false
+    repair.value.curveAddMode = false
     cancelCurveDraft()
     if (repair.value.curves.strokes.length && !repair.value.showCurves) repair.value.showCurves = true
     repair.value.status = repair.value.curves.strokes.length
       ? '曲线编辑：拖锚点移动；拖手柄调弧（默认联动，Alt 单侧）；Alt 点/拖锚点转换；双击锚点切换平滑/角点'
       : '曲线编辑：可先点击“生成曲线”'
   } else if (tool === 'brush' || tool === 'eraser') {
-    // 画笔/橡皮统一为矢量编辑：补笔=外轮廓，擦除=内孔
+    // 补笔/擦除是独立的位图笔刷，不再借用矢量手动画线。
     repair.value.curveAddMode = false
-    repair.value.curveDrawMode = true
-    repair.value.curveDrawTarget = tool === 'eraser' ? 'hole' : 'outer'
+    repair.value.curveDrawMode = false
     repair.value.curves.selectedAnchor = null
     repair.value.curves.selectedSegment = null
     repair.value.curves.dragging = null
-    if (repair.value.curves.strokes.length && !repair.value.showCurves) repair.value.showCurves = true
-    if (bitmapEditingDisabled.value) {
-      repair.value.status = tool === 'eraser'
-        ? '矢量擦除：手动画内孔（闭合后镂空）。放大后已禁用位图编辑'
-        : '矢量补笔：手动画外轮廓（闭合后加入矢量）。放大后已禁用位图编辑'
-    } else {
-      repair.value.status = tool === 'eraser'
-        ? '矢量擦除：手动画内孔（闭合后镂空）'
-        : '矢量补笔：手动画外轮廓（闭合后加入矢量）'
-    }
+    repair.value.status = tool === 'eraser'
+      ? '擦除笔：在画布拖动抹去墨迹（透明底抹透明，底色纸用底色覆盖）'
+      : '补笔刷：在画布拖动补上墨迹（透明底/白底写黑，黑底写白）'
+  } else {
+    repair.value.curveDrawMode = false
+    repair.value.curveAddMode = false
+    cancelCurveDraft()
   }
   drawRepairCurves()
 }
@@ -2645,11 +2632,6 @@ function onRepairPointerDown(ev) {
   if (!repairCtx || !repair.value.activeId || ev.button !== 0) return
   if (repair.value.active && repair.value.active.enabled === 0) { toast('该图片已移出选字库，恢复后才能编辑'); return }
   const p = canvasPoint(ev)
-  // 放大后禁止位图编辑：补笔/擦除仅走矢量（手动画外轮廓/内孔）
-  if (bitmapEditingDisabled.value && (repair.value.tool === 'brush' || repair.value.tool === 'eraser')) {
-    repair.value.curveDrawMode = true
-    repair.value.curveDrawTarget = repair.value.tool === 'eraser' ? 'hole' : 'outer'
-  }
   // 手动画线：单击落点/拖拽拉手柄；点击起点闭合
   if (repair.value.curveDrawMode && curveEditable.value) {
     ev.preventDefault()
@@ -2659,9 +2641,6 @@ function onRepairPointerDown(ev) {
     else { /* adding point */ appendCurveDraftPoint(p) }
     try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
     return
-  }
-  if (bitmapEditingDisabled.value && (repair.value.tool === 'brush' || repair.value.tool === 'eraser')) {
-    ev.preventDefault(); return
   }
   // 曲线锚点拖动优先于绘制；不改动像素，不进入撤销栈
   const handleHit = (!repair.value.curveAddMode && !repair.value.curveDrawMode && ev.detail < 2) ? hitCurveHandle(p) : null
@@ -2822,7 +2801,7 @@ function onRepairPointerDown(ev) {
       return
     }
   }
-  // 曲线工具只负责编辑锚点，不落笔；补笔/擦除工具下前面已锁定曲线命中。
+  // 曲线工具只负责编辑锚点，不落笔；补笔/擦除由 curveEditable 排除，直接落笔改像素。
   if (curveEditable.value) { ev.preventDefault(); return }
   if (!snapshotRepair()) return
   ev.preventDefault()
@@ -3249,13 +3228,13 @@ async function runRepairStepManual(step) {
       maxHoleArea: repair.value.maxHoleArea,
       maxSpeckArea: repair.value.maxSpeckArea,
     }
-    if (step === 'background') stepOptions.makeTransparent = true
+    if (step === 'background') { stepOptions.makeTransparent = true; stepOptions.pureBlackInk = true }
     if (step === 'curve') { stepOptions.epsilon = 1.0; stepOptions.minHoleArea = 16; stepOptions.smooth = repair.value.curveSmooth }
     const result = await runRepairStepAsync(step, src, stepOptions)
     const st = result.stats || {}
     const noop = (step === 'grayscale' && !st.grayscale)
       || (step === 'invert' && !st.inverted)
-      || (step === 'background' && !st.removedSpecks && !st.transparentized)
+      || (step === 'background' && !st.removedSpecks && !st.transparentized && !st.blackened)
       || (step === 'fill' && !st.filledHoles && !st.whitePixels)
       || (step === 'erase' && !st.removedSpecks && !st.smoothedPixels)
     if (noop) {
@@ -3286,28 +3265,9 @@ async function runRepairStepManual(step) {
       applyCurveResult(result)
       curveStats = result.stats || {}
     } else if (step === 'upscale') {
-      // 放大后立即生成矢量曲线：避免先曲线后放大导致错位，后续操作都以矢量为基准。
-      try {
-        const curveResult = await runRepairStepAsync('curve', result.imageData, {
-          appliedScale: result.scale,
-          mode: result.mode,
-          epsilon: 1.0,
-          minHoleArea: 16,
-          smooth: repair.value.curveSmooth,
-        })
-        applyCurveResult(curveResult, { tool: 'curve', announce: true })
-        curveStats = curveResult.stats || {}
-        repair.value.stepDone = { ...repair.value.stepDone, upscale: true, curve: true }
-      } catch (e) {
-        // 放大已完成；曲线生成失败时保留放大结果，提示用户可手动点“生成曲线”
-        invalidateCurves()
-        repair.value.stepDone = { ...repair.value.stepDone, upscale: true }
-        repair.value.status = `放大完成，但自动生成曲线失败：${e.message}（可手动点击“生成曲线”）`
-        toast(repair.value.status)
-        repair.value.dirty = true
-        await nextTick(); syncCurveCanvas(); fitRepair(); drawRepairCurves()
-        return
-      }
+      // 放大不自动生成曲线/矢量；旧曲线基于放大前尺寸，需失效后由用户显式生成。
+      invalidateCurves()
+      repair.value.stepDone = { ...repair.value.stepDone, upscale: true, curve: false }
     } else {
       // 像素变化后同步重建矢量曲线；但放大前不生成曲线（避免错位），等放大后统一生成。
       const canAutoCurve = repair.value.appliedScale > 1 || ['fill', 'erase'].includes(step) && repair.value.curves.strokes.length > 0
@@ -3316,8 +3276,11 @@ async function runRepairStepManual(step) {
       } else {
         invalidateCurves()
       }
-      if (step === 'fill') repair.value.tool = 'brush'
-      if (step === 'erase') repair.value.tool = 'eraser'
+      if (step === 'fill' || step === 'erase') {
+        repair.value.tool = step === 'fill' ? 'brush' : 'eraser'
+        repair.value.curveDrawMode = false
+        repair.value.curveAddMode = false
+      }
       repair.value.stepDone = { ...repair.value.stepDone, [step]: true, curve: repair.value.curves.strokes.length > 0 }
     }
     if (!(step === 'upscale')) repair.value.stepDone = { ...repair.value.stepDone, [step]: true }
@@ -3330,12 +3293,12 @@ async function runRepairStepManual(step) {
     let msg = `${REPAIR_STEP_LABELS[step]}完成`
     if (step === 'grayscale') msg += `：调整 ${st.grayscale || 0} 个像素`
     if (step === 'invert') msg += st.inverted ? '：已反相为白底黑字' : '：已是白底黑字，无需反相'
-    if (step === 'background') msg += `：去 ${st.removedSpecks || 0} 个杂点`
-    if (step === 'upscale') msg += `：${st.from?.join('×')} → ${st.to?.join('×')}（累计 ${repair.value.appliedScale} 倍）；已同步生成 ${curveStats?.strokes || 0} 条矢量曲线`
+    if (step === 'background') msg += `：去 ${st.removedSpecks || 0} 个杂点，透明 ${st.transparentized || 0} 像素，纯黑 ${st.blackened || 0} 像素`
+    if (step === 'upscale') msg += `：${st.from?.join('×')} → ${st.to?.join('×')}（累计 ${repair.value.appliedScale} 倍）；未生成曲线，可按需生成后导出 SVG`
     if (step === 'curve') msg += `：生成 ${(curveStats?.strokes ?? st.strokes) || 0} 条可微调曲线`
     if (step === 'fill') msg += `：补 ${st.filledHoles || 0} 处空洞`
     if (step === 'erase') msg += `：去 ${st.removedSpecks || 0} 个杂点 / 平滑 ${st.smoothedPixels || 0} 像素`
-    repair.value.status = msg + (step === 'upscale' ? '，后续操作请围绕矢量曲线进行' : '，可继续下一步或手动微调')
+    repair.value.status = msg + (step === 'upscale' ? '；如需矢量请点击“生成曲线”' : '，可继续下一步或手动微调')
     toast(msg)
   } catch (e) {
     toast(`${REPAIR_STEP_LABELS[step]}失败：${e.message}`)
@@ -4408,7 +4371,7 @@ onUnmounted(() => {
               </div>
 
               <div v-show="repairTab === 'edit'" id="repair-panel-edit" class="tab-panel repair-edit-panel" role="tabpanel" aria-labelledby="repair-tabbtn-edit">
-                <section class="card repair-editor" aria-label="修复编辑器">
+                <section ref="repairEditorEl" class="card repair-editor" aria-label="修复编辑器">
                   <div class="repair-stage-top" aria-label="画布控制">
                     <div class="repair-stage-tabs" role="tablist" aria-label="编辑模式">
                       <button class="repair-stage-tab" :class="{ on: repair.vectorMode !== 'vector' }" type="button" role="tab" :aria-selected="repair.vectorMode !== 'vector'" :disabled="!repair.activeId || (repair.vectorMode === 'vector' && !repair.vectorText)" @click="repair.vectorMode === 'vector' && toggleRepairVectorMode()">位图编辑</button>
@@ -4426,13 +4389,9 @@ onUnmounted(() => {
                       </div>
                       <span class="repair-toolbar-sep" aria-hidden="true"></span>
                       <button class="repair-text-btn" type="button" :disabled="!repair.activeId || !!repair.runningAuto || !!repair.runningStep" title="一键七步修复" @click="runOneClickRepair">一键修复</button>
-                      <button class="repair-icon-btn" type="button" :class="{ on: repair.showOriginal }" :aria-pressed="repair.showOriginal" :disabled="!repair.activeId" title="对比原图" aria-label="对比原图" @click="toggleOriginal"><svg class="i i-sm"><use href="#i-eye"/></svg></button>
-                      <button class="repair-icon-btn" type="button" :disabled="!repair.activeId || repair.loadingImage" title="重新载入当前图片" aria-label="重载图片" @click="reloadRepair"><svg class="i i-sm"><use href="#i-refresh"/></svg></button>
                       <span class="repair-toolbar-sep" aria-hidden="true"></span>
                       <button class="repair-icon-btn" type="button" :disabled="!canUndo" title="撤销" aria-label="撤销" @click="undoRepair"><svg class="i i-sm"><use href="#i-undo"/></svg></button>
                       <button class="repair-icon-btn" type="button" :disabled="!canRedo" title="重做" aria-label="重做" @click="redoRepair"><svg class="i i-sm"><use href="#i-redo"/></svg></button>
-                      <button class="repair-icon-btn" type="button" :disabled="!repair.vectorText || repair.vectorStale" :class="{ on: repair.vectorMode === 'vector' }" :title="vectorStateLabel" aria-label="矢量视图" @click="toggleRepairVectorMode"><svg class="i i-sm"><use href="#i-grid"/></svg></button>
-                      <button class="repair-icon-btn" type="button" :disabled="!repair.vectorText || repair.vectorStale" title="导出 SVG" aria-label="导出 SVG" @click="downloadRepairVector"><svg class="i i-sm"><use href="#i-download"/></svg></button>
                       <div class="menu-wrap">
                         <button class="repair-text-btn repair-more" type="button" aria-haspopup="menu" :aria-expanded="repairMenuOpen" @click.stop="repairMenuOpen = !repairMenuOpen">更多<svg class="i i-xs"><use href="#i-chev"/></svg></button>
                         <div v-if="repairMenuOpen" class="menu repair-menu" role="menu" @click.stop>
@@ -4466,7 +4425,7 @@ onUnmounted(() => {
                     @mousedown="onStageMouseDown"
                     @auxclick.prevent>
                     <div class="repair-stage-inner">
-                      <div v-show="repair.activeId" class="repair-canvas-wrap" :class="{ crisp: repair.zoom >= 1, 'hide-image': repair.hideImageForCurve, 'vector-mode': repair.vectorMode === 'vector' && !!repair.vectorText && !repair.vectorStale }">
+                      <div v-show="repair.activeId" class="repair-canvas-wrap" :data-mode="repair.mode" :class="{ crisp: repair.zoom >= 1, 'hide-image': repair.hideImageForCurve, 'transparent-bg': repair.mode === 'transparent', 'vector-mode': repair.vectorMode === 'vector' && !!repair.vectorText && !repair.vectorStale }">
                         <canvas
                           ref="repairCanvasEl"
                           @pointerdown="onRepairPointerDown"
@@ -4487,99 +4446,90 @@ onUnmounted(() => {
                       <div v-if="!repair.activeId" class="repair-placeholder">
                         <svg class="i"><use href="#i-brush"/></svg>
                         <p>选择左侧任意字迹开始修复</p>
-                        <span>放大前可做位图清理；放大后自动生成矢量曲线，补笔/擦除改为矢量编辑（手动画外轮廓/内孔），后续操作围绕矢量图进行。</span>
+                        <span>七个工具可独立执行；放大不会自动生成曲线，如需矢量请在“曲线”中生成后导出 SVG。</span>
                       </div>
                     </div>
                     <span v-if="repair.activeId && !repair.loadingImage" class="repair-navhint" aria-hidden="true">滚轮缩放 · 空格/中键拖动平移</span>
 
-                    <div v-if="repair.activeId" class="repair-tool-panel" :class="{ 'is-collapsed': repairToolPanelCollapsed }" :style="repairToolPanelStyle"
-                      @pointerdown.stop @mousedown.stop @wheel.stop>
-                      <div class="rtp-head" data-float-handle title="拖动工具面板"
-                        @pointerdown="onFloatBarPointerDown" @pointermove="onFloatBarPointerMove" @pointerup="onFloatBarPointerUp" @pointercancel="onFloatBarPointerUp">
-                        <span class="rtp-title">修复工具</span>
-                        <button class="rtp-toggle" type="button" :aria-expanded="!repairToolPanelCollapsed" aria-controls="repairToolPanelBody" title="收起/展开详情" @click.stop="repairToolPanelCollapsed = !repairToolPanelCollapsed">{{ repairToolPanelCollapsed ? '展开' : '收起' }}</button>
+                    <div v-if="repair.loadingImage" class="repair-loading">正在载入图片…</div>
+                  </div>
+
+                  <div v-if="repair.activeId" class="repair-tool-panel" :class="{ 'is-collapsed': repairToolPanelCollapsed }" :style="repairToolPanelStyle"
+                    @pointerdown.stop @mousedown.stop @wheel.stop>
+                    <div class="rtp-head" data-float-handle title="拖动工具面板"
+                      @pointerdown="onFloatBarPointerDown" @pointermove="onFloatBarPointerMove" @pointerup="onFloatBarPointerUp" @pointercancel="onFloatBarPointerUp">
+                      <span class="rtp-title">修复工具</span>
+                      <button class="rtp-toggle" type="button" :aria-expanded="!repairToolPanelCollapsed" aria-controls="repairToolPanelBody" title="收起/展开详情" @click.stop="repairToolPanelCollapsed = !repairToolPanelCollapsed">{{ repairToolPanelCollapsed ? '展开' : '收起' }}</button>
+                    </div>
+                    <div v-show="!repairToolPanelCollapsed" id="repairToolPanelBody" class="rtp-body">
+                      <div class="rtp-chips" role="tablist" aria-label="工具选择">
+                        <button class="rtp-chip" :class="{ on: activeToolChip === 'grayscale' }" type="button" role="tab" :aria-selected="activeToolChip === 'grayscale'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('grayscale')"><span>1</span>灰度</button>
+                        <button class="rtp-chip" :class="{ on: activeToolChip === 'invert' }" type="button" role="tab" :aria-selected="activeToolChip === 'invert'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('invert')"><span>2</span>反相</button>
+                        <button class="rtp-chip" :class="{ on: activeToolChip === 'background' }" type="button" role="tab" :aria-selected="activeToolChip === 'background'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('background')"><span>3</span>去背景杂点</button>
+                        <button class="rtp-chip" :class="{ on: activeToolChip === 'upscale' }" type="button" role="tab" :aria-selected="activeToolChip === 'upscale'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('upscale')"><span>4</span>放大</button>
+                        <button class="rtp-chip" :class="{ on: activeToolChip === 'curve' }" type="button" role="tab" :aria-selected="activeToolChip === 'curve'" @click.stop="onFloatToolClick('curve', 'curve')"><span>5</span>曲线</button>
+                        <button class="rtp-chip" :class="{ on: activeToolChip === 'brush' }" type="button" role="tab" :aria-selected="activeToolChip === 'brush'" @click.stop="onFloatToolClick('brush', 'fill')"><span>6</span>补笔</button>
+                        <button class="rtp-chip" :class="{ on: activeToolChip === 'eraser' }" type="button" role="tab" :aria-selected="activeToolChip === 'eraser'" @click.stop="onFloatToolClick('eraser', 'erase')"><span>7</span>擦除</button>
                       </div>
-                      <div v-show="!repairToolPanelCollapsed" id="repairToolPanelBody" class="rtp-body">
-                        <div class="rtp-chips" role="tablist" aria-label="工具选择">
-                          <button class="rtp-chip" :class="{ on: activeToolChip === 'grayscale' }" type="button" role="tab" :aria-selected="activeToolChip === 'grayscale'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('grayscale')"><span>1</span>灰度</button>
-                          <button class="rtp-chip" :class="{ on: activeToolChip === 'invert' }" type="button" role="tab" :aria-selected="activeToolChip === 'invert'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('invert')"><span>2</span>反相</button>
-                          <button class="rtp-chip" :class="{ on: activeToolChip === 'background' }" type="button" role="tab" :aria-selected="activeToolChip === 'background'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('background')"><span>3</span>去背景杂点</button>
-                          <button class="rtp-chip" :class="{ on: activeToolChip === 'upscale' }" type="button" role="tab" :aria-selected="activeToolChip === 'upscale'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('upscale')"><span>4</span>放大</button>
-                          <button class="rtp-chip" :class="{ on: activeToolChip === 'curve' }" type="button" role="tab" :aria-selected="activeToolChip === 'curve'" @click.stop="onFloatToolClick('curve', 'curve')"><span>5</span>曲线</button>
-                          <button class="rtp-chip" :class="{ on: activeToolChip === 'brush' }" type="button" role="tab" :aria-selected="activeToolChip === 'brush'" @click.stop="onFloatToolClick('brush', 'fill')"><span>6</span>补笔</button>
-                          <button class="rtp-chip" :class="{ on: activeToolChip === 'eraser' }" type="button" role="tab" :aria-selected="activeToolChip === 'eraser'" @click.stop="onFloatToolClick('eraser', 'erase')"><span>7</span>擦除</button>
-                        </div>
-                        <div class="rtp-detail">
-                          <section v-show="activeToolPane === 'grayscale'" class="rtp-pane" data-tool="grayscale">
-                            <div class="rtp-pane-head"><b>1. 灰度</b></div>
-                            <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="bitmapEditingDisabled || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('grayscale')">执行灰度</button></div>
-                          </section>
-                          <section v-show="activeToolPane === 'invert'" class="rtp-pane" data-tool="invert">
-                            <div class="rtp-pane-head"><b>2. 反相</b></div>
-                            <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="bitmapEditingDisabled || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('invert')">执行反相</button></div>
-                          </section>
-                          <section v-show="activeToolPane === 'background'" class="rtp-pane" data-tool="background">
-                            <div class="rtp-pane-head"><b>3. 去背景杂点</b></div>
-                            <label class="rtp-field"><span>杂点上限 <b>{{ repair.maxSpeckArea }}</b></span><input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" :disabled="bitmapEditingDisabled" @input="scheduleFloatPreview('background')" @change="scheduleFloatPreview('background')"></label>
-                            <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="bitmapEditingDisabled || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('background')">执行去背景</button></div>
-                          </section>
-                          <section v-show="activeToolPane === 'upscale'" class="rtp-pane" data-tool="upscale">
-                            <div class="rtp-pane-head"><b>4. 放大</b></div>
-                            <label class="rtp-field"><span>放大倍数 <b>{{ repair.requestedScale }}×</b></span><select v-model.number="repair.requestedScale" class="rtp-select" :disabled="bitmapEditingDisabled" @change="scheduleFloatPreview('upscale')"><option :value="1">1×</option><option :value="2">2×</option><option :value="4">4×</option><option :value="10">10×</option><option :value="20">20×</option><option :value="50">50×</option><option :value="100">100×</option></select></label>
-                            <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="bitmapEditingDisabled || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('upscale')">执行放大</button></div>
-                          </section>
-                          <section v-show="activeToolPane === 'curve'" class="rtp-pane" data-tool="curve">
-                            <div class="rtp-pane-head"><b>5. 曲线</b><span class="rtp-info">{{ curveSummary }}</span></div>
-                            <label class="rtp-field"><span>平滑度 <b>{{ repair.curveSmooth }}</b></span><input v-model.number="repair.curveSmooth" type="range" min="1" max="4" step="1" @input="scheduleFloatPreview('curve')" @change="scheduleFloatPreview('curve')"></label>
-                            <div class="rtp-btn-row">
-                              <button class="rtp-btn" type="button" @click.stop="generateCurves">生成曲线</button>
-                              <button class="rtp-btn" type="button" :disabled="!repair.curves.strokes.length" @click.stop="toggleCurveDisplay">{{ repair.showCurves ? '隐曲线' : '显曲线' }}</button>
-                              <button class="rtp-btn" type="button" :disabled="!repair.curves.strokes.length" @click.stop="repair.hideImageForCurve = !repair.hideImageForCurve">{{ repair.hideImageForCurve ? '显底图' : '隐底图' }}</button>
-                              <button class="rtp-btn" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="上一笔" @click.stop="switchStroke(-1)">‹</button>
-                              <button class="rtp-btn" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="下一笔" @click.stop="switchStroke(1)">›</button>
-                            </div>
-                            <div class="rtp-btn-row">
-                              <button class="rtp-btn" :class="{ on: repair.curveDrawMode }" type="button" @click.stop="repair.curveDrawMode = !repair.curveDrawMode; if(!repair.curveDrawMode) cancelCurveDraft(); else { repair.curveAddMode=false; repair.status = repair.curveDrawTarget==='hole' ? '手动画线：内孔模式' : '手动画线：外轮廓模式' }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button>
-                              <button class="rtp-btn" :class="{ on: repair.curveAddMode }" type="button" :disabled="!activeCurve" @click.stop="repair.curveAddMode = !repair.curveAddMode; if(repair.curveAddMode){ repair.curveDrawMode=false; cancelCurveDraft() }">{{ repair.curveAddMode ? '加点中' : '加点' }}</button>
-                              <select v-if="repair.curveDrawMode" v-model="repair.curveDrawTarget" class="rtp-select" title="手动画线目标" aria-label="手动画线目标"><option value="outer">外轮廓</option><option value="hole">内孔</option></select>
-                            </div>
-                            <div class="rtp-btn-row">
-                              <button class="rtp-btn" type="button" :disabled="!repair.curves.selectedSegment" @click.stop="toggleSegmentArc">{{ arcToggleLabel }}</button>
-                              <button class="rtp-btn" type="button" :disabled="!repair.curves.selectedSegment" @click.stop="toggleSegmentMode">直线/曲线</button>
-                              <button class="rtp-btn" type="button" :disabled="!repair.curves.selectedAnchor" @click.stop="deleteSelectedAnchor">删点</button>
-                            </div>
-                          </section>
-                          <section v-show="activeToolPane === 'fill'" class="rtp-pane" data-tool="fill">
-                            <div class="rtp-pane-head"><b>6. 补笔</b></div>
-                            <label class="rtp-field"><span>补洞上限 <b>{{ repair.maxHoleArea }}</b></span><input v-model.number="repair.maxHoleArea" type="range" min="4" max="400" step="4" :disabled="bitmapEditingDisabled" @input="scheduleFloatPreview('fill')" @change="scheduleFloatPreview('fill')"></label>
-                            <template v-if="!bitmapEditingDisabled">
-                              <label class="rtp-field"><span>笔刷大小 <b>{{ repair.size }}</b></span><input v-model.number="repair.size" type="range" min="2" max="80" step="1"></label>
-                              <div class="rtp-btn-row"><button v-for="p in [6, 16, 32]" :key="p" class="rtp-btn" :class="{ on: repair.size === p }" type="button" @click.stop="repair.size = p">{{ p }}px</button><button class="rtp-btn primary" type="button" @click.stop="runAutoFill">补洞</button></div>
-                            </template>
-                            <template v-else>
-                              <div class="rtp-btn-row"><button class="rtp-btn" :class="{ on: repair.curveDrawMode }" type="button" @click.stop="repair.curveDrawMode = !repair.curveDrawMode; if(repair.curveDrawMode){ repair.curveDrawTarget='outer'; repair.curveAddMode=false; }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button><button class="rtp-btn" :class="{ on: repair.curveAddMode }" type="button" :disabled="!activeCurve" @click.stop="repair.curveAddMode = !repair.curveAddMode; if(repair.curveAddMode){ repair.curveDrawMode=false; cancelCurveDraft() }">{{ repair.curveAddMode ? '加点中' : '加点' }}</button></div>
-                            </template>
-                          </section>
-                          <section v-show="activeToolPane === 'erase'" class="rtp-pane" data-tool="erase">
-                            <div class="rtp-pane-head"><b>7. 擦除</b></div>
-                            <label class="rtp-field"><span>去杂上限 <b>{{ repair.maxSpeckArea }}</b></span><input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" :disabled="bitmapEditingDisabled" @input="scheduleFloatPreview('erase')" @change="scheduleFloatPreview('erase')"></label>
-                            <template v-if="!bitmapEditingDisabled">
-                              <label class="rtp-field"><span>笔刷大小 <b>{{ repair.size }}</b></span><input v-model.number="repair.size" type="range" min="2" max="80" step="1"></label>
-                              <div class="rtp-btn-row"><button v-for="p in [6, 16, 32]" :key="p" class="rtp-btn" :class="{ on: repair.size === p }" type="button" @click.stop="repair.size = p">{{ p }}px</button><button class="rtp-btn" type="button" @click.stop="runRemoveSpecks">去杂</button><button class="rtp-btn" type="button" @click.stop="runSmoothEdges">消锯齿</button></div>
-                            </template>
-                            <template v-else>
-                              <div class="rtp-btn-row"><button class="rtp-btn" :class="{ on: repair.curveDrawMode }" type="button" @click.stop="repair.curveDrawMode = !repair.curveDrawMode; if(repair.curveDrawMode){ repair.curveDrawTarget='hole'; repair.curveAddMode=false; }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button><button class="rtp-btn" :class="{ on: repair.curveAddMode }" type="button" :disabled="!activeCurve" @click.stop="repair.curveAddMode = !repair.curveAddMode; if(repair.curveAddMode){ repair.curveDrawMode=false; cancelCurveDraft() }">{{ repair.curveAddMode ? '加点中' : '加点' }}</button></div>
-                            </template>
-                          </section>
-                        </div>
-                        <div class="rtp-foot">
-                          <button class="rtp-btn primary" type="button" :disabled="!!repair.runningStep || repair.runningAuto || floatPreview.running || (bitmapEditingDisabled && activeToolPane !== 'curve')" @click.stop="runFloatStepExecute(activeToolPane)">{{ floatPreview.running ? '执行中…' : (floatPreview.applied && floatPreview.step === activeToolPane ? '应用本步' : '执行本步') }}</button>
-                          <button class="rtp-btn" type="button" :disabled="!floatPreview.base && !(floatPreview.step === activeToolPane && floatPreview.applied)" @click.stop="revertFloatPreview">还原本步</button>
-                          <span v-if="floatPreview.running" class="rtp-state">预览中…</span>
-                        </div>
+                      <div class="rtp-detail">
+                        <section v-show="activeToolPane === 'grayscale'" class="rtp-pane" data-tool="grayscale">
+                          <div class="rtp-pane-head"><b>1. 灰度</b></div>
+                          <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="bitmapEditingDisabled || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('grayscale')">执行灰度</button></div>
+                        </section>
+                        <section v-show="activeToolPane === 'invert'" class="rtp-pane" data-tool="invert">
+                          <div class="rtp-pane-head"><b>2. 反相</b></div>
+                          <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="bitmapEditingDisabled || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('invert')">执行反相</button></div>
+                        </section>
+                        <section v-show="activeToolPane === 'background'" class="rtp-pane" data-tool="background">
+                          <div class="rtp-pane-head"><b>3. 去背景杂点</b></div>
+                          <label class="rtp-field"><span>杂点上限 <b>{{ repair.maxSpeckArea }}</b></span><input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" :disabled="bitmapEditingDisabled" @input="scheduleFloatPreview('background')" @change="scheduleFloatPreview('background')"></label>
+                          <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="bitmapEditingDisabled || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('background')">执行去背景</button></div>
+                        </section>
+                        <section v-show="activeToolPane === 'upscale'" class="rtp-pane" data-tool="upscale">
+                          <div class="rtp-pane-head"><b>4. 放大</b></div>
+                          <label class="rtp-field"><span>放大倍数 <b>{{ repair.requestedScale }}×</b></span><select v-model.number="repair.requestedScale" class="rtp-select" :disabled="bitmapEditingDisabled" @change="scheduleFloatPreview('upscale')"><option :value="1">1×</option><option :value="2">2×</option><option :value="4">4×</option><option :value="10">10×</option><option :value="20">20×</option><option :value="50">50×</option><option :value="100">100×</option></select></label>
+                          <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="bitmapEditingDisabled || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('upscale')">执行放大</button></div>
+                        </section>
+                        <section v-show="activeToolPane === 'curve'" class="rtp-pane" data-tool="curve">
+                          <div class="rtp-pane-head"><b>5. 曲线</b><span class="rtp-info">{{ curveSummary }}</span></div>
+                          <label class="rtp-field"><span>平滑度 <b>{{ repair.curveSmooth }}</b></span><input v-model.number="repair.curveSmooth" type="range" min="1" max="4" step="1" @input="scheduleFloatPreview('curve')" @change="scheduleFloatPreview('curve')"></label>
+                          <div class="rtp-btn-row">
+                            <button class="rtp-btn" type="button" @click.stop="generateCurves">生成曲线</button>
+                            <button class="rtp-btn" type="button" :disabled="!repair.curves.strokes.length" @click.stop="toggleCurveDisplay">{{ repair.showCurves ? '隐曲线' : '显曲线' }}</button>
+                            <button class="rtp-btn" type="button" :disabled="!repair.curves.strokes.length" @click.stop="repair.hideImageForCurve = !repair.hideImageForCurve">{{ repair.hideImageForCurve ? '显底图' : '隐底图' }}</button>
+                            <button class="rtp-btn" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="上一笔" @click.stop="switchStroke(-1)">‹</button>
+                            <button class="rtp-btn" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="下一笔" @click.stop="switchStroke(1)">›</button>
+                          </div>
+                          <div class="rtp-btn-row">
+                            <button class="rtp-btn" :class="{ on: repair.curveDrawMode }" type="button" @click.stop="repair.curveDrawMode = !repair.curveDrawMode; if(!repair.curveDrawMode) cancelCurveDraft(); else { repair.curveAddMode=false; repair.status = repair.curveDrawTarget==='hole' ? '手动画线：内孔模式' : '手动画线：外轮廓模式' }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button>
+                            <button class="rtp-btn" :class="{ on: repair.curveAddMode }" type="button" :disabled="!activeCurve" @click.stop="repair.curveAddMode = !repair.curveAddMode; if(repair.curveAddMode){ repair.curveDrawMode=false; cancelCurveDraft() }">{{ repair.curveAddMode ? '加点中' : '加点' }}</button>
+                            <select v-if="repair.curveDrawMode" v-model="repair.curveDrawTarget" class="rtp-select" title="手动画线目标" aria-label="手动画线目标"><option value="outer">外轮廓</option><option value="hole">内孔</option></select>
+                          </div>
+                          <div class="rtp-btn-row">
+                            <button class="rtp-btn" type="button" :disabled="!repair.curves.selectedSegment" @click.stop="toggleSegmentArc">{{ arcToggleLabel }}</button>
+                            <button class="rtp-btn" type="button" :disabled="!repair.curves.selectedSegment" @click.stop="toggleSegmentMode">直线/曲线</button>
+                            <button class="rtp-btn" type="button" :disabled="!repair.curves.selectedAnchor" @click.stop="deleteSelectedAnchor">删点</button>
+                          </div>
+                        </section>
+                        <section v-show="activeToolPane === 'fill'" class="rtp-pane" data-tool="fill">
+                          <div class="rtp-pane-head"><b>6. 补笔</b></div>
+                          <label class="rtp-field"><span>补洞上限 <b>{{ repair.maxHoleArea }}</b></span><input v-model.number="repair.maxHoleArea" type="range" min="4" max="400" step="4" :disabled="bitmapEditingDisabled" @input="scheduleFloatPreview('fill')" @change="scheduleFloatPreview('fill')"></label>
+                          <label class="rtp-field"><span>笔刷大小 <b>{{ repair.size }}</b></span><input v-model.number="repair.size" type="range" min="2" max="80" step="1"></label>
+                          <div class="rtp-btn-row"><button v-for="p in [6, 16, 32]" :key="p" class="rtp-btn" :class="{ on: repair.size === p }" type="button" @click.stop="repair.size = p">{{ p }}px</button><button class="rtp-btn primary" type="button" @click.stop="runAutoFill">补洞</button></div>
+                        </section>
+                        <section v-show="activeToolPane === 'erase'" class="rtp-pane" data-tool="erase">
+                          <div class="rtp-pane-head"><b>7. 擦除</b></div>
+                          <label class="rtp-field"><span>去杂上限 <b>{{ repair.maxSpeckArea }}</b></span><input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" :disabled="bitmapEditingDisabled" @input="scheduleFloatPreview('erase')" @change="scheduleFloatPreview('erase')"></label>
+                          <label class="rtp-field"><span>笔刷大小 <b>{{ repair.size }}</b></span><input v-model.number="repair.size" type="range" min="2" max="80" step="1"></label>
+                          <div class="rtp-btn-row"><button v-for="p in [6, 16, 32]" :key="p" class="rtp-btn" :class="{ on: repair.size === p }" type="button" @click.stop="repair.size = p">{{ p }}px</button><button class="rtp-btn" type="button" @click.stop="runRemoveSpecks">去杂</button><button class="rtp-btn" type="button" @click.stop="runSmoothEdges">消锯齿</button></div>
+                        </section>
+                      </div>
+                      <div class="rtp-foot">
+                        <button class="rtp-btn primary" type="button" :disabled="!!repair.runningStep || repair.runningAuto || floatPreview.running || (bitmapEditingDisabled && activeToolPane !== 'curve')" @click.stop="runFloatStepExecute(activeToolPane)">{{ floatPreview.running ? '执行中…' : (floatPreview.applied && floatPreview.step === activeToolPane ? '应用本步' : '执行本步') }}</button>
+                        <button class="rtp-btn" type="button" :disabled="!floatPreview.base && !(floatPreview.step === activeToolPane && floatPreview.applied)" @click.stop="revertFloatPreview">还原本步</button>
+                        <span v-if="floatPreview.running" class="rtp-state">预览中…</span>
                       </div>
                     </div>
-                    <div v-if="repair.loadingImage" class="repair-loading">正在载入图片…</div>
                   </div>
 
                   <footer class="repair-foot" aria-label="当前字迹信息">

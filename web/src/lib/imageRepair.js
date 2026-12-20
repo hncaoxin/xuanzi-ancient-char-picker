@@ -139,17 +139,49 @@ export function normalizeInk(imageData) {
 }
 
 /**
- * 去背景与杂点：非透明底把近白收敛为白、近黑收敛为黑，再清理小连通杂点；
- * 透明底只按 alpha 清理杂点，不改颜色。
- * makeTransparent=true 且为非透明底时，把判定为背景的像素 alpha 置 0（转透明）。
+ * 从图片边缘采样底色亮度。固定黑白阈值无法覆盖灰纸/扫描件，按边缘实际底色判定更稳。
  */
-export function removeBackgroundAndSpecks(imageData, { maxSpeckArea = 8, makeTransparent = false } = {}) {
-  if (!imageData || !imageData.data) return { removed: 0, removedPixels: 0, transparentized: 0 }
-  const mode = detectMode(imageData)
+function sampleBorderLuma(imageData, mode) {
+  const { data, width, height } = imageData
+  const samples = []
+  const push = (x, y) => {
+    const i = (y * width + x) * 4
+    if (data[i + 3] >= ALPHA_BG) samples.push(luma(data[i], data[i + 1], data[i + 2]))
+  }
+  for (let x = 0; x < width; x++) { push(x, 0); push(x, height - 1) }
+  for (let y = 1; y < height - 1; y++) { push(0, y); push(width - 1, y) }
+  if (!samples.length) return mode === 'dark' ? 0 : 255
+  samples.sort((a, b) => a - b)
+  return samples[Math.floor(samples.length / 2)]
+}
+
+/**
+ * 去背景与杂点：非透明底把近白收敛为白、近黑收敛为黑，再清理小连通杂点；
+ * 透明底默认只按 alpha 清理杂点，不改颜色。
+ * makeTransparent=true 且为非透明底时，把判定为背景的像素 alpha 置 0（转透明）。
+ * 背景以图片边缘实际底色为准（兼容灰纸），pureBlackInk=true 时把前景收敛为纯黑。
+ */
+export function removeBackgroundAndSpecks(imageData, { maxSpeckArea = 8, makeTransparent = false, pureBlackInk = false, mode: modeOverride = null } = {}) {
+  if (!imageData || !imageData.data) return { removed: 0, removedPixels: 0, transparentized: 0, blackened: 0 }
+  const mode = modeOverride || detectMode(imageData)
   let transparentized = 0
-  if (mode !== 'transparent') {
-    const { data } = imageData
-    const { isBg } = makeClassifiers(mode, data)
+  let blackened = 0
+  const { data } = imageData
+  if (mode === 'transparent') {
+    // 透明底输入：默认只清理杂点；要求纯黑主体时把所有不透明像素收敛为黑色。
+    if (pureBlackInk) {
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < ALPHA_BG) continue
+        if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0) continue
+        data[i] = 0; data[i + 1] = 0; data[i + 2] = 0
+        blackened++
+      }
+    }
+  } else {
+    const bgLuma = sampleBorderLuma(imageData, mode)
+    const BG_TOLERANCE = 48
+    const isBgPixel = (i) => data[i + 3] >= ALPHA_BG
+      && Math.abs(luma(data[i], data[i + 1], data[i + 2]) - bgLuma) <= BG_TOLERANCE
     for (let i = 0; i < data.length; i += 4) {
       if (data[i + 3] < ALPHA_BG) continue
       const l = luma(data[i], data[i + 1], data[i + 2])
@@ -158,14 +190,18 @@ export function removeBackgroundAndSpecks(imageData, { maxSpeckArea = 8, makeTra
       } else if (l <= BLACK_TH) {
         data[i] = 0; data[i + 1] = 0; data[i + 2] = 0
       }
-      if (makeTransparent && isBg(i)) {
+      const bg = isBgPixel(i)
+      if (makeTransparent && bg) {
         data[i + 3] = 0
         transparentized++
+      } else if (pureBlackInk && !bg) {
+        if (data[i] !== 0 || data[i + 1] !== 0 || data[i + 2] !== 0) blackened++
+        data[i] = 0; data[i + 1] = 0; data[i + 2] = 0
       }
     }
   }
   const specks = removeSpecks(imageData, { maxArea: maxSpeckArea })
-  return { ...specks, transparentized }
+  return { ...specks, transparentized, blackened }
 }
 
 /**
@@ -1276,7 +1312,7 @@ export function runRepairPipeline(imageData, {
   let mode = norm.mode
   onStep('invert')
 
-  const before = removeBackgroundAndSpecks(img, { maxSpeckArea, makeTransparent: true })
+  const before = removeBackgroundAndSpecks(img, { maxSpeckArea, makeTransparent: true, pureBlackInk: true })
   stats.removedSpecksBefore = before.removed
   stats.transparentized = before.transparentized || 0
   if (stats.transparentized > 0) mode = 'transparent'
@@ -1355,10 +1391,13 @@ export function runRepairStep(imageData, step, options = {}) {
     const r = removeBackgroundAndSpecks(img, {
       maxSpeckArea: options.maxSpeckArea == null ? 8 : options.maxSpeckArea,
       makeTransparent,
+      pureBlackInk: options.pureBlackInk === true,
+      mode: modeIn,
     })
     stats.removedSpecks = r.removed
     stats.removedPixels = r.removedPixels
     stats.transparentized = r.transparentized || 0
+    stats.blackened = r.blackened || 0
     const modeOut = makeTransparent && modeIn !== 'transparent' && stats.transparentized > 0 ? 'transparent' : modeIn
     return { imageData: img, mode: modeOut, scale: applied, strokes: [], stats, vector: '' }
   }

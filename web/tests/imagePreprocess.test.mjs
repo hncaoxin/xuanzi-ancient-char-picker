@@ -97,6 +97,42 @@ test('removeBackgroundAndSpecks makeTransparent 将非透明白底背景转透�
   assert.equal(r2.transparentized, 0)
 })
 
+test('removeBackgroundAndSpecks pureBlackInk 让主体纯黑且背景透明', () => {
+  const img = makeImage(20, 20, inBox(6, 6, 13, 13), { opaque: true, inkColor: [90, 90, 90] })
+  const res = removeBackgroundAndSpecks(img, { makeTransparent: true, pureBlackInk: true })
+  assert.ok(res.transparentized > 0, '背景应转为透明')
+  assert.ok(res.blackened > 0, '非纯黑前景应计入 blackened')
+  const bgI = (0 * 20 + 0) * 4
+  assert.equal(img.data[bgI + 3], 0, '背景 alpha 为 0')
+  const fgI = (10 * 20 + 10) * 4
+  assert.deepEqual([img.data[fgI], img.data[fgI + 1], img.data[fgI + 2]], [0, 0, 0], '主体收敛为纯黑')
+  assert.equal(img.data[fgI + 3], 255, '主体保持不透明')
+  const normal = makeImage(20, 20, inBox(6, 6, 13, 13), { opaque: true, inkColor: [90, 90, 90] })
+  removeBackgroundAndSpecks(normal, { makeTransparent: true })
+  assert.equal(normal.data[(10 * 20 + 10) * 4], 90, '未开启 pureBlackInk 时保留原行为')
+})
+
+test('removeBackgroundAndSpecks 灰底以边缘底色为准转透明并纯黑前景', () => {
+  const w = 20, h = 20
+  const data = new Uint8ClampedArray(w * h * 4)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4
+      const ink = x >= 6 && x <= 13 && y >= 6 && y <= 13
+      const c = ink ? 120 : 40
+      data[i] = c; data[i + 1] = c; data[i + 2] = c; data[i + 3] = 255
+    }
+  }
+  const img = { data, width: w, height: h }
+  const res = removeBackgroundAndSpecks(img, { makeTransparent: true, pureBlackInk: true, mode: 'dark' })
+  assert.ok(res.transparentized > 0, '灰底像素转透明')
+  assert.ok(res.blackened > 0, '灰底上的前景计为纯黑化')
+  const bgI = (0 * w + 0) * 4
+  assert.equal(img.data[bgI + 3], 0, '边缘底色透明')
+  const fgI = (10 * w + 10) * 4
+  assert.deepEqual([img.data[fgI], img.data[fgI + 1], img.data[fgI + 2]], [0, 0, 0], '前景收敛纯黑')
+})
+
 test('removeBackgroundAndSpecks 默认不转透明（向后兼容）', () => {
   const img = makeImage(20, 20, inBox(6, 6, 13, 13), { opaque: true })
   const res = removeBackgroundAndSpecks(img)
