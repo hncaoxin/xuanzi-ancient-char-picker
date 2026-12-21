@@ -5,8 +5,12 @@ import { autoFillHoles, removeSpecks, smoothEdges, detectMode, extractStrokeCurv
 import { toImageData } from '../lib/repairWorkerCore'
 import {
   segModeAt, curvAt, arcSideAt, curveSegmentControls, strokesToSvg,
-  imageStrokesToBoard, boardStrokesToImage,
+  imageStrokesToBoard, boardStrokesToImage, vectorOverlayRect,
 } from '../lib/curveGeometry'
+import {
+  repairEditModeState, capturePreviewUi, previewUiOnRevert, shouldMarkVectorStale,
+  isRepairLibraryItem,
+} from '../lib/repairEditorState'
 
 const PAGE_META = {
   overview: { title: '数据总览', sub: '字库、选票、用户与审计的实时概览', crumb: '总览' },
@@ -84,7 +88,7 @@ const repair = ref({
   dirty: false, tool: 'brush', size: 16,
   // 边缘曲线：外曲线逐笔画，内曲线为笔画内空白；activeStroke 为当前选中笔画下标
   // curveSpace: 'image'=坐标相对导出图；'board'=含 1.25 留白的工作板坐标，导出需减 crop 偏移
-  curves: { strokes: [], dragging: null, selectedAnchor: null, selectedSegment: null, version: 0, draft: null, curveSpace: 'image' },
+  curves: { strokes: [], dragging: null, selectedAnchor: null, selectedAnchors: [], marquee: null, selectedSegment: null, version: 0, draft: null, curveSpace: 'image' },
   activeStroke: 0, showCurves: false, curveSmooth: 3, curveAddMode: false, curveDrawMode: false, curveDrawTarget: 'outer', hideImageForCurve: false,
   maxHoleArea: 64, maxSpeckArea: 8,
   // 修复倍数：默认按图片尺寸自适应（避免 10 倍卡顿），用户可手动选择；
@@ -114,6 +118,11 @@ const repairOriginalUrl = ref('')
 const vectorDataUrl = computed(() => repair.value.vectorText
   ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(repair.value.vectorText)}`
   : '')
+// SVG 使用导出图坐标，必须叠加在工作板里当前图的实际位置，不能写死 -10/+20。
+const vectorOverlayStyle = computed(() => {
+  const r = vectorOverlayRect(repairCrop.value, repairCanvasSize.value, repair.value.zoom)
+  return { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` }
+})
 const vectorStateLabel = computed(() => {
   if (!repair.value.vectorText) return '暂无矢量'
   return repair.value.vectorStale ? '矢量待更新' : '矢量已就绪'
@@ -143,7 +152,7 @@ const FLOAT_STEPS = [
 const floatBar = ref({ x: 16, y: 16, dragging: false, moved: false, pointerId: null, startX: 0, startY: 0, baseX: 0, baseY: 0 })
 const floatStep = ref('')
 const floatPanelOpen = ref(false)
-const floatPreview = ref({ step: '', base: null, applied: false, running: false, timer: 0, token: 0 })
+const floatPreview = ref({ step: '', base: null, applied: false, running: false, timer: 0, token: 0, uiBefore: null })
 const repairToolPanelCollapsed = ref(false)
 const repairToolPanelDocked = ref(true)
 const repairTab = ref('edit')
@@ -180,7 +189,14 @@ function resetFloatPreviewSession() {
   floatPreview.value.base = null
   floatPreview.value.applied = false
   floatPreview.value.running = false
+  floatPreview.value.uiBefore = null
   floatPreview.value.token++
+}
+function applyPreviewUi(snap) {
+  const ui = previewUiOnRevert(snap)
+  repair.value.vectorMode = ui.vectorMode
+  repair.value.tool = ui.tool
+  floatStep.value = ui.floatStep
 }
 function commitFloatPreviewIfApplied() {
   if (floatPreview.value.applied && floatPreview.value.base) {
@@ -223,6 +239,7 @@ function beginFloatPreviewSession(step) {
     floatPreview.value.step = step
     floatPreview.value.base = base
     floatPreview.value.applied = false
+    floatPreview.value.uiBefore = capturePreviewUi(repair.value.vectorMode, repair.value.tool, floatStep.value)
   } else {
     restoreRepairSnapshot(floatPreview.value.base)
     floatPreview.value.applied = false
@@ -267,14 +284,20 @@ async function applyRepairStepResult(step, result, { preview = false } = {}) {
 
   if (step === 'curve') {
     adoptGeneratedCurves(result.strokes)
-    repair.value.tool = 'curve'
+    // activeToolPane 由 floatStep 派生；进入矢量曲线面板必须同时写它的来源。
+    const ui = repairEditModeState('vector', repair.value.tool)
+    repair.value.tool = ui.tool
+    repair.value.vectorMode = 'vector'
+    floatStep.value = ui.floatStep
     repair.value.stepDone = { ...repair.value.stepDone, curve: true }
   } else if (step === 'upscale') {
     // 放大后立即矢量化：生成曲线并进入矢量编辑（推翻旧“放大不自动生成曲线”行为）。
     invalidateCurves()
     regenerateCurvesFromPixels({ silent: true })
-    repair.value.tool = 'curve'
+    const ui = repairEditModeState('vector', repair.value.tool)
+    repair.value.tool = ui.tool
     repair.value.vectorMode = 'vector'
+    floatStep.value = ui.floatStep
     repair.value.stepDone = { ...repair.value.stepDone, upscale: true, curve: repair.value.curves.strokes.length > 0 }
     repair.value.status = preview
       ? '放大预览完成，已自动生成矢量曲线，可直接微调'
@@ -302,7 +325,7 @@ async function applyRepairStepResult(step, result, { preview = false } = {}) {
 async function runFloatStepPreview(step) {
   if (!repair.value.activeId || !repairCtx || repair.value.runningAuto || repair.value.runningStep) return
   if (!REPAIR_STEP_ORDER.includes(step)) return
-  if (bitmapEditingDisabled.value && step !== 'curve' && step !== 'upscale') { repair.value.status = '已进入矢量编辑，请使用曲线工具；如需重建可再次放大或一键修复'; return }
+  if (bitmapEditingDisabled.value && step !== 'curve') { toast('当前处于矢量编辑模式，位图编辑工具不可用，请切换到位图编辑后再操作'); return }
   const base = beginFloatPreviewSession(step)
   if (!base) return
   const token = ++floatPreview.value.token
@@ -315,6 +338,7 @@ async function runFloatStepPreview(step) {
     const st = result.stats || {}
     if (stepNoop(step, st)) {
       restoreRepairSnapshot(base)
+      applyPreviewUi(floatPreview.value.uiBefore)
       floatPreview.value.applied = false
       repair.value.stepDone = { ...repair.value.stepDone, [step]: true }
       repair.value.status = REPAIR_STEP_LABELS[step] + '：当前图已满足要求，无需改动'
@@ -335,6 +359,7 @@ async function runFloatStepPreview(step) {
   } catch (e) {
     if (token !== floatPreview.value.token) return
     restoreRepairSnapshot(base)
+    applyPreviewUi(floatPreview.value.uiBefore)
     floatPreview.value.applied = false
     repair.value.status = REPAIR_STEP_LABELS[step] + '预览失败：' + e.message
     toast(repair.value.status)
@@ -360,7 +385,12 @@ async function runFloatStepExecute(step) {
   await runRepairStepManual(step)
 }
 function revertFloatPreview() {
-  if (floatPreview.value.base) restoreRepairSnapshot(floatPreview.value.base)
+  // 放大预览会临时进入矢量编辑；还原像素时必须同时还原预览前的模式/工具，
+  // 否则会卡在矢量 TAB（矢量层已隐藏、位图工具被禁用）。
+  if (floatPreview.value.base) {
+    restoreRepairSnapshot(floatPreview.value.base)
+    applyPreviewUi(floatPreview.value.uiBefore)
+  }
   resetFloatPreviewSession()
   repair.value.status = '已还原本步预览'
   toast(repair.value.status)
@@ -642,7 +672,7 @@ const curveEditable = computed(() => repair.value.tool === 'curve')
 // 七个工具彼此独立：放大后仍可执行灰度/反相/去背/补笔/擦除等位图步骤。
 // 矢量单一轨制：一旦存在矢量曲线/矢量文本（或已矢量化），位图微调工具禁用；放大/一键修复/曲线仍可用。
 const vectorized = computed(() => !!repair.value.curves.strokes.length || !!repair.value.vectorText)
-const bitmapEditingDisabled = computed(() => vectorized.value)
+const bitmapEditingDisabled = computed(() => repair.value.vectorMode === 'vector')
 const arcToggleLabel = computed(() => {
   const sel = repair.value.curves.selectedSegment
   if (!sel) return '翻弧'
@@ -1089,6 +1119,8 @@ async function loadRepairImages(p) {
 function findRepairItem(id) {
   return repair.value.items.find(x => x.id === id) || null
 }
+// 仅已生成修复版本的条目才可“移出修复字库”；基础库条目保持原行为。
+const selectedIsRepairItem = computed(() => isRepairLibraryItem(repair.value.active))
 function releaseOriginalUrl() {
   if (originalObjectUrl) { URL.revokeObjectURL(originalObjectUrl); originalObjectUrl = '' }
   repairOriginalUrl.value = ''
@@ -1100,6 +1132,7 @@ function captureVectorSnapshot() {
   return {
     strokes: JSON.parse(JSON.stringify(repair.value.curves.strokes || [])),
     selectedAnchor: repair.value.curves.selectedAnchor ? { ...repair.value.curves.selectedAnchor } : null,
+    selectedAnchors: Array.isArray(repair.value.curves.selectedAnchors) ? repair.value.curves.selectedAnchors.map(a => ({ ...a })) : [],
     selectedSegment: repair.value.curves.selectedSegment ? { ...repair.value.curves.selectedSegment } : null,
     activeStroke: repair.value.activeStroke,
     curveSpace: repair.value.curves.curveSpace,
@@ -1111,6 +1144,7 @@ function restoreVectorSnapshot(snap) {
   if (!snap) return
   repair.value.curves.strokes = JSON.parse(JSON.stringify(snap.strokes || []))
   repair.value.curves.selectedAnchor = snap.selectedAnchor ? { ...snap.selectedAnchor } : null
+  repair.value.curves.selectedAnchors = Array.isArray(snap.selectedAnchors) ? snap.selectedAnchors.map(a => ({ ...a })) : (snap.selectedAnchor ? [{ ...snap.selectedAnchor }] : [])
   repair.value.curves.selectedSegment = snap.selectedSegment ? { ...snap.selectedSegment } : null
   repair.value.activeStroke = snap.activeStroke || 0
   repair.value.curves.curveSpace = snap.curveSpace || 'image'
@@ -1213,13 +1247,14 @@ function adoptGeneratedCurves(strokes, { preserveActiveStroke = false } = {}) {
   repair.value.curves.curveSpace = 'board'
   repair.value.curves.dragging = null
   repair.value.curves.selectedAnchor = null
+  repair.value.curves.selectedAnchors = []
   repair.value.curves.selectedSegment = null
   repair.value.activeStroke = preserveActiveStroke
     ? Math.min(prevActive, Math.max(0, boardStrokes.length - 1)) : 0
   repair.value.showCurves = boardStrokes.length > 0
   repair.value.dirty = true
   serializeRepairVectorFromCurves()
-  bumpCurveVersion()
+  bumpCurveVersion({ keepVectorFresh: true })
   return boardStrokes
 }
 // 像素编辑后曲线会失效；保存时按当前像素重新提取，保证落库矢量与落库位图一致。
@@ -1233,6 +1268,7 @@ function buildRepairVectorFromPixels() {
   const data = extractStrokeCurves(img, {
     mode: repair.value.mode, epsilon: 1.0,
     minHoleArea: 16, smooth: repair.value.curveSmooth,
+    scale: Math.max(1, Number(repair.value.appliedScale) || 1),
   })
   const strokes = data.strokes || []
   if (!strokes.length) { clearRepairVector(); return '' }
@@ -1251,10 +1287,22 @@ function scheduleRepairVectorSync() {
     serializeRepairVectorFromCurves()
   }, 300)
 }
+function switchRepairEditMode(mode) {
+  if (mode === 'vector' && !repair.value.vectorText) {
+    toast(repair.value.vectorStale ? '位图已修改，请先重新生成矢量' : '尚未生成矢量曲线')
+    return
+  }
+  // activeToolPane 是 computed，只能写它的来源 floatStep；直接写 .value 会静默失败。
+  const next = repairEditModeState(mode, repair.value.tool)
+  repair.value.vectorMode = mode === 'vector' ? 'vector' : 'raster'
+  repair.value.tool = next.tool
+  floatStep.value = next.floatStep
+  repair.value.curves.dragging = null
+  if (mode !== 'vector') repair.value.curves.marquee = null
+  drawRepairCurves()
+}
 function toggleRepairVectorMode() {
-  if (!repair.value.vectorText) { toast('暂无矢量，请先生成曲线或打开已保存的矢量图'); return }
-  if (repair.value.vectorStale) { toast('矢量待更新，保存时自动刷新或重新生成曲线'); return }
-  repair.value.vectorMode = repair.value.vectorMode === 'vector' ? 'raster' : 'vector'
+  switchRepairEditMode(repair.value.vectorMode === 'vector' ? 'raster' : 'vector')
 }
 function downloadRepairVector() {
   if (!repair.value.vectorText || repair.value.vectorStale) {
@@ -1279,6 +1327,7 @@ function invalidateCurves(message) {
   repair.value.curves.strokes = []
   repair.value.curves.dragging = null
   repair.value.curves.selectedAnchor = null
+  repair.value.curves.selectedAnchors = []
   repair.value.curves.selectedSegment = null
   repair.value.activeStroke = 0
   repair.value.showCurves = false
@@ -1540,16 +1589,22 @@ function canvasPoint(ev) {
     y: (ev.clientY - rect.top) * repairCanvas.height / Math.max(1, rect.height),
   }
 }
-// ---- 边缘曲线：外曲线逐笔画，内曲线为笔画内空白（飞白/留白） ----
+// ---- edge curves overlay ----
+const CURVE_OVERLAY_PAD = 10 // CSS px padding so edge anchors/handles are not clipped
+const CURVE_OVERLAY_MAX_PX = 4096 // cap backing store to avoid lag at high zoom
 function curveOverlayMetrics() {
   if (!repairCanvas) return null
   const z = repair.value.zoom || 1
   const dpr = window.devicePixelRatio || 1
   const cssW = Math.max(1, Math.round(repairCanvas.width * z))
   const cssH = Math.max(1, Math.round(repairCanvas.height * z))
-  const pxW = Math.max(1, Math.round(cssW * dpr))
-  const pxH = Math.max(1, Math.round(cssH * dpr))
-  return { z, dpr, cssW, cssH, pxW, pxH }
+  const pad = CURVE_OVERLAY_PAD
+  let renderDpr = dpr
+  const maxDim = Math.max(cssW + pad * 2, cssH + pad * 2)
+  if (maxDim * renderDpr > CURVE_OVERLAY_MAX_PX) renderDpr = CURVE_OVERLAY_MAX_PX / maxDim
+  const pxW = Math.max(1, Math.round((cssW + pad * 2) * renderDpr))
+  const pxH = Math.max(1, Math.round((cssH + pad * 2) * renderDpr))
+  return { z, dpr: renderDpr, cssW, cssH, pxW, pxH, pad }
 }
 function syncCurveCanvas() {
   const overlay = repairCurveEl.value
@@ -1558,8 +1613,10 @@ function syncCurveCanvas() {
   if (!m) return
   overlay.width = m.pxW
   overlay.height = m.pxH
-  overlay.style.width = m.cssW + 'px'
-  overlay.style.height = m.cssH + 'px'
+  overlay.style.width = (m.cssW + m.pad * 2) + 'px'
+  overlay.style.height = (m.cssH + m.pad * 2) + 'px'
+  overlay.style.left = (-m.pad) + 'px'
+  overlay.style.top = (-m.pad) + 'px'
   repairCurveCanvas = overlay
   repairCurveCtx = overlay.getContext('2d')
 }
@@ -1609,6 +1666,45 @@ function curveHandleInfo(s, type, hi, anchorIndex) {
   }
 }
 
+
+function anchorKey(type, hi, index) { return type === 'outer' ? `o-${index}` : `h-${hi}-${index}` }
+function parseAnchorKey(key) {
+  const [kind, a, b] = String(key || '').split('-')
+  if (kind === 'o') return { type: 'outer', hi: -1, index: Number(a) }
+  if (kind === 'h') return { type: 'hole', hi: Number(a), index: Number(b) }
+  return null
+}
+function setSelectedAnchor(sel, { append = false } = {}) {
+  if (!sel) {
+    repair.value.curves.selectedAnchor = null
+    repair.value.curves.selectedAnchors = []
+    return
+  }
+  const one = { stroke: sel.stroke, key: sel.key }
+  const list = Array.isArray(repair.value.curves.selectedAnchors) ? repair.value.curves.selectedAnchors.slice() : []
+  if (append) {
+    const idx = list.findIndex(x => x && x.stroke === one.stroke && x.key === one.key)
+    if (idx >= 0) list.splice(idx, 1)
+    else list.push(one)
+    repair.value.curves.selectedAnchors = list
+    repair.value.curves.selectedAnchor = list.length ? list[list.length - 1] : null
+  } else {
+    repair.value.curves.selectedAnchor = one
+    repair.value.curves.selectedAnchors = [one]
+  }
+}
+function isAnchorSelected(stroke, key) {
+  const list = repair.value.curves.selectedAnchors || []
+  if (list.length) return list.some(x => x && x.stroke === stroke && x.key === key)
+  const sel = repair.value.curves.selectedAnchor
+  return !!(sel && sel.stroke === stroke && sel.key === key)
+}
+function selectedAnchorsForStroke(strokeIdx) {
+  const list = (repair.value.curves.selectedAnchors && repair.value.curves.selectedAnchors.length)
+    ? repair.value.curves.selectedAnchors
+    : (repair.value.curves.selectedAnchor ? [repair.value.curves.selectedAnchor] : [])
+  return list.filter(x => x && x.stroke === strokeIdx).map(x => ({ ...x, ...parseAnchorKey(x.key) })).filter(x => x.type)
+}
 function hitCurveHandle(p) {
   const s = activeCurve.value
   if (!s || !repair.value.showCurves || !curveEditable.value) return null
@@ -2006,10 +2102,20 @@ function drawSelectedCurveSegment(ctx, s, sel, smooth, scale) {
 }
 
 // 曲线约束在补笔/擦除时是逐像素调用：采样多边形必须缓存，不能在热路径里反复重建。
+// Curve constraint is called per-pixel in paint/erase hot path; cache sampled polygons.
 const curvePolyCache = new WeakMap()
-function bumpCurveVersion() {
+let _curveDragActive = false
+let _curveDrawRaf = 0
+function scheduleDrawRepairCurves() {
+  if (_curveDrawRaf) return
+  _curveDrawRaf = requestAnimationFrame(() => { _curveDrawRaf = 0; drawRepairCurves() })
+}
+function bumpCurveVersion(opts = {}) {
   repair.value.curves.version = (repair.value.curves.version || 0) + 1
-  scheduleRepairVectorSync()
+  // Curve geometry changed => existing SVG no longer matches pixels. Hide stale overlay immediately.
+  // 自动生成曲线会先重新序列化再 bump，此时必须保留“矢量已就绪”状态。
+  if (shouldMarkVectorStale(opts)) markRepairVectorStale()
+  if (!opts.skipVectorSync && !_curveDragActive) scheduleRepairVectorSync()
 }
 function polyBBox(pts) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
@@ -2044,16 +2150,20 @@ function drawRepairCurves() {
   if (!ctx || !repairCurveCanvas) return
   const m = curveOverlayMetrics()
   if (!m) return
-  // 确保 overlay 分辨率匹配当前缩放/DPR，避免马赛克
+  // ensure overlay resolution matches zoom/DPR; cap backing store to avoid lag at high zoom
   if (repairCurveCanvas.width !== m.pxW || repairCurveCanvas.height !== m.pxH) {
     repairCurveCanvas.width = m.pxW
     repairCurveCanvas.height = m.pxH
-    repairCurveCanvas.style.width = m.cssW + 'px'
-    repairCurveCanvas.style.height = m.cssH + 'px'
+    repairCurveCanvas.style.width = (m.cssW + m.pad * 2) + 'px'
+    repairCurveCanvas.style.height = (m.cssH + m.pad * 2) + 'px'
+    repairCurveCanvas.style.left = (-m.pad) + 'px'
+    repairCurveCanvas.style.top = (-m.pad) + 'px'
   }
   const scale = m.dpr * m.z
-  ctx.setTransform(scale, 0, 0, scale, 0, 0)
-  ctx.clearRect(0, 0, repairCanvas.width, repairCanvas.height)
+  const ox = m.pad * m.dpr
+  const oy = m.pad * m.dpr
+  ctx.setTransform(scale, 0, 0, scale, ox, oy)
+  ctx.clearRect(-m.pad / m.z, -m.pad / m.z, (m.cssW + m.pad * 2) / m.z, (m.cssH + m.pad * 2) / m.z)
   const draft = repair.value.curves.draft
   if (!repair.value.showCurves && !draft) { ctx.setTransform(1, 0, 0, 1, 0, 0); return }
   const strokes = repair.value.curves.strokes
@@ -2076,18 +2186,19 @@ function drawRepairCurves() {
       drawSelectedCurveSegment(ctx, s, selSeg, sm, scale)
     }
     if (active && curveEditable.value) {
-      const rr = 5.2 / scale
+      const rr = 6.8 / scale
       const drawPt = (pt, color, key) => {
-        const selected = sel && sel.stroke === idx && sel.key === key
-        // anchor point sits on the curve
-        ctx.beginPath(); ctx.arc(pt[0], pt[1], selected ? rr * 1.5 : rr, 0, Math.PI * 2)
+        const selected = isAnchorSelected(idx, key)
+        const primary = sel && sel.stroke === idx && sel.key === key
+        // anchor point sits on the curve (larger for visibility)
+        ctx.beginPath(); ctx.arc(pt[0], pt[1], primary ? rr * 1.8 : (selected ? rr * 1.45 : rr * 1.2), 0, Math.PI * 2)
         ctx.fillStyle = color
         ctx.fill()
-        ctx.strokeStyle = selected ? '#111' : 'rgba(255,255,255,.96)'
-        ctx.lineWidth = 1.6 / scale
+        ctx.strokeStyle = primary ? '#111' : (selected ? '#2a2a2a' : 'rgba(255,255,255,.96)')
+        ctx.lineWidth = (primary ? 2.2 : 1.8) / scale
         ctx.stroke()
-        // Photoshop-like handles for selected anchor: two sides adjustable independently, default linked.
-        if (selected) {
+        // Handles shown only for primary selected anchor.
+        if (primary) {
           const type = key.startsWith('o-') ? 'outer' : 'hole'
           const hi = type === 'outer' ? -1 : Number(key.split('-')[1])
           const anchorIndex = type === 'outer' ? Number(key.split('-')[1]) : Number(key.split('-')[2])
@@ -2103,9 +2214,9 @@ function drawRepairCurves() {
               ctx.strokeStyle = 'rgba(17,17,17,.45)'
               ctx.lineWidth = 1 / scale
               ctx.stroke()
-              // handle same size as anchor
+              // handle point
               ctx.beginPath()
-              ctx.arc(h.x, h.y, rr, 0, Math.PI * 2)
+              ctx.arc(h.x, h.y, rr * 0.95, 0, Math.PI * 2)
               ctx.fillStyle = '#fff'
               ctx.fill()
               ctx.strokeStyle = color
@@ -2190,11 +2301,13 @@ function generateCurves() {
     repairCrop.value.x, repairCrop.value.y,
     repairCanvasSize.value.w, repairCanvasSize.value.h)
   // 基于当前导出图像（已放大后的实际像素）生成，确保与放大结果对齐；锚点只取像素边缘顶点。
+  // 传入累计放大倍数，让锚点数量/波峰波谷不随分辨率膨胀。
   const data = extractStrokeCurves(img, {
     mode: repair.value.mode,
     epsilon: 1.0,
     minHoleArea: 16,
     smooth: repair.value.curveSmooth,
+    scale: Math.max(1, Number(repair.value.appliedScale) || 1),
   })
   const strokes = adoptGeneratedCurves(data.strokes)
   syncCurveCanvas()
@@ -2263,6 +2376,7 @@ function switchStroke(delta) {
   if (!n) return
   repair.value.activeStroke = (repair.value.activeStroke + delta + n) % n
   repair.value.curves.selectedAnchor = null
+  repair.value.curves.selectedAnchors = []
   repair.value.curves.selectedSegment = null
   drawRepairCurves()
   repair.value.status = `已切换到第 ${repair.value.activeStroke + 1}/${n} 笔`
@@ -2293,8 +2407,8 @@ function hitCurveAnchor(p) {
   const s = activeCurve.value
   if (!s || !repair.value.showCurves || !curveEditable.value) return null
   const zoom = repair.value.zoom || 1
-  // Keep small so short segments remain selectable. (image-px; does not grow when zoomed in)
-  const tol = Math.max(2.5, 4 / Math.max(0.5, Math.min(zoom, 8)))
+  // Larger hit area to match bigger visible anchors; still limited so segments stay selectable.
+  const tol = Math.max(3.5, 6.5 / Math.max(0.5, Math.min(zoom, 12)))
   const lists = [{ pts: s.outer, type: 'outer', i: -1, keyPrefix: 'o' }, ...(s.holes || []).map((h, hi) => ({ pts: h, type: 'hole', i: hi, keyPrefix: `h-${hi}` }))]
   let best = null
   for (const list of lists) {
@@ -2427,45 +2541,51 @@ function addCurveAnchor(hit) {
   }
   bumpCurveVersion()
   const keyPrefix = hit.type === 'outer' ? 'o' : `h-${hit.hi}`
-  repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: `${keyPrefix}-${newIdx}` }
+  setSelectedAnchor({ stroke: repair.value.activeStroke, key: `${keyPrefix}-${newIdx}` })
   repair.value.curves.selectedSegment = null
   drawRepairCurves()
   repair.value.status = '已新增锚点（保持曲线形状，可拖动调整）'
 }
 
 function deleteSelectedAnchor() {
-  const sel = repair.value.curves.selectedAnchor
   const s = activeCurve.value
-  if (!sel || !s || sel.stroke !== repair.value.activeStroke) { toast('请先点击选择一个锚点'); return }
-  const [kind, idxStr, subStr] = String(sel.key).split('-')
-  if (kind === 'o') {
-    const idx = Number(idxStr)
-    if (s.outer.length <= 4) { toast('外曲线至少保留 4 个锚点'); return }
-    // PS-style: deleting an anchor preserves neighboring curve shape as much as possible.
-    materializeHandles(s, 'outer', -1, (idx - 1 + s.outer.length) % s.outer.length)
-    materializeHandles(s, 'outer', -1, (idx + 1) % s.outer.length)
-    s.outer.splice(idx, 1)
-    deleteArcAt(s, 'outer', -1, idx)
-    deleteSegModeAt(s, 'outer', -1, idx)
-    deleteSegCurvAt(s, 'outer', -1, idx)
-  } else if (kind === 'h') {
-    const hi = Number(idxStr)
-    const idx = Number(subStr)
-    const hole = s.holes[hi]
-    if (!hole) return
-    if (hole.length <= 3) { toast('内曲线至少保留 3 个锚点'); return }
-    materializeHandles(s, 'hole', hi, (idx - 1 + hole.length) % hole.length)
-    materializeHandles(s, 'hole', hi, (idx + 1) % hole.length)
-    hole.splice(idx, 1)
-    deleteArcAt(s, 'hole', hi, idx)
-    deleteSegModeAt(s, 'hole', hi, idx)
-    deleteSegCurvAt(s, 'hole', hi, idx)
-  } else return
+  const sels = selectedAnchorsForStroke(repair.value.activeStroke)
+  if (!sels.length || !s) { toast('请先选择要删除的锚点'); return }
+  snapshotVector()
+  // Group by contour, delete from highest index to lowest to keep indices valid.
+  const groups = new Map()
+  for (const sel of sels) {
+    const k = sel.type === 'outer' ? 'outer' : `hole:${sel.hi}`
+    if (!groups.has(k)) groups.set(k, { type: sel.type, hi: sel.hi, idxs: [] })
+    groups.get(k).idxs.push(sel.index)
+  }
+  let deleted = 0
+  for (const g of groups.values()) {
+    const idxs = Array.from(new Set(g.idxs.filter(n => Number.isFinite(n)))).sort((a,b)=>b-a)
+    const pts = g.type === 'outer' ? s.outer : s.holes?.[g.hi]
+    if (!pts) continue
+    const minKeep = g.type === 'outer' ? 4 : 3
+    for (const idx of idxs) {
+      if (idx < 0 || idx >= pts.length) continue
+      if (pts.length <= minKeep) continue
+      materializeHandles(s, g.type, g.hi, (idx - 1 + pts.length) % pts.length)
+      materializeHandles(s, g.type, g.hi, (idx + 1) % pts.length)
+      pts.splice(idx, 1)
+      deleteArcAt(s, g.type, g.hi, idx)
+      deleteSegModeAt(s, g.type, g.hi, idx)
+      deleteSegCurvAt(s, g.type, g.hi, idx)
+      deleted++
+    }
+  }
+  if (!deleted) { toast('未删除任何锚点，删除后曲线仍需保持有效'); return }
+  markRepairVectorStale()
   bumpCurveVersion()
   repair.value.curves.selectedAnchor = null
+  repair.value.curves.selectedAnchors = []
   repair.value.curves.selectedSegment = null
+  repair.value.dirty = true
   drawRepairCurves()
-  repair.value.status = '已删除锚点'
+  repair.value.status = deleted > 1 ? `已删除 ${deleted} 个锚点` : '已删除锚点'
 }
 function toggleSegmentArc() {
   if (!curveEditable.value) { toast('请先切换到“曲线”工具'); return }
@@ -2504,6 +2624,7 @@ function startCurveDraft(p) {
     moved: false,
   }
   repair.value.curves.selectedAnchor = null
+  repair.value.curves.selectedAnchors = []
   repair.value.curves.selectedSegment = null
   repair.value.status = repair.value.curves.draft.target === 'hole'
     ? '手动画线（内孔）：继续单击添加锚点，拖拽可拉出手柄；点起点/回车闭合，Esc 取消'
@@ -2556,7 +2677,7 @@ function commitCurveDraft() {
     s.segCurv.holes.push(pts.map(() => 1))
     s.handles.holes.push(handles)
     repair.value.curves.selectedSegment = null
-    repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: `h-${s.holes.length - 1}-0` }
+    setSelectedAnchor({ stroke: repair.value.activeStroke, key: `h-${s.holes.length - 1}-0` })
     repair.value.status = `已手动添加内孔（${pts.length} 个锚点）`
   } else {
     const stroke = { outer: pts, holes: [], arcs: { outer: pts.map(() => 1), holes: [] }, segModes: { outer: pts.map(() => 'curve'), holes: [] }, segCurv: { outer: pts.map(() => 1), holes: [] }, handles: { outer: handles, holes: [] } }
@@ -2564,7 +2685,7 @@ function commitCurveDraft() {
     repair.value.curves.strokes.push(stroke)
     repair.value.activeStroke = repair.value.curves.strokes.length - 1
     repair.value.showCurves = true
-    repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: 'o-0' }
+    setSelectedAnchor({ stroke: repair.value.activeStroke, key: 'o-0' })
     repair.value.curves.selectedSegment = null
     repair.value.status = `已手动创建外轮廓（${pts.length} 个锚点）`
   }
@@ -2687,7 +2808,7 @@ function onRepairPointerDown(ev) {
       moved: false,
     }
     setHandle(cs, handleHit.type, handleHit.hi, handleHit.anchorIndex, { mode: linked ? 'smooth' : 'corner' })
-    repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: handleHit.type === 'outer' ? `o-${handleHit.anchorIndex}` : `h-${handleHit.hi}-${handleHit.anchorIndex}` }
+    setSelectedAnchor({ stroke: repair.value.activeStroke, key: handleHit.type === 'outer' ? `o-${handleHit.anchorIndex}` : `h-${handleHit.hi}-${handleHit.anchorIndex}` })
     repair.value.curves.selectedSegment = null
     repair.value.status = linked
       ? '拖动手柄：两侧联动（平滑点），按住 Alt 可单独调整一侧'
@@ -2699,24 +2820,21 @@ function onRepairPointerDown(ev) {
   const anchor = (!repair.value.curveDrawMode) ? hitCurveAnchor(p) : null
   const segHit = (curveEditable.value && !repair.value.curveAddMode && !repair.value.curveDrawMode && ev.detail < 2) ? hitCurveSegment(p) : null
   // Prefer segment selection over anchor when a segment is hit.
-  // Short segments were unselectable because anchor radius covered the whole segment (even zoomed in).
   const zoom = repair.value.zoom || 1
   let useAnchor = false
   if (anchor && !segHit) {
     useAnchor = true
   } else if (anchor && segHit) {
     const u = typeof segHit.u === 'number' ? segHit.u : 0.5
-    const anchorPx = Math.max(2.5, 4 / Math.max(0.5, zoom)) // image-px radius around endpoint
+    const anchorPx = Math.max(3.2, 5.5 / Math.max(0.5, zoom))
     const veryCloseAnchor = anchor.d <= anchorPx
     const nearEnd = u < 0.12 || u > 0.88
-    // If we hit a segment, only prefer anchor when truly at an endpoint.
     useAnchor = nearEnd && veryCloseAnchor
   }
   if (useAnchor) {
-    // 加点模式下：点击锚点视为选中，不拖拽
     if (repair.value.curveAddMode) {
       ev.preventDefault()
-      repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
+      setSelectedAnchor({ stroke: repair.value.activeStroke, key: anchor.key }, { append: !!(ev.shiftKey || ev.ctrlKey || ev.metaKey) })
       repair.value.curves.selectedSegment = null
       drawRepairCurves()
       return
@@ -2724,7 +2842,6 @@ function onRepairPointerDown(ev) {
     ev.preventDefault()
     const cs = activeCurve.value
     ensureHandles(cs)
-    // Photoshop Convert Point (Alt): click smooth anchor => retract handles (corner); drag from anchor => pull out symmetric handles.
     if (ev.altKey) {
       materializeHandles(cs, anchor.type, anchor.i, anchor.anchor)
       const curH = getHandle(cs, anchor.type, anchor.i, anchor.anchor)
@@ -2735,32 +2852,65 @@ function onRepairPointerDown(ev) {
         wasSmooth: curH.mode !== 'corner' && !!(curH.in || curH.out),
         moved: false, dirtied: false,
       }
-      repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
+      _curveDragActive = false
+      setSelectedAnchor({ stroke: repair.value.activeStroke, key: anchor.key })
       repair.value.curves.selectedSegment = null
-      repair.value.status = 'Alt：拖动可拉出/调整锚点手柄（转换点），点击平滑点可收回手柄变角点'
+      repair.value.status = 'Alt拖动转尖角/平滑切换，松手后按新类型生成曲线'
       try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
       return
     }
-    // Double-click anchor toggles corner/smooth (Curvature-like convenience).
     if (ev.detail >= 2) {
       snapshotVector();
       const mode = toggleAnchorCornerSmooth(cs, anchor.type, anchor.i, anchor.anchor)
-      bumpCurveVersion(); repair.value.dirty = true
-      repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
+      markRepairVectorStale(); bumpCurveVersion(); repair.value.dirty = true
+      setSelectedAnchor({ stroke: repair.value.activeStroke, key: anchor.key })
       repair.value.curves.selectedSegment = null
       drawRepairCurves()
-      repair.value.status = mode === 'smooth' ? '锚点已转为平滑点（两侧手柄联动）' : '锚点已转为角点（两侧手柄可独立）'
+      repair.value.status = mode === 'smooth' ? '已转换为平滑锚点' : '已转换为尖角锚点'
       return
     }
-    repair.value.curves.dragging = { ...anchor, kind: 'anchor', startX: anchor.pts[anchor.anchor][0], startY: anchor.pts[anchor.anchor][1] }
-    repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
+    const additive = !!(ev.shiftKey || ev.ctrlKey || ev.metaKey)
+    if (additive) {
+      setSelectedAnchor({ stroke: repair.value.activeStroke, key: anchor.key }, { append: true })
+      repair.value.curves.selectedSegment = null
+      drawRepairCurves()
+      return
+    }
+    // keep multi-selection when dragging an already-selected anchor
+    const already = isAnchorSelected(repair.value.activeStroke, anchor.key)
+    if (!already) {
+      setSelectedAnchor({ stroke: repair.value.activeStroke, key: anchor.key })
+    } else {
+      // ensure primary points to clicked one but keep list
+      const list = selectedAnchorsForStroke(repair.value.activeStroke)
+      repair.value.curves.selectedAnchor = { stroke: repair.value.activeStroke, key: anchor.key }
+      repair.value.curves.selectedAnchors = list.map(x => ({ stroke: repair.value.activeStroke, key: anchorKey(x.type,x.hi,x.index) }))
+    }
+    const group = selectedAnchorsForStroke(repair.value.activeStroke).map(sel => {
+      const pts = sel.type === 'outer' ? cs.outer : cs.holes?.[sel.hi]
+      const pt = pts?.[sel.index]
+      return pt ? { ...sel, orig: [pt[0], pt[1]], ptsRefType: sel.type, ptsRefHi: sel.hi } : null
+    }).filter(Boolean)
+    repair.value.curves.dragging = { ...anchor, kind: 'anchor', startX: p.x, startY: p.y, origX: anchor.pts[anchor.anchor][0], origY: anchor.pts[anchor.anchor][1], dirtied: false, moved: false, group }
+    _curveDragActive = false
     repair.value.curves.selectedSegment = null
     drawRepairCurves()
-    repair.value.status = '已选中锚点：拖动移动；拖动手柄调曲率（默认联动，Alt 单侧）；Alt+拖动锚点可拉出手柄'
+    repair.value.status = group.length > 1 ? `已选中 ${group.length} 个锚点，拖动可整体移动，按 Delete 批量删除` : '单击可选中锚点，Shift/Ctrl 多选后按 Delete 删除'
     try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
     return
   }
-  // 单击线段只选中，不落笔也不加点；双击或加点模式才插入锚点。
+  // Empty area in curve edit mode: start marquee multi-select (Shift/Ctrl appends on pointer up)
+  if (curveEditable.value && !repair.value.curveAddMode && !repair.value.curveDrawMode && !segHit && !anchor && !handleHit) {
+    ev.preventDefault()
+    repair.value.curves.dragging = { kind: 'marquee', startX: p.x, startY: p.y, additive: !!(ev.shiftKey || ev.ctrlKey || ev.metaKey), moved: false }
+    repair.value.curves.marquee = { active: true, x0: p.x, y0: p.y, x1: p.x, y1: p.y }
+    if (!(ev.shiftKey || ev.ctrlKey || ev.metaKey)) { repair.value.curves.selectedAnchor = null; repair.value.curves.selectedAnchors = [] }
+    repair.value.curves.selectedSegment = null
+    drawRepairCurves()
+    try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+    return
+  }
+
   if (segHit) {
     const seg = segHit
     ev.preventDefault()
@@ -2860,11 +3010,17 @@ function onRepairPointerMove(ev) {
   }
   if (draft && repair.value.curveDrawMode) {
     draft.pointer = [p.x, p.y]
-    drawRepairCurves()
+    scheduleDrawRepairCurves()
   }
   const drag = repair.value.curves.dragging
   if (drag) {
     ev.preventDefault()
+    if (drag.kind === 'marquee') {
+      repair.value.curves.marquee = { ...(repair.value.curves.marquee || {}), active: true, x0: drag.startX, y0: drag.startY, x1: p.x, y1: p.y }
+      drag.moved = Math.hypot(p.x - drag.startX, p.y - drag.startY) > 2
+      scheduleDrawRepairCurves()
+      return
+    }
     const cs = activeCurve.value
     if (cs) {
       if (drag.kind === 'handle') {
@@ -2904,27 +3060,27 @@ function onRepairPointerMove(ev) {
             patch.out = { x: other.x - drag.ax, y: other.y - drag.ay }
           }
         }
-        if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true }
+        if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; markRepairVectorStale(); }
         setHandle(cs, drag.type, drag.hi, drag.anchorIndex, patch)
         if (Math.hypot((p.x - drag.ax) - (drag.startHx - drag.ax), (p.y - drag.ay) - (drag.startHy - drag.ay)) > 0.5) drag.moved = true
-        bumpCurveVersion()
-        drawRepairCurves()
+        bumpCurveVersion({ skipVectorSync: true })
+        scheduleDrawRepairCurves()
       } else if (drag.kind === 'anchorConvert') {
         // PS Convert Point: drag from anchor to pull out symmetric handles; Alt+click (no drag) handled on pointerup.
         const dx = p.x - drag.ax
         const dy = p.y - drag.ay
         if (Math.hypot(dx, dy) > 1.2) {
-          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true }
+          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; markRepairVectorStale(); }
           drag.moved = true
           setHandle(cs, drag.type, drag.i, drag.anchor, { mode: 'smooth', in: { x: -dx, y: -dy }, out: { x: dx, y: dy } })
-          bumpCurveVersion(); drawRepairCurves()
+          bumpCurveVersion({ skipVectorSync: true }); scheduleDrawRepairCurves()
         }
       } else if (drag.kind === 'segmentShape') {
         // PS-like Direct Selection segment reshape: move the two handles of this segment only.
         const dx = p.x - drag.startPx
         const dy = p.y - drag.startPy
         if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) {
-          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true }
+          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; markRepairVectorStale(); }
           drag.moved = true
           const aPatch = { mode: drag.modeA || 'corner', out: { x: (drag.startAOut?.x || 0) + dx, y: (drag.startAOut?.y || 0) + dy } }
           const bPatch = { mode: drag.modeB || 'corner', in: { x: (drag.startBIn?.x || 0) + dx, y: (drag.startBIn?.y || 0) + dy } }
@@ -2933,7 +3089,7 @@ function onRepairPointerMove(ev) {
           if (drag.startBOut) bPatch.out = { ...drag.startBOut }
           setHandle(cs, drag.type, drag.hi, drag.aIdx, aPatch)
           setHandle(cs, drag.type, drag.hi, drag.bIdx, bPatch)
-          bumpCurveVersion(); drawRepairCurves()
+          bumpCurveVersion({ skipVectorSync: true }); scheduleDrawRepairCurves()
         }
       } else if (drag.kind === 'segment') {
         // signed distance from pointer to chord (positive = body/outward side)
@@ -2949,30 +3105,38 @@ function onRepairPointerMove(ev) {
         const next = Math.max(0.2, Math.min(3, Math.round(raw * 100) / 100))
         const prev = curvAt(curveCurvs(cs, drag.type, drag.hi), drag.seg)
         if (Math.abs(prev - next) > 0.001) {
-          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true }
+          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; markRepairVectorStale(); }
           setSegCurvAt(cs, drag.type, drag.hi, drag.seg, next)
           drag.moved = true
-          bumpCurveVersion()
-          drawRepairCurves()
+          bumpCurveVersion({ skipVectorSync: true })
+          scheduleDrawRepairCurves()
         } else if (Math.abs(signedDist - (drag.start || 0)) > 1.5) {
           drag.moved = true
         }
       } else {
-        const pts = drag.type === 'outer' ? cs.outer : cs.holes[drag.i]
-        if (pts && pts[drag.anchor]) {
-          let nx = p.x, ny = p.y
-          if (ev.shiftKey && drag.startX != null) {
-            const dx = nx - drag.startX, dy = ny - drag.startY
-            const ang = Math.atan2(dy, dx)
-            const snap = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4)
-            const len = Math.hypot(dx, dy)
-            nx = drag.startX + Math.cos(snap) * len
-            ny = drag.startY + Math.sin(snap) * len
+        // Move selected anchor(s). Supports marquee multi-select drag.
+        let nx = p.x, ny = p.y
+        if (ev.shiftKey && drag.startX != null) {
+          const dx = nx - drag.startX, dy = ny - drag.startY
+          const ang = Math.atan2(dy, dx)
+          const snap = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4)
+          const len = Math.hypot(dx, dy)
+          nx = drag.startX + Math.cos(snap) * len
+          ny = drag.startY + Math.sin(snap) * len
+        }
+        const dx = nx - drag.startX
+        const dy = ny - drag.startY
+        if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; markRepairVectorStale(); }
+          const group = (Array.isArray(drag.group) && drag.group.length) ? drag.group : [{ type: drag.type, hi: drag.i, index: drag.anchor, orig: [drag.origX, drag.origY] }]
+          for (const g of group) {
+            const pts = g.type === 'outer' ? cs.outer : cs.holes?.[g.hi]
+            if (!pts || !pts[g.index] || !g.orig) continue
+            pts[g.index] = [g.orig[0] + dx, g.orig[1] + dy]
           }
-          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true }
-          pts[drag.anchor] = [nx, ny]
-          bumpCurveVersion()
-          drawRepairCurves()
+          drag.moved = true
+          bumpCurveVersion({ skipVectorSync: true })
+          scheduleDrawRepairCurves()
         }
       }
     }
@@ -3001,7 +3165,37 @@ function onRepairPointerUp(ev) {
   if (repair.value.curves.dragging) {
     const dragEnd = repair.value.curves.dragging
     repair.value.curves.dragging = null
+    _curveDragActive = false
     try { repairCanvas.releasePointerCapture?.(ev.pointerId) } catch { /* ignore */ }
+    if (dragEnd.kind === 'marquee') {
+      const m = repair.value.curves.marquee
+      repair.value.curves.marquee = null
+      if (dragEnd.moved && m) {
+        const x0 = Math.min(m.x0, m.x1), x1 = Math.max(m.x0, m.x1)
+        const y0 = Math.min(m.y0, m.y1), y1 = Math.max(m.y0, m.y1)
+        const s = activeCurve.value
+        const picked = []
+        const pushPts = (pts, type, hi) => {
+          (pts || []).forEach((pt, index) => {
+            if (pt[0] >= x0 && pt[0] <= x1 && pt[1] >= y0 && pt[1] <= y1) picked.push({ stroke: repair.value.activeStroke, key: anchorKey(type, hi, index) })
+          })
+        }
+        if (s) { pushPts(s.outer, 'outer', -1); (s.holes || []).forEach((h, hi) => pushPts(h, 'hole', hi)) }
+        const base = dragEnd.additive && Array.isArray(repair.value.curves.selectedAnchors) ? repair.value.curves.selectedAnchors.slice() : []
+        const merged = base.slice()
+        for (const it of picked) if (!merged.some(x => x.stroke===it.stroke && x.key===it.key)) merged.push(it)
+        repair.value.curves.selectedAnchors = merged
+        repair.value.curves.selectedAnchor = merged.length ? merged[merged.length - 1] : null
+        repair.value.status = picked.length ? `已框选 ${picked.length} 个锚点，可按 Shift/Ctrl 追加` : '框选区域内没有锚点'
+      } else if (!dragEnd.additive) {
+        repair.value.curves.selectedAnchor = null
+        repair.value.curves.selectedAnchors = []
+        repair.value.curves.selectedSegment = null
+        repair.value.status = '已取消选中'
+      }
+      drawRepairCurves()
+      return
+    }
     if (dragEnd.kind === 'segment') {
       if (dragEnd.moved) {
         repair.value.status = `第 ${dragEnd.seg + 1} 段曲率已调整（仅该段）`
@@ -3016,26 +3210,27 @@ function onRepairPointerUp(ev) {
       }
     } else if (dragEnd.kind === 'anchorConvert') {
       if (!dragEnd.moved) {
-        // Alt+click anchor: toggle smooth->corner(retract) / corner->smooth
         const cs = activeCurve.value
         if (cs) {
           if (dragEnd.wasSmooth) {
             clearAnchorHandles(cs, dragEnd.type, dragEnd.i, dragEnd.anchor)
-            repair.value.status = '锚点已转为角点（已收回手柄）'
+            repair.value.status = '已转换为角点，两侧手柄已移除'
           } else {
             setAnchorMode(cs, dragEnd.type, dragEnd.i, dragEnd.anchor, 'smooth')
-            repair.value.status = '锚点已转为平滑点（已拉出手柄）'          }
-          bumpCurveVersion(); repair.value.dirty = true
+            repair.value.status = '已转为平滑锚点，已重建两侧手柄'
+          }
+          markRepairVectorStale(); bumpCurveVersion(); repair.value.dirty = true
           drawRepairCurves()
         }
       } else {
-        repair.value.status = '已从锚点拉出手柄（平滑点）'
+        repair.value.status = '已拖动并转换为尖角/平滑锚点'
       }
     } else if (dragEnd.kind === 'segmentShape') {
-      repair.value.status = dragEnd.moved ? `已直接调整第 ${dragEnd.seg + 1} 段形状（仅该段）` : `已选中第 ${dragEnd.seg + 1} 段：Alt+拖动可直接改形`
+      repair.value.status = dragEnd.moved ? `已调整了第 ${dragEnd.seg + 1} 段曲线的形状` : `已选中第 ${dragEnd.seg + 1} 段，按住 Alt 拖动可调整形状`
     } else if (dragEnd.kind === 'anchor') {
-      repair.value.status = '已移动锚点（Shift 可约束 45°；Alt+拖动锚点可拉出/转换手柄）'
+      repair.value.status = dragEnd.moved ? '已调整位置' : '已选中锚点，按 Delete 键可删除'
     }
+    if (dragEnd.dirtied) { markRepairVectorStale(); scheduleRepairVectorSync(); drawRepairCurves(); }
     return
   }
   if (!painting) return
@@ -3342,6 +3537,7 @@ function regenerateCurvesFromPixels({ silent = false, statusPrefix = '' } = {}) 
     epsilon: 1.0,
     minHoleArea: 16,
     smooth: repair.value.curveSmooth,
+    scale: Math.max(1, Number(repair.value.appliedScale) || 1),
   })
   const strokes = adoptGeneratedCurves(data.strokes, { preserveActiveStroke: true })
   repair.value.stepDone = { ...repair.value.stepDone, curve: strokes.length > 0 }
@@ -3433,6 +3629,31 @@ function canvasToBlob(canvas) {
     canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('导出图片失败')), 'image/png')
   })
 }
+async function exportRepairPng() {
+  if (!repairCtx || !repair.value.activeId) { toast('请先选择字迹'); return }
+  const w = Math.max(1, repairCanvasSize.value.w)
+  const h = Math.max(1, repairCanvasSize.value.h)
+  const crop = repairCrop.value
+  const out = document.createElement('canvas')
+  out.width = w
+  out.height = h
+  const ctx = out.getContext('2d')
+  if (!ctx) { toast('导出失败：无法创建画布'); return }
+  // 工作板带 1.25 留白，导出时只裁掉留白，保留当前位图修复结果。
+  ctx.drawImage(repairCanvas, crop.x, crop.y, w, h, 0, 0, w, h)
+  try {
+    const blob = await canvasToBlob(out)
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `repair-${repair.value.activeId || 'result'}.png`
+    a.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    toast('已导出 PNG（当前工作结果）')
+  } catch (e) {
+    toast('导出失败：' + e.message)
+  }
+}
 async function saveRepair() {
   if (!repairCtx || !repair.value.activeId || repair.value.saving) return
   repair.value.saving = true
@@ -3470,13 +3691,29 @@ async function saveRepair() {
     repair.value.saving = false
   }
 }
+async function clearRepairResult() {
+  const id = repair.value.activeId
+  if (!id || repair.value.saving) { toast('请先选择字迹'); return }
+  if (repair.value.dirty) {
+    const ok = await askConfirm({
+      title: '清除当前编辑结果',
+      text: '将放弃当前尚未保存的位图和曲线编辑，重新载入已保存版本。',
+      okLabel: '清除',
+    })
+    if (!ok) return
+  }
+  const item = findRepairItem(id)
+  if (!item) { toast('未找到该字迹'); return }
+  await openRepair(item, { force: true })
+  repair.value.status = '已清除未保存的修复结果，恢复为已保存版本'
+}
 async function restoreRepair() {
   const id = repair.value.activeId
   if (!id || repair.value.saving) return
   const ok = await askConfirm({
-    title: '还原原图',
+    title: '移出修复字库',
     text: '将删除该字迹的修复版本并恢复使用原始图片；原始文件不受影响。',
-    okLabel: '还原原图',
+    okLabel: '移出修复字库',
   })
   if (!ok) return
   repair.value.saving = true
@@ -4381,50 +4618,42 @@ onUnmounted(() => {
                 <section ref="repairEditorEl" class="card repair-editor" aria-label="修复编辑器">
                   <div class="repair-stage-top" aria-label="画布控制">
                     <div class="repair-stage-tabs" role="tablist" aria-label="编辑模式">
-                      <button class="repair-stage-tab" :class="{ on: repair.vectorMode !== 'vector' }" type="button" role="tab" :aria-selected="repair.vectorMode !== 'vector'" :disabled="!repair.activeId || (repair.vectorMode === 'vector' && !repair.vectorText)" @click="repair.vectorMode === 'vector' && toggleRepairVectorMode()">位图编辑</button>
-                      <button class="repair-stage-tab" :class="{ on: repair.vectorMode === 'vector' }" type="button" role="tab" :aria-selected="repair.vectorMode === 'vector'" :disabled="!repair.activeId || !repair.vectorText || repair.vectorStale" @click="repair.vectorMode !== 'vector' && toggleRepairVectorMode()">矢量叠加</button>
+                      <button class="repair-stage-tab" :class="{ on: repair.vectorMode !== 'vector' }" type="button" role="tab" :aria-selected="repair.vectorMode !== 'vector'" :disabled="!repair.activeId" @click="switchRepairEditMode('raster')">位图编辑</button>
+                      <button class="repair-stage-tab" :class="{ on: repair.vectorMode === 'vector' }" type="button" role="tab" :aria-selected="repair.vectorMode === 'vector'" :disabled="!repair.activeId || !repair.vectorText || repair.vectorStale" @click="switchRepairEditMode('vector')">矢量编辑</button>
                       <button class="repair-stage-tab" :class="{ on: repair.showOriginal }" type="button" role="tab" :aria-selected="repair.showOriginal" :disabled="!repair.activeId" @click="toggleOriginal">原图对比</button>
                     </div>
-                    <div class="repair-stage-controls">
-                      <span class="repair-toolbar-label">画布控制</span>
-                      <div class="repair-zoom-group">
-                        <button class="repair-icon-btn" type="button" aria-label="缩小" title="缩小" :disabled="!repair.activeId" @click="zoomRepair(-1)">−</button>
-                        <span class="repair-zoom-val">{{ Math.round(repair.zoom * 100) }}%</span>
-                        <button class="repair-icon-btn" type="button" aria-label="放大" title="放大" :disabled="!repair.activeId" @click="zoomRepair(1)">+</button>
-                        <button class="repair-icon-btn" type="button" aria-label="适配画布" title="适配画布" :disabled="!repair.activeId" @click="fitRepair">适</button>
-                        <button class="repair-icon-btn" type="button" aria-label="原始像素" title="按原始像素显示" :disabled="!repair.activeId" @click="setRepairZoom(1)">1:1</button>
-                      </div>
-                      <span class="repair-toolbar-sep" aria-hidden="true"></span>
-                      <button class="repair-text-btn" type="button" :disabled="!repair.activeId || !!repair.runningAuto || !!repair.runningStep" title="一键七步修复" @click="runOneClickRepair">一键修复</button>
-                      <span class="repair-toolbar-sep" aria-hidden="true"></span>
-                      <button class="repair-icon-btn" type="button" :disabled="!canUndo" title="撤销" aria-label="撤销" @click="undoRepair"><svg class="i i-sm"><use href="#i-undo"/></svg></button>
-                      <button class="repair-icon-btn" type="button" :disabled="!canRedo" title="重做" aria-label="重做" @click="redoRepair"><svg class="i i-sm"><use href="#i-redo"/></svg></button>
-                      <div class="menu-wrap">
-                        <button class="repair-text-btn repair-more" type="button" aria-haspopup="menu" :aria-expanded="repairMenuOpen" @click.stop="repairMenuOpen = !repairMenuOpen">更多<svg class="i i-xs"><use href="#i-chev"/></svg></button>
-                        <div v-if="repairMenuOpen" class="menu repair-menu" role="menu" @click.stop>
-                          <button role="menuitem" type="button" :disabled="!repair.activeId || repair.loadingImage" @click="repairMenuOpen = false; reloadRepair()">
-                            <b>重新载入</b><span>丢弃未保存修改，重新读取服务器图片</span>
-                          </button>
-                          <button role="menuitem" type="button" :disabled="!repair.active?.repaired || repair.saving" @click="repairMenuOpen = false; restoreRepair()">
-                            <b>还原原图</b><span>删除修复版本，恢复使用原始图片</span>
-                          </button>
-                          <span class="menu-sep" aria-hidden="true"></span>
-                          <button v-if="!repair.active || repair.active.enabled !== 0" class="is-danger" role="menuitem" type="button" :disabled="!repair.activeId || repair.saving" @click="repairMenuOpen = false; deleteRepairImage()">
-                            <b>删除图片</b><span>移出选字库，可在「已移除」中恢复</span>
-                          </button>
-                          <button v-else role="menuitem" type="button" :disabled="repair.saving" @click="repairMenuOpen = false; restoreRemovedImage()">
-                            <b>恢复图片</b><span>重新放回选字库</span>
-                          </button>
-                        </div>
+                    <div class="repair-zoom" aria-label="缩放">
+                      <button class="repair-icon-btn" type="button" :disabled="!repair.activeId" aria-label="缩小" @click="zoomOut"><svg class="i i-sm"><use href="#i-zoom-out"/></svg></button>
+                      <span class="repair-zoom-label" title="缩放比例">{{ Math.round(repair.zoom * 100) }}%</span>
+                      <button class="repair-icon-btn" type="button" :disabled="!repair.activeId" aria-label="放大" @click="zoomIn"><svg class="i i-sm"><use href="#i-zoom-in"/></svg></button>
+                      <button class="repair-text-btn" type="button" :disabled="!repair.activeId" @click="fitRepair">适配</button>
+                      <button class="repair-text-btn" type="button" :disabled="!repair.activeId" @click="actualRepair">1:1</button>
+                    </div>
+                    <span class="repair-tool-divider" aria-hidden="true"></span>
+                    <div v-if="repair.vectorMode !== 'vector'" class="repair-size" aria-label="笔刷大小">
+                      <span class="repair-size-label">大小</span>
+                      <input v-model.number="repair.size" class="repair-size-range" type="range" min="2" max="80" step="1" :disabled="!repair.activeId">
+                      <b class="repair-size-num">{{ repair.size }}</b>
+                    </div>
+                    <span class="repair-spacer"></span>
+                    <span class="repair-hist-label" aria-hidden="true">历史</span>
+                    <button class="repair-icon-btn" type="button" :disabled="!canUndo" aria-label="撤销" title="撤销 (Ctrl+Z)" @click="undoRepair"><svg class="i i-sm"><use href="#i-undo"/></svg></button>
+                    <button class="repair-icon-btn" type="button" :disabled="!canRedo" aria-label="重做" title="重做 (Ctrl+Y)" @click="redoRepair"><svg class="i i-sm"><use href="#i-redo"/></svg></button>
+                    <span class="repair-tool-divider" aria-hidden="true"></span>
+                    <div class="repair-menu-wrap" @keydown.escape.stop="repairMenuOpen = false">
+                      <button class="repair-more" type="button" :disabled="!repair.activeId" aria-haspopup="menu" :aria-expanded="repairMenuOpen ? 'true' : 'false'" @click.stop="repairMenuOpen = !repairMenuOpen">更多<svg class="i i-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+                      <div v-if="repairMenuOpen" class="repair-menu" role="menu" aria-label="更多操作" @click.stop>
+                        <button type="button" role="menuitem" :disabled="!repair.active" @click="repairMenuOpen=false; exportRepairPng()">导出 PNG</button>
+                        <button type="button" role="menuitem" :disabled="!repair.active" @click="repairMenuOpen=false; clearRepairResult()">清除修复结果</button>
+                        <button type="button" role="menuitem" :disabled="!repair.active || !selectedIsRepairItem" @click="repairMenuOpen=false; restoreRepair()">移出修复字库</button>
                       </div>
                     </div>
                   </div>
 
-                  <div
-                    ref="repairStageEl"
-                    class="repair-stage"
-                    :class="{ 'pan-ready': spaceHeld && repair.activeId, 'is-panning': panning, 'curve-mode': curveEditable }"
-                    @wheel="onRepairWheel"
+                  <div ref="repairStageEl" class="repair-stage"
+                    :class="{ 'pan-ready': spaceHeld && repair.activeId, 'is-panning': panning, 'curve-mode': repair.tool === 'curve' }"
+                    tabindex="0"
+                    @wheel.prevent="onRepairWheel"
                     @pointerdown="onStagePointerDown"
                     @pointermove="onStagePointerMove"
                     @pointerup="onStagePointerUp"
@@ -4433,6 +4662,8 @@ onUnmounted(() => {
                     @auxclick.prevent>
                     <div class="repair-stage-inner">
                       <div v-show="repair.activeId" class="repair-canvas-wrap" :data-mode="repair.mode" :class="{ crisp: repair.zoom >= 1, 'hide-image': repair.hideImageForCurve, 'transparent-bg': repair.mode === 'transparent', 'vector-mode': repair.vectorMode === 'vector' && !!repair.vectorText && !repair.vectorStale }">
+                        <img v-if="repair.showOriginal" class="repair-original" :src="repairOriginalUrl" alt="原图对比"
+                             :style="vectorOverlayStyle" />
                         <canvas
                           ref="repairCanvasEl"
                           @pointerdown="onRepairPointerDown"
@@ -4441,23 +4672,15 @@ onUnmounted(() => {
                           @pointercancel="onRepairPointerUp"
                           @pointerleave="onRepairPointerLeave"
                           @contextmenu.prevent></canvas>
-                        <canvas ref="repairCurveEl" class="repair-curve-layer" aria-hidden="true"></canvas>
+                        <canvas ref="repairCurveEl" class="repair-curve-layer"></canvas>
                         <img v-if="repair.vectorMode === 'vector' && repair.vectorText && !repair.vectorStale"
-                             class="repair-vector-layer" :src="vectorDataUrl" alt="矢量叠加"
-                             :style="{ left: repairCrop.x * repair.zoom + 'px', top: repairCrop.y * repair.zoom + 'px', width: repairCanvasSize.w * repair.zoom + 'px', height: repairCanvasSize.h * repair.zoom + 'px' }">
-                        <span class="repair-cursor" :style="brushCursorStyle" aria-hidden="true"></span>
-                        <img v-if="repair.showOriginal && !repair.hideImageForCurve" class="repair-original" :src="repairOriginalUrl" alt="原图对比"
-                             :style="{ left: repairCrop.x * repair.zoom + 'px', top: repairCrop.y * repair.zoom + 'px', right: 'auto', bottom: 'auto', width: repairCanvasSize.w * repair.zoom + 'px', height: repairCanvasSize.h * repair.zoom + 'px' }">
-                        <span v-if="repair.showOriginal && !repair.hideImageForCurve" class="repair-original-tag">原图</span>
-                      </div>
-                      <div v-if="!repair.activeId" class="repair-placeholder">
-                        <svg class="i"><use href="#i-brush"/></svg>
-                        <p>选择左侧任意字迹开始修复</p>
-                        <span>七个工具可独立执行；放大不会自动生成曲线，如需矢量请在“曲线”中生成后导出 SVG。</span>
+                             class="repair-vector-layer" :src="vectorDataUrl" alt="矢量编辑"
+                             :style="vectorOverlayStyle" />
+                        <div v-show="repairCursor.show" class="repair-cursor" :style="{ left: repairCursor.x + 'px', top: repairCursor.y + 'px', width: repairCursor.d + 'px', height: repairCursor.d + 'px' }"></div>
+                        <span v-if="repair.showOriginal" class="repair-original-tag">原图</span>
                       </div>
                     </div>
                     <span v-if="repair.activeId && !repair.loadingImage" class="repair-navhint" aria-hidden="true">滚轮缩放 · 空格/中键拖动平移</span>
-
                     <div v-if="repair.loadingImage" class="repair-loading">正在载入图片…</div>
                   </div>
 
@@ -4465,48 +4688,61 @@ onUnmounted(() => {
                     @pointerdown.stop @mousedown.stop @wheel.stop>
                     <div class="rtp-head" data-float-handle title="拖动工具面板"
                       @pointerdown="onFloatBarPointerDown" @pointermove="onFloatBarPointerMove" @pointerup="onFloatBarPointerUp" @pointercancel="onFloatBarPointerUp">
-                      <span class="rtp-title">修复工具</span>
+                      <span class="rtp-title">{{ repair.vectorMode === 'vector' ? '矢量编辑' : '位图编辑' }}</span>
                       <button class="rtp-toggle" type="button" :aria-expanded="!repairToolPanelCollapsed" aria-controls="repairToolPanelBody" title="收起/展开详情" @click.stop="repairToolPanelCollapsed = !repairToolPanelCollapsed">{{ repairToolPanelCollapsed ? '展开' : '收起' }}</button>
                     </div>
                     <div v-show="!repairToolPanelCollapsed" id="repairToolPanelBody" class="rtp-body">
-                      <div class="rtp-chips" role="tablist" aria-label="工具选择">
-                        <button class="rtp-chip" :class="{ on: activeToolChip === 'grayscale' }" type="button" role="tab" :aria-selected="activeToolChip === 'grayscale'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('grayscale')"><span>1</span>灰度</button>
-                        <button class="rtp-chip" :class="{ on: activeToolChip === 'invert' }" type="button" role="tab" :aria-selected="activeToolChip === 'invert'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('invert')"><span>2</span>反相</button>
-                        <button class="rtp-chip" :class="{ on: activeToolChip === 'background' }" type="button" role="tab" :aria-selected="activeToolChip === 'background'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('background')"><span>3</span>去背景杂点</button>
-                        <button class="rtp-chip" :class="{ on: activeToolChip === 'upscale' }" type="button" role="tab" :aria-selected="activeToolChip === 'upscale'" :disabled="!repair.activeId" @click.stop="onFloatStepClick('upscale')"><span>4</span>放大</button>
-                        <button class="rtp-chip" :class="{ on: activeToolChip === 'curve' }" type="button" role="tab" :aria-selected="activeToolChip === 'curve'" @click.stop="onFloatToolClick('curve', 'curve')"><span>5</span>曲线</button>
-                        <button class="rtp-chip" :class="{ on: activeToolChip === 'brush' }" type="button" role="tab" :aria-selected="activeToolChip === 'brush'" @click.stop="onFloatToolClick('brush', 'fill')" :disabled="bitmapEditingDisabled"><span>6</span>补笔</button>
-                        <button class="rtp-chip" :class="{ on: activeToolChip === 'eraser' }" type="button" role="tab" :aria-selected="activeToolChip === 'eraser'" @click.stop="onFloatToolClick('eraser', 'erase')" :disabled="bitmapEditingDisabled"><span>7</span>擦除</button>
+                      <div class="rtp-groups" aria-label="工具分组">
+                        <section v-if="repair.vectorMode !== 'vector'" class="rtp-group">
+                          <div class="rtp-group-head">
+                            <b>位图编辑</b>
+                            <span>灰度到擦除</span>
+                          </div>
+                          <div class="rtp-chips" role="tablist" aria-label="位图工具选择">
+                            <button class="rtp-chip" :class="{ on: activeToolChip === 'grayscale' }" type="button" role="tab" :aria-selected="activeToolChip === 'grayscale'" @click.stop="onFloatStepClick('grayscale')"><span>1</span>灰度</button>
+                            <button class="rtp-chip" :class="{ on: activeToolChip === 'invert' }" type="button" role="tab" :aria-selected="activeToolChip === 'invert'" @click.stop="onFloatStepClick('invert')"><span>2</span>反相</button>
+                            <button class="rtp-chip" :class="{ on: activeToolChip === 'background' }" type="button" role="tab" :aria-selected="activeToolChip === 'background'" @click.stop="onFloatStepClick('background')"><span>3</span>去背景杂点</button>
+                            <button class="rtp-chip" :class="{ on: activeToolChip === 'upscale' }" type="button" role="tab" :aria-selected="activeToolChip === 'upscale'" :disabled="!repair.activeId" @click.stop="onFloatStepClick('upscale')"><span>4</span>放大</button>
+                            <button class="rtp-chip" :class="{ on: activeToolChip === 'brush' }" type="button" role="tab" :aria-selected="activeToolChip === 'brush'" @click.stop="onFloatToolClick('brush', 'fill')"><span>6</span>补笔</button>
+                            <button class="rtp-chip" :class="{ on: activeToolChip === 'eraser' }" type="button" role="tab" :aria-selected="activeToolChip === 'eraser'" @click.stop="onFloatToolClick('eraser', 'erase')"><span>7</span>擦除</button>
+                          </div>
+                        </section>
+                        <section v-else class="rtp-group vector active">
+                          <div class="rtp-group-head">
+                            <b>矢量编辑</b>
+                            <span>曲线与锚点</span>
+                          </div>
+                          <div class="rtp-chips" role="tablist" aria-label="矢量工具选择">
+                            <button class="rtp-chip" :class="{ on: activeToolChip === 'curve' }" type="button" role="tab" :aria-selected="activeToolChip === 'curve'" @click.stop="onFloatToolClick('curve', 'curve')"><span>5</span>曲线</button>
+                          </div>
+                        </section>
                       </div>
                       <div class="rtp-detail">
-                        <section v-show="activeToolPane === 'grayscale'" class="rtp-pane" data-tool="grayscale">
+                        <section v-show="repair.vectorMode !== 'vector' && activeToolPane === 'grayscale'" class="rtp-pane" data-tool="grayscale">
                           <div class="rtp-pane-head"><b>1. 灰度</b></div>
-                          <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="bitmapEditingDisabled || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('grayscale')">执行灰度</button></div>
+                          <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="!!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('grayscale')">执行灰度</button></div>
                         </section>
-                        <section v-show="activeToolPane === 'invert'" class="rtp-pane" data-tool="invert">
+                        <section v-show="repair.vectorMode !== 'vector' && activeToolPane === 'invert'" class="rtp-pane" data-tool="invert">
                           <div class="rtp-pane-head"><b>2. 反相</b></div>
-                          <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="bitmapEditingDisabled || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('invert')">执行反相</button></div>
+                          <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="!!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('invert')">执行反相</button></div>
                         </section>
-                        <section v-show="activeToolPane === 'background'" class="rtp-pane" data-tool="background">
+                        <section v-show="repair.vectorMode !== 'vector' && activeToolPane === 'background'" class="rtp-pane" data-tool="background">
                           <div class="rtp-pane-head"><b>3. 去背景杂点</b></div>
-                          <label class="rtp-field"><span>杂点上限 <b>{{ repair.maxSpeckArea }}</b></span><input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" :disabled="bitmapEditingDisabled" @input="scheduleFloatPreview('background')" @change="scheduleFloatPreview('background')"></label>
-                          <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="bitmapEditingDisabled || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('background')">执行去背景</button></div>
+                          <label class="rtp-field"><span>杂点上限 <b>{{ repair.maxSpeckArea }}</b></span><input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" @input="scheduleFloatPreview('background')" @change="scheduleFloatPreview('background')"></label>
+                          <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="!!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('background')">执行去背景</button></div>
                         </section>
-                        <section v-show="activeToolPane === 'upscale'" class="rtp-pane" data-tool="upscale">
+                        <section v-show="repair.vectorMode !== 'vector' && activeToolPane === 'upscale'" class="rtp-pane" data-tool="upscale">
                           <div class="rtp-pane-head"><b>4. 放大</b></div>
                           <label class="rtp-field"><span>放大倍数 <b>{{ repair.requestedScale }}×</b></span><select v-model.number="repair.requestedScale" class="rtp-select" :disabled="!repair.activeId" @change="scheduleFloatPreview('upscale')"><option :value="1">1×</option><option :value="2">2×</option><option :value="4">4×</option><option :value="10">10×</option><option :value="20">20×</option><option :value="50">50×</option><option :value="100">100×</option></select></label>
                           <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="!repair.activeId || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('upscale')">执行放大</button></div>
                         </section>
-                        <section v-show="activeToolPane === 'curve'" class="rtp-pane" data-tool="curve">
+                        <section v-show="repair.vectorMode === 'vector' && activeToolPane === 'curve'" class="rtp-pane" data-tool="curve">
                           <div class="rtp-pane-head"><b>5. 曲线</b><span class="rtp-info">{{ curveSummary }}</span></div>
                           <label class="rtp-field"><span>平滑度 <b>{{ repair.curveSmooth }}</b></span><input v-model.number="repair.curveSmooth" type="range" min="1" max="4" step="1" @input="scheduleFloatPreview('curve')" @change="scheduleFloatPreview('curve')"></label>
                           <div class="rtp-btn-row">
                             <button class="rtp-btn" type="button" @click.stop="generateCurves">生成曲线</button>
                             <button class="rtp-btn" type="button" :disabled="!repair.curves.strokes.length && !repair.curves.draft && !repair.curveDrawMode && !repair.curveAddMode && !repair.vectorText" @click.stop="cancelCurves">取消曲线</button>
                             <button class="rtp-btn" type="button" :disabled="!repair.curves.strokes.length" @click.stop="toggleCurveDisplay">{{ repair.showCurves ? '隐曲线' : '显曲线' }}</button>
-                            <button class="rtp-btn" type="button" :disabled="!repair.curves.strokes.length" @click.stop="repair.hideImageForCurve = !repair.hideImageForCurve">{{ repair.hideImageForCurve ? '显底图' : '隐底图' }}</button>
-                            <button class="rtp-btn" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="上一笔" @click.stop="switchStroke(-1)">‹</button>
-                            <button class="rtp-btn" type="button" :disabled="repair.curves.strokes.length < 2" aria-label="下一笔" @click.stop="switchStroke(1)">›</button>
                           </div>
                           <div class="rtp-btn-row">
                             <button class="rtp-btn" :class="{ on: repair.curveDrawMode }" type="button" @click.stop="repair.curveDrawMode = !repair.curveDrawMode; if(!repair.curveDrawMode) cancelCurveDraft(); else { repair.curveAddMode=false; repair.status = repair.curveDrawTarget==='hole' ? '手动画线：内孔模式' : '手动画线：外轮廓模式' }">{{ repair.curveDrawMode ? '画线中' : '手动画线' }}</button>
@@ -4516,26 +4752,26 @@ onUnmounted(() => {
                           <div class="rtp-btn-row">
                             <button class="rtp-btn" type="button" :disabled="!repair.curves.selectedSegment" @click.stop="toggleSegmentArc">{{ arcToggleLabel }}</button>
                             <button class="rtp-btn" type="button" :disabled="!repair.curves.selectedSegment" @click.stop="toggleSegmentMode">直线/曲线</button>
-                            <button class="rtp-btn" type="button" :disabled="!repair.curves.selectedAnchor" @click.stop="deleteSelectedAnchor">删点</button>
+                            <button class="rtp-btn" type="button" :disabled="!repair.curves.selectedAnchor && !(repair.curves.selectedAnchors && repair.curves.selectedAnchors.length)" @click.stop="deleteSelectedAnchor">删点</button>
                           </div>
                         </section>
-                        <section v-show="activeToolPane === 'fill'" class="rtp-pane" data-tool="fill">
+                        <section v-show="repair.vectorMode !== 'vector' && activeToolPane === 'fill'" class="rtp-pane" data-tool="fill">
                           <div class="rtp-pane-head"><b>6. 补笔</b></div>
-                          <label class="rtp-field"><span>补洞上限 <b>{{ repair.maxHoleArea }}</b></span><input v-model.number="repair.maxHoleArea" type="range" min="4" max="400" step="4" :disabled="bitmapEditingDisabled" @input="scheduleFloatPreview('fill')" @change="scheduleFloatPreview('fill')"></label>
+                          <label class="rtp-field"><span>补洞上限 <b>{{ repair.maxHoleArea }}</b></span><input v-model.number="repair.maxHoleArea" type="range" min="4" max="400" step="4" @input="scheduleFloatPreview('fill')" @change="scheduleFloatPreview('fill')"></label>
                           <label class="rtp-field"><span>笔刷大小 <b>{{ repair.size }}</b></span><input v-model.number="repair.size" type="range" min="2" max="80" step="1"></label>
                           <div class="rtp-btn-row"><button v-for="p in [6, 16, 32]" :key="p" class="rtp-btn" :class="{ on: repair.size === p }" type="button" @click.stop="repair.size = p">{{ p }}px</button><button class="rtp-btn primary" type="button" @click.stop="runAutoFill">补洞</button></div>
                         </section>
-                        <section v-show="activeToolPane === 'erase'" class="rtp-pane" data-tool="erase">
+                        <section v-show="repair.vectorMode !== 'vector' && activeToolPane === 'erase'" class="rtp-pane" data-tool="erase">
                           <div class="rtp-pane-head"><b>7. 擦除</b></div>
-                          <label class="rtp-field"><span>去杂上限 <b>{{ repair.maxSpeckArea }}</b></span><input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" :disabled="bitmapEditingDisabled" @input="scheduleFloatPreview('erase')" @change="scheduleFloatPreview('erase')"></label>
+                          <label class="rtp-field"><span>去杂上限 <b>{{ repair.maxSpeckArea }}</b></span><input v-model.number="repair.maxSpeckArea" type="range" min="1" max="48" step="1" @input="scheduleFloatPreview('erase')" @change="scheduleFloatPreview('erase')"></label>
                           <label class="rtp-field"><span>笔刷大小 <b>{{ repair.size }}</b></span><input v-model.number="repair.size" type="range" min="2" max="80" step="1"></label>
                           <div class="rtp-btn-row"><button v-for="p in [6, 16, 32]" :key="p" class="rtp-btn" :class="{ on: repair.size === p }" type="button" @click.stop="repair.size = p">{{ p }}px</button><button class="rtp-btn" type="button" @click.stop="runRemoveSpecks">去杂</button><button class="rtp-btn" type="button" @click.stop="runSmoothEdges">消锯齿</button></div>
                         </section>
                       </div>
                       <div class="rtp-foot">
-                        <button class="rtp-btn primary" type="button" :disabled="!!repair.runningStep || repair.runningAuto || floatPreview.running || (bitmapEditingDisabled && activeToolPane !== 'curve' && activeToolPane !== 'upscale')" @click.stop="runFloatStepExecute(activeToolPane)">{{ floatPreview.running ? '执行中…' : (floatPreview.applied && floatPreview.step === activeToolPane ? '应用本步' : '执行本步') }}</button>
-                        <button class="rtp-btn" type="button" :disabled="!floatPreview.base && !(floatPreview.step === activeToolPane && floatPreview.applied)" @click.stop="revertFloatPreview">还原本步</button>
-                        <span v-if="floatPreview.running" class="rtp-state">预览中…</span>
+                        <button class="rtp-btn" type="button" :disabled="!repairCanvas" @click.stop="resetRepairImage">{{ repair.vectorMode === 'vector' ? '重置' : '重置图片' }}</button>
+                        <button v-if="repair.vectorMode !== 'vector'" class="rtp-btn primary" type="button" :disabled="!!repair.runningStep || repair.runningAuto || floatPreview.running" @click.stop="runFloatStepExecute(activeToolPane)">{{ floatPreview.running ? '执行中…' : (floatPreview.applied && floatPreview.step === activeToolPane ? '应用本步' : '执行本步') }}</button>
+                        <span v-if="repair.vectorMode !== 'vector' && floatPreview.applied && floatPreview.step === activeToolPane" class="rtp-state">已应用</span>
                       </div>
                     </div>
                   </div>

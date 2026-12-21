@@ -78,7 +78,7 @@ async function curveState() {
   const raw = await evaluate(`JSON.stringify((() => {
     const pane = document.querySelector('.rtp-pane[data-tool="curve"]');
     const exportBtn = [...document.querySelectorAll('.repair-foot-actions button')].find(x => x.textContent.includes('导出矢量SVG'));
-    const vectorTab = [...document.querySelectorAll('.repair-stage-tab')].find(x => x.textContent.includes('矢量叠加'));
+    const vectorTab = [...document.querySelectorAll('.repair-stage-tab')].find(x => x.textContent.includes('矢量编辑'));
     const buttons = pane ? [...pane.querySelectorAll('button')].map(b => b.textContent.trim()) : [];
     return {
       summary: pane?.querySelector('.rtp-info')?.textContent.trim(),

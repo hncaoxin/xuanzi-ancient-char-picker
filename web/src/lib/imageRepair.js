@@ -1341,6 +1341,7 @@ export function runRepairPipeline(imageData, {
     epsilon: 1.0,
     minHoleArea: 16 * scale * scale,
     smooth: 3,
+    scale,
   })
   return {
     imageData: img,
@@ -1415,6 +1416,7 @@ export function runRepairStep(imageData, step, options = {}) {
       epsilon: options.epsilon == null ? 1.0 : options.epsilon,
       minHoleArea: (options.minHoleArea == null ? 16 : options.minHoleArea) * applied * applied,
       smooth: options.smooth == null ? 3 : options.smooth,
+      scale: applied,
     })
     stats.strokes = s.strokes.length
     return {
@@ -1886,18 +1888,24 @@ function refineAnchorsByRenderError(pts, idx, tolCurve, tolCover, smooth, maxExt
   return out
 }
 
-/** 边界环 → 锚点：锚点只取原始像素边缘顶点。RDP 给出稀疏种子，按笔法语义保折/锋，再按渲染偏差自适应补点。 */
-function anchorsFromLoop(flat, eps, cornerNear, cornerDeg, smooth, core, dist, width, height) {
+/**
+ * 边界环 → 锚点：锚点只取原始像素边缘顶点。RDP 给出稀疏种子，按笔法语义保折/锋，再按渲染偏差自适应补点。
+ * scale 为相对 1× 的放大倍数：种子步长与渲染容差按倍数同步放大，避免高清图因绝对像素容差不变而补出大量碎锚点、产生过多波峰波谷。
+ * 基准容差仍是 tolCurve=0.8 / tolCover=1.4，仅按分辨率换算成等效像素。
+ */
+function anchorsFromLoop(flat, eps, cornerNear, cornerDeg, smooth, core, dist, width, height, scale = 1) {
   const pts = loopToPoints(flat)
   if (pts.length < 4) return pts
+  const s = Number.isFinite(scale) && scale > 1 ? scale : 1
   // 种子更稀疏可减少波峰波谷；后续 refineAnchorsByRenderError 会在真实偏差超限处按需补点。
-  const seedEps = Math.max(eps, 2.6)
+  // 随放大倍数放大步长，使同一笔形在 1×/10× 下得到数量相当的锚点。
+  const seedEps = Math.max(eps, 2.6) * s
   const idx = simplifyClosedLoopIndices(pts, seedEps)
   const widths = widthsAlongLoop(pts, core, dist, width, height)
   // 方折/出锋补近邻点保住笔形；宽笔画圆转不补，交给渲染偏差按需补点，减少碎锚点。
   const dense = densifyCornerIndices(pts, idx, Math.min(cornerNear, 3), Math.max(cornerDeg, 50), widths)
-  const tolCurve = 0.8
-  const tolCover = 1.4
+  const tolCurve = 0.8 * s
+  const tolCover = 1.4 * s
   return refineAnchorsByRenderError(pts, dense, tolCurve, tolCover, smooth, 500).map(i => [pts[i][0], pts[i][1]])
 }
 
@@ -1920,6 +1928,9 @@ export function extractStrokeCurves(imageData, options) {
   const cornerNear = opt.cornerNear == null ? 4 : opt.cornerNear
   const cornerDeg = opt.cornerDeg == null ? 35 : opt.cornerDeg
   const smooth = opt.smooth == null ? 2 : opt.smooth
+  // scale：图片相对原始尺寸被放大的倍数。放大后按倍数放宽种子步长与渲染容差，
+  // 使波峰波谷数量与未放大时一致，而不是随像素数膨胀。
+  const scale = opt.scale == null ? 1 : opt.scale
 
   const core = buildCurveCore(data, width, height, mode)
   const inkDist = buildInkDistance(core, width, height)
@@ -1934,13 +1945,13 @@ export function extractStrokeCurves(imageData, options) {
       const a = Math.abs(loopSignedArea(loops[i]))
       if (a > outerArea) { outerArea = a; outerIdx = i }
     }
-    const outer = anchorsFromLoop(loops[outerIdx], epsilon, cornerNear, cornerDeg, smooth, core, inkDist, width, height)
+    const outer = anchorsFromLoop(loops[outerIdx], epsilon, cornerNear, cornerDeg, smooth, core, inkDist, width, height, scale)
     const holes = []
     for (let i = 0; i < loops.length; i++) {
       if (i === outerIdx) continue
       const a = Math.abs(loopSignedArea(loops[i]))
       if (a < minHoleArea) continue
-      holes.push(anchorsFromLoop(loops[i], epsilon, cornerNear, cornerDeg, smooth, core, inkDist, width, height))
+      holes.push(anchorsFromLoop(loops[i], epsilon, cornerNear, cornerDeg, smooth, core, inkDist, width, height, scale))
     }
     res.strokes.push({ id: comp.id, area: comp.count, bbox: comp.bbox, outer, holes })
   }

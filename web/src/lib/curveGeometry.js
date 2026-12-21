@@ -105,7 +105,7 @@ export function curveSegmentControls(pts, i, smooth, arcs, modes, bodySide, curv
  * 平移笔画的绝对锚点；handles/arcs/segModes/segCurv 都是相对信息，必须原样保留。
  * 编辑器工作板把导出图放在 (crop.x, crop.y) 偏移处：
  * - 曲线提取器返回图像坐标 → imageStrokesToBoard 加偏移后才能叠加到画布；
- * - SVG 导出 / 矢量叠加层使用图像坐标 → boardStrokesToImage 减偏移。
+ * - SVG 导出 / 矢量编辑层使用图像坐标 → boardStrokesToImage 减偏移。
  */
 export function offsetStrokePoints(strokes, dx = 0, dy = 0) {
   const ox = Number(dx) || 0
@@ -123,7 +123,19 @@ export function imageStrokesToBoard(strokes, crop = {}) {
   return offsetStrokePoints(strokes, crop.x || 0, crop.y || 0)
 }
 
-/** 工作板坐标 → 图像坐标，供 SVG 序列化与矢量叠加层使用。 */
+// 矢量编辑层在 DOM 中的矩形；放在此处与坐标换算共用同一真源。
+// SVG 的 viewBox 是导出图坐标，因此必须落在工作板里的 (crop.x, crop.y) 处，
+// 尺寸也必须与当前导出图 × zoom 一致；此前写死 -10/+20 会整体错位一个留白边距。
+export function vectorOverlayRect(crop, size, zoom = 1) {
+  const z = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
+  const left = (Number(crop?.x) || 0) * z
+  const top = (Number(crop?.y) || 0) * z
+  const width = Math.max(1, (Number(size?.w) || 0) * z)
+  const height = Math.max(1, (Number(size?.h) || 0) * z)
+  return { left, top, width, height }
+}
+
+/** 工作板坐标 → 图像坐标，供 SVG 序列化与矢量编辑层使用。 */
 export function boardStrokesToImage(strokes, crop = {}) {
   return offsetStrokePoints(strokes, -(crop.x || 0), -(crop.y || 0))
 }

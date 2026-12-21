@@ -50,7 +50,7 @@ test('10 倍放大保持方折尖锋与孔洞', () => {
   assert.equal(alpha(70, 70), 255, '方折角仍为前景')
   assert.equal(alpha(325, 75), 0, '直角缺口保持空白')
   assert.ok(alpha(385, 205) >= 128, '1px 尖锋保留')
-  const curves = extractStrokeCurves(out, { mode: 'transparent', epsilon: 1.0, minHoleArea: 16, smooth: 2 })
+  const curves = extractStrokeCurves(out, { mode: 'transparent', epsilon: 1.0, minHoleArea: 16, smooth: 2, scale: 10 })
   assert.ok(curves.strokes.length >= 1)
   assert.ok(curves.strokes[0].holes.length >= 1, '孔洞仍在曲线中')
   const core = new Uint8Array(out.width * out.height)
@@ -76,4 +76,42 @@ test('超过输出上限时返回有效倍数', () => {
   const s = effectiveScale(2000, 2000, 100)
   assert.ok(2000 * s <= 8192)
   assert.ok(4000000 * s * s <= 16000000)
+})
+
+// 曲线方向反转次数：近似“波峰波谷”数量，越少越自然。
+function turningChanges(pts) {
+  if (!pts || pts.length < 3) return 0
+  let changes = 0, prev = 0
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[(i - 1 + pts.length) % pts.length]
+    const b = pts[i]
+    const c = pts[(i + 1) % pts.length]
+    const cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+    const sign = Math.sign(cross)
+    if (sign !== 0 && prev !== 0 && sign !== prev) changes++
+    if (sign !== 0) prev = sign
+  }
+  return changes
+}
+
+test('放大后同步生成的矢量不随分辨率膨胀波峰波谷，且锚点仍贴边', () => {
+  // 带弧度的行书笔画：未传 scale 时，10× 会把锚点从 15 个膨胀到 39 个、方向反转从 4 次涨到 20 次。
+  const shape = (x, y) => {
+    const cx = 45 + 10 * Math.sin((y - 35) / 18)
+    const half = 7 + 2 * Math.sin((y - 10) / 12)
+    return Math.abs(x - cx) <= half && y >= 8 && y <= 62
+  }
+  const src = makeTransparent(90, 70, shape)
+  const out = upscaleHighQuality(src, { factor: 10 })
+  const opts = { mode: 'transparent', epsilon: 1.0, smooth: 2 }
+  const base = extractStrokeCurves(src, { ...opts, minHoleArea: 16, scale: 1 }).strokes[0]
+  const up = extractStrokeCurves(out, { ...opts, minHoleArea: 16 * 100, scale: 10 }).strokes[0]
+  assert.ok(base && up)
+  assert.ok(up.outer.length <= Math.ceil(base.outer.length * 1.5),
+    `放大后锚点不应膨胀：${base.outer.length} → ${up.outer.length}`)
+  assert.ok(turningChanges(up.outer) <= turningChanges(base.outer) + 2,
+    `放大后波峰波谷不应膨胀：${turningChanges(base.outer)} → ${turningChanges(up.outer)}`)
+  const core = new Uint8Array(out.width * out.height)
+  for (let p = 0; p < core.length; p++) core[p] = out.data[p * 4 + 3] >= 128 ? 1 : 0
+  assert.ok(onEdge(up.outer, core, out.width, out.height), '放大后锚点仍是整数且在真实像素边缘')
 })

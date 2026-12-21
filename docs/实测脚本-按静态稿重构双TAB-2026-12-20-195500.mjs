@@ -119,7 +119,7 @@ check('修复工具面板就绪', await waitFor("!!document.querySelector('.repa
 const chips = await evaluate(`JSON.stringify([...document.querySelectorAll('.rtp-chip')].map(b => b.textContent.replace(/\\s+/g, ' ').trim()))`);
 check('七个工具芯片完整', ['灰度', '反相', '去背景杂点', '放大', '曲线', '补笔', '擦除'].every(x => /[^0-9]*/.test(chips) && chips.includes(x)), chips);
 const stageTabs = await evaluate(`JSON.stringify([...document.querySelectorAll('.repair-stage-tab')].map(b => b.textContent.trim()))`);
-check('编辑舞台三个视图入口', ['位图编辑', '矢量叠加', '原图对比'].every(x => stageTabs.includes(x)), stageTabs);
+check('编辑舞台三个视图入口', ['位图编辑', '矢量编辑', '原图对比'].every(x => stageTabs.includes(x)), stageTabs);
 check('底部信息栏存在', await evaluate(`${visible('.repair-foot')}`));
 check('导出矢量SVG入口存在', await evaluate(`[...document.querySelectorAll('.repair-foot-actions button')].some(b => b.textContent.includes('导出矢量SVG'))`));
 

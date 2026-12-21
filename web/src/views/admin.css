@@ -761,7 +761,7 @@ select.select {
 .repair-stage-top {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   min-height: 48px; padding: 6px 14px; border-bottom: 1px solid var(--line);
-  background: #FCFCFA; flex: none; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
+  background: #FCFCFA; flex: none; flex-wrap: nowrap; overflow-x: clip; overflow-y: visible;
   scrollbar-width: thin;
 }
 .repair-stage-tabs { display: inline-flex; align-items: center; gap: 4px; flex: none; }
@@ -792,7 +792,7 @@ select.select {
 .repair-zoom-val { min-width: 44px; text-align: center; font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .repair-more .i { transition: transform .15s; }
 .repair-more[aria-expanded="true"] .i { transform: rotate(180deg); }
-.repair-menu { width: 280px; }
+.repair-menu { width: 280px; left: auto; right: 0; }
 .repair-menu .menu-sep { display: block; height: 1px; margin: 4px 6px; background: var(--line); }
 .repair-menu button:disabled { opacity: .45; cursor: not-allowed; }
 .repair-menu button.is-danger b { color: #8C3B2A; }
@@ -824,33 +824,27 @@ select.select {
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
-.repair-canvas-wrap canvas { display: block; touch-action: none; cursor: crosshair; }
+.repair-canvas-wrap canvas:not(.repair-curve-layer) { position: relative; z-index: 1; display: block; touch-action: none; cursor: crosshair; }
 .repair-canvas-wrap.crisp canvas { image-rendering: pixelated; }
 .repair-canvas-wrap.crisp canvas.repair-curve-layer { image-rendering: auto; }
 .repair-canvas-wrap.hide-image { background: var(--surface); }
 .repair-canvas-wrap.hide-image > canvas:first-child { opacity: 0; }
 .repair-canvas-wrap.hide-image .repair-cursor { display: none; }
-.repair-curve-layer { position: absolute; left: 0; top: 0; pointer-events: none; }
-.repair-vector-layer { position: absolute; right: auto; bottom: auto; pointer-events: none; image-rendering: auto; }
-.repair-canvas-wrap.vector-mode > canvas:first-child { opacity: .16; }
+/* 曲线层必须脱离文档流；通用 canvas 规则仅作用于位图画布 */
+.repair-canvas-wrap canvas.repair-curve-layer { position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none; }
+.repair-vector-layer { position: absolute; right: auto; bottom: auto; z-index: 2; pointer-events: none; image-rendering: auto; }
+.repair-canvas-wrap.vector-mode > canvas:first-child { opacity: 0; }
 .repair-canvas-wrap.vector-mode.hide-image > canvas:first-child { opacity: 0; }
-.repair-cursor { position: absolute; border: 1px solid #5A5650; border-radius: 50%; pointer-events: none; transform: translate(-50%, -50%); box-shadow: 0 0 0 1px rgba(255,255,255,.85); }
-.repair-original { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
-  background-color: #fff;
-  background-image:
-    linear-gradient(45deg, #F1ECE3 25%, transparent 25%),
-    linear-gradient(-45deg, #F1ECE3 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #F1ECE3 75%),
-    linear-gradient(-45deg, transparent 75%, #F1ECE3 75%);
-  background-size: 12px 12px; background-position: 0 0, 0 6px, 6px -6px, -6px 0;
-}
-.repair-original-tag { position: absolute; left: 8px; top: 8px; font-size: 11px; padding: 3px 8px; border-radius: 6px; background: rgba(29,27,24,.72); color: #fff; }
+.repair-cursor { position: absolute; z-index: 4; border: 1px solid #5A5650; border-radius: 50%; pointer-events: none; transform: translate(-50%, -50%); box-shadow: 0 0 0 1px rgba(255,255,255,.85); }
+/* 原图对比作为最底层半透明参考层，必须位于位图画布之下 */
+.repair-original { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; object-fit: contain; opacity: .32; filter: grayscale(100%); pointer-events: none; }
+.repair-original-tag { position: absolute; z-index: 4; left: 8px; top: 8px; font-size: 11px; padding: 3px 8px; border-radius: 6px; background: rgba(29,27,24,.72); color: #fff; }
 .repair-placeholder { display: grid; justify-items: center; gap: 10px; text-align: center; color: var(--ink-3); padding: 48px 24px; max-width: 420px; }
 .repair-placeholder-icon { width: 56px; height: 56px; display: grid; place-items: center; border-radius: 16px; background: #F4F1EC; color: #8A847A; border: 1px solid #E8E3DA; }
 .repair-placeholder-icon .i { width: 24px; height: 24px; }
 .repair-placeholder p { font-family: var(--serif); font-size: 18px; color: var(--ink-2); margin: 0; }
 .repair-placeholder span { font-size: 12px; line-height: 1.7; color: var(--ink-3); }
-.repair-loading { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(246,245,242,.78); font-size: 13px; color: var(--ink-2); z-index: 2; backdrop-filter: blur(2px); }
+.repair-loading { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(246,245,242,.78); font-size: 13px; color: var(--ink-2); z-index: 5; backdrop-filter: blur(2px); }
 .repair-stage.pan-ready,
 .repair-stage.pan-ready .repair-canvas-wrap canvas { cursor: grab; }
 .repair-stage.is-panning,
@@ -978,6 +972,14 @@ select.select {
 }
 .rtp-toggle:hover { background: #F6F4F0; color: var(--ink); }
 .rtp-body { padding: 8px; display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow: auto; }
+.rtp-groups { display: flex; flex-direction: column; gap: 8px; }
+.rtp-group { border: 1px solid #ECE7DF; border-radius: 8px; padding: 7px; background: #FCFCFA; display: flex; flex-direction: column; gap: 6px; }
+.rtp-group.vector { background: #FBF8F4; }
+.rtp-group.active { border-color: #E6CFC8; box-shadow: inset 0 0 0 1px rgba(200,100,74,.08); }
+.rtp-group.off { opacity: .72; }
+.rtp-group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rtp-group-head b { font-size: 11px; font-weight: 600; color: var(--ink); }
+.rtp-group-head span { font-size: 10px; color: var(--ink-3); }
 .rtp-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .rtp-chip {
   display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px;
