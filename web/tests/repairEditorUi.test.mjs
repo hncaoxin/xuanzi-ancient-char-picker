@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { vectorOverlayRect } from '../src/lib/curveGeometry.js'
-import { repairEditModeState, capturePreviewUi, previewUiOnRevert, shouldMarkVectorStale, isRepairLibraryItem } from '../src/lib/repairEditorState.js'
+import { repairEditModeState, capturePreviewUi, previewUiOnRevert, shouldMarkVectorStale, isRepairLibraryItem, REPAIR_FLOW_STEPS, repairFlowState } from '../src/lib/repairEditorState.js'
 
 test('矢量编辑层矩形按工作板裁剪偏移和缩放定位，不使用魔数 -10', () => {
   const rect = vectorOverlayRect({ x: 50, y: 25 }, { w: 400, h: 200 }, 2)
@@ -62,6 +62,46 @@ test('更多菜单使用已定义的 repairMenuOpen，避免 Vue 未定义属性
   assert.doesNotMatch(vue, /\bmoreMenuOpen\b/, '模板不得引用未定义的 moreMenuOpen')
   assert.match(vue, /const repairMenuOpen = ref\(false\)/, '必须存在已定义的菜单状态')
   assert.match(vue, /v-if="repairMenuOpen"/, '更多菜单必须绑定已定义状态')
+})
+
+test('位图转矢量流程固定七步，且只有生成曲线属于矢量阶段', () => {
+  assert.deepEqual(REPAIR_FLOW_STEPS.map(s => s.key), ['grayscale', 'invert', 'background', 'upscale', 'curve', 'fill', 'erase'])
+  assert.deepEqual(REPAIR_FLOW_STEPS.map(s => s.name), ['灰度', '反相', '去背景杂点', '放大', '生成曲线', '补笔', '擦除'])
+  assert.deepEqual(REPAIR_FLOW_STEPS.filter(s => s.phase === 'vector').map(s => s.key), ['curve'])
+  assert.ok(REPAIR_FLOW_STEPS.every(s => s.desc && s.desc.length >= 10), '每一步都要有一眼看懂的说明')
+})
+
+test('流程引导按当前步骤与已完成状态给出下一步，不改变编辑行为', () => {
+  const idle = repairFlowState()
+  assert.equal(idle.selected, false)
+  assert.equal(idle.next.key, 'grayscale')
+  assert.ok(idle.steps.every(s => !s.done && !s.current))
+
+  const active = repairFlowState({
+    stepDone: { grayscale: true, invert: true, background: true },
+    currentKey: 'background', selected: true,
+  })
+  assert.equal(active.currentIndex, 2)
+  assert.equal(active.steps[2].current, true)
+  assert.equal(active.steps[2].done, true)
+  assert.equal(active.next.key, 'upscale')
+
+  const done = repairFlowState({
+    stepDone: Object.fromEntries(REPAIR_FLOW_STEPS.map(s => [s.key, true])),
+    currentKey: 'erase', selected: true,
+  })
+  assert.equal(done.next, null)
+})
+
+test('修复编辑器常驻流程引导条，网格为顶栏+引导+画布+底栏四行', () => {
+  const vue = readFileSync(new URL('../src/views/Admin.vue', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('../src/views/admin.css', import.meta.url), 'utf8')
+  assert.match(vue, /<div class="repair-flow" aria-label="位图转矢量流程引导">/, '流程引导条必须常驻')
+  assert.match(vue, /v-for="\(s, i\) in repairFlow\.steps"/, '引导条必须渲染七步流程')
+  assert.match(vue, /repairFlow\.next/, '引导条必须显示下一步提示')
+  assert.match(css, /grid-template-rows:\s*auto auto minmax\(0,\s*1fr\) auto/, '编辑器网格必须为引导条留出独立一行')
+  assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)/, '网格列必须可收缩，窄屏才能横向滚动流程条')
+  assert.match(css, /\.rf-step\.current/, '当前步骤必须有可辨识状态')
 })
 
 test('修复库判定只认已生成修复版本的条目', () => {

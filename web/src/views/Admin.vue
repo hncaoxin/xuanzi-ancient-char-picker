@@ -9,7 +9,7 @@ import {
 } from '../lib/curveGeometry'
 import {
   repairEditModeState, capturePreviewUi, previewUiOnRevert, shouldMarkVectorStale,
-  isRepairLibraryItem,
+  isRepairLibraryItem, repairFlowState,
 } from '../lib/repairEditorState'
 
 const PAGE_META = {
@@ -179,6 +179,12 @@ const activeToolPane = computed(() => {
   return 'curve'
 })
 const activeFloatStepMeta = computed(() => FLOAT_STEPS.find(s => s.key === floatStep.value) || null)
+// 七步流程引导条：只读展示固定顺序、当前位置与下一步，不改变任何编辑行为。
+const repairFlow = computed(() => repairFlowState({
+  stepDone: repair.value.stepDone,
+  currentKey: activeToolPane.value,
+  selected: !!repair.activeId,
+}))
 
 function clearFloatPreviewTimer() {
   if (floatPreview.value.timer) { clearTimeout(floatPreview.value.timer); floatPreview.value.timer = 0 }
@@ -4647,6 +4653,31 @@ onUnmounted(() => {
                         <button type="button" role="menuitem" :disabled="!repair.active" @click="repairMenuOpen=false; clearRepairResult()">清除修复结果</button>
                         <button type="button" role="menuitem" :disabled="!repair.active || !selectedIsRepairItem" @click="repairMenuOpen=false; restoreRepair()">移出修复字库</button>
                       </div>
+                    </div>
+                  </div>
+
+                  <div class="repair-flow" aria-label="位图转矢量流程引导">
+                    <div class="rf-steps">
+                      <span class="rf-caption">位图转矢量</span>
+                      <template v-for="(s, i) in repairFlow.steps" :key="s.key">
+                        <span v-if="i" class="rf-link" :class="{ done: repairFlow.steps[i - 1].done }" aria-hidden="true"></span>
+                        <span class="rf-step" :class="{ done: s.done, current: s.current, 'is-vector': s.phase === 'vector' }" :title="s.desc">
+                          <span class="rf-num">{{ s.done ? '✓' : s.order }}</span>
+                          <span class="rf-name">{{ s.name }}</span>
+                          <span class="rf-phase">{{ s.phase === 'vector' ? '矢量' : '位图' }}</span>
+                        </span>
+                      </template>
+                    </div>
+                    <div class="rf-explain">
+                      <template v-if="repairFlow.selected && repairFlow.currentIndex >= 0">
+                        <b class="rf-now">当前 {{ repairFlow.steps[repairFlow.currentIndex].order }}. {{ repairFlow.steps[repairFlow.currentIndex].name }}</b>
+                        <span class="rf-desc">{{ repairFlow.steps[repairFlow.currentIndex].desc }}</span>
+                      </template>
+                      <template v-else>
+                        <b class="rf-now">按顺序执行</b>
+                        <span class="rf-desc">选中字迹后依次执行 1→7；第 5 步进入矢量编辑，6、7 切回位图编辑。</span>
+                      </template>
+                      <span v-if="repairFlow.next" class="rf-next">下一步 → {{ repairFlow.next.order }}. {{ repairFlow.next.name }}</span>
                     </div>
                   </div>
 

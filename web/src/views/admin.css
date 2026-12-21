@@ -753,7 +753,7 @@ select.select {
 /* 编辑区：顶部控制行 / 中央画布 / 底部信息栏 */
 .repair-editor {
   position: relative;
-  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto;
   min-height: min(78vh, 860px); padding: 0; overflow: hidden;
   border: 1px solid #DDD7CD; border-radius: 12px; background: var(--surface);
   box-shadow: 0 1px 2px rgba(29,27,24,.04), 0 10px 28px rgba(29,27,24,.05);
@@ -796,6 +796,49 @@ select.select {
 .repair-menu .menu-sep { display: block; height: 1px; margin: 4px 6px; background: var(--line); }
 .repair-menu button:disabled { opacity: .45; cursor: not-allowed; }
 .repair-menu button.is-danger b { color: #8C3B2A; }
+
+/* 位图转矢量流程引导：编号 + 阶段 + 当前/完成状态 + 下一步说明 */
+.repair-flow {
+  flex: none; display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 14px 10px; border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.rf-steps { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.rf-caption {
+  flex: none; margin-right: 4px; font-size: 11px; font-weight: 600;
+  color: var(--ink-3); letter-spacing: .04em; white-space: nowrap;
+}
+.rf-step {
+  flex: none; display: inline-flex; align-items: center; gap: 6px;
+  min-height: 26px; padding: 0 10px 0 4px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface); color: var(--ink-2); font-size: 11px; white-space: nowrap;
+}
+.rf-step.is-vector { border-style: dashed; }
+.rf-num {
+  width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 999px; background: var(--surface-3); color: var(--ink-2);
+  font-size: 10px; font-variant-numeric: tabular-nums; line-height: 1;
+}
+.rf-phase { font-size: 10px; color: var(--ink-3); opacity: .8; }
+.rf-step.done { border-color: #CBDACF; background: var(--ok-soft); color: var(--ok); }
+.rf-step.done .rf-num { background: var(--ok); color: #fff; }
+.rf-step.current {
+  border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600;
+  box-shadow: 0 0 0 1px rgba(163,58,38,.12);
+}
+.rf-step.current .rf-num { background: var(--accent); color: #fff; }
+.rf-link { flex: none; width: 12px; height: 1px; background: var(--line-strong); }
+.rf-link.done { background: var(--ok); }
+.rf-explain { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 11.5px; color: var(--ink-2); }
+.rf-now { flex: none; color: var(--ink); font-size: 11.5px; font-weight: 600; }
+.rf-desc { min-width: 0; }
+.rf-next { flex: none; margin-left: auto; padding-left: 8px; color: var(--accent); font-weight: 500; white-space: nowrap; }
+@media (max-width: 640px) {
+  .repair-flow { padding: 8px 10px; }
+  .rf-phase { display: none; }
+  .rf-explain { flex-wrap: wrap; }
+  .rf-next { margin-left: 0; }
+}
 
 /* 画布舞台：保留真实 canvas 与所有指针/滚轮绑定 */
 .repair-stage {
@@ -886,6 +929,7 @@ select.select {
 .shell.fit-repair .repair-editor { height: 100%; min-height: 0; }
 .shell.fit-repair .repair-stage { min-height: 120px; }
 .shell.fit-repair .repair-editor .repair-stage-top,
+.shell.fit-repair .repair-editor .repair-flow,
 .shell.fit-repair .repair-editor .repair-foot { flex: none; }
 
 @media (max-width: 1180px) {
