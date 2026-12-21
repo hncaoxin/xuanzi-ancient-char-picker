@@ -270,12 +270,15 @@ async function applyRepairStepResult(step, result, { preview = false } = {}) {
     repair.value.tool = 'curve'
     repair.value.stepDone = { ...repair.value.stepDone, curve: true }
   } else if (step === 'upscale') {
-    // 放大只改像素，不自动生成曲线/矢量；旧曲线基于放大前尺寸，需失效后由用户显式生成。
+    // 放大后立即矢量化：生成曲线并进入矢量编辑（推翻旧“放大不自动生成曲线”行为）。
     invalidateCurves()
-    repair.value.stepDone = { ...repair.value.stepDone, upscale: true, curve: false }
+    regenerateCurvesFromPixels({ silent: true })
+    repair.value.tool = 'curve'
+    repair.value.vectorMode = 'vector'
+    repair.value.stepDone = { ...repair.value.stepDone, upscale: true, curve: repair.value.curves.strokes.length > 0 }
     repair.value.status = preview
-      ? '放大预览完成；如需矢量，请点击“生成曲线”后导出 SVG'
-      : '放大完成；如需矢量，请点击“生成曲线”后导出 SVG'
+      ? '放大预览完成，已自动生成矢量曲线，可直接微调'
+      : '放大完成，已自动生成矢量曲线，可直接微调'
   } else {
     const canAutoCurve = (Number(repair.value.appliedScale) || 1) > 1 || (['fill', 'erase'].includes(step) && repair.value.curves.strokes.length > 0)
     if (canAutoCurve) {
@@ -299,7 +302,7 @@ async function applyRepairStepResult(step, result, { preview = false } = {}) {
 async function runFloatStepPreview(step) {
   if (!repair.value.activeId || !repairCtx || repair.value.runningAuto || repair.value.runningStep) return
   if (!REPAIR_STEP_ORDER.includes(step)) return
-  if (bitmapEditingDisabled.value && step !== 'curve') { repair.value.status = '放大后已禁用位图编辑，请使用矢量曲线工具'; return }
+  if (bitmapEditingDisabled.value && step !== 'curve' && step !== 'upscale') { repair.value.status = '已进入矢量编辑，请使用曲线工具；如需重建可再次放大或一键修复'; return }
   const base = beginFloatPreviewSession(step)
   if (!base) return
   const token = ++floatPreview.value.token
@@ -341,7 +344,7 @@ async function runFloatStepPreview(step) {
 }
 async function runFloatStepExecute(step) {
   if (!repair.value.activeId || !repairCtx || repair.value.runningAuto || repair.value.runningStep) return
-  if (bitmapEditingDisabled.value && step !== 'curve') { toast('放大后已禁用位图编辑，请使用矢量曲线工具'); return }
+  if (bitmapEditingDisabled.value && step !== 'curve' && step !== 'upscale') { toast('已进入矢量编辑，请使用曲线工具；如需重建可再次放大或一键修复'); return }
   if (floatPreview.value.step === step && floatPreview.value.applied && floatPreview.value.base) {
     commitFloatPreviewIfApplied()
     resetFloatPreviewSession()
@@ -636,8 +639,9 @@ const activeCurve = computed(() => {
 // 只有曲线工具才进入矢量编辑；补笔/擦除是独立位图笔刷，不能被曲线命中拦截。
 const curveEditable = computed(() => repair.value.tool === 'curve')
 // 七个工具彼此独立：放大后仍可执行灰度/反相/去背/补笔/擦除等位图步骤。
-// 放大不再自动生成曲线，也不再强制切换到矢量手绘模式。
-const bitmapEditingDisabled = computed(() => false)
+// 矢量单一轨制：一旦存在矢量曲线/矢量文本（或已矢量化），位图微调工具禁用；放大/一键修复/曲线仍可用。
+const vectorized = computed(() => !!repair.value.curves.strokes.length || !!repair.value.vectorText)
+const bitmapEditingDisabled = computed(() => vectorized.value)
 const arcToggleLabel = computed(() => {
   const sel = repair.value.curves.selectedSegment
   if (!sel) return '翻弧'
@@ -3174,6 +3178,7 @@ async function runOneClickRepair() {
 
     adoptGeneratedCurves(result.strokes)
     repair.value.tool = 'curve'
+    repair.value.vectorMode = 'vector'
     repair.value.dirty = true
     await nextTick()
     syncCurveCanvas()
@@ -3182,7 +3187,7 @@ async function runOneClickRepair() {
 
     const chain = steps.map(n => REPAIR_STEP_LABELS[n] || n).join(' → ')
     repair.value.stepDone = Object.fromEntries(REPAIR_STEP_ORDER.map(n => [n, true]))
-    repair.value.status = `七步完成：${chain}；补 ${result.stats.filledHoles} 洞 / 去 ${result.stats.removedSpecksBefore + result.stats.removedSpecksAfter} 杂点，${repair.value.appliedScale} 倍，曲线可直接微调`
+    repair.value.status = `七步完成：${chain}；补 ${result.stats.filledHoles} 洞 / 去 ${result.stats.removedSpecksBefore + result.stats.removedSpecksAfter} 杂点，${repair.value.appliedScale} 倍，已进入矢量编辑`
     toast(repair.value.status)
   } catch (e) {
     toast('一键修复失败：' + e.message)
@@ -3227,14 +3232,14 @@ function putRepairStepImage(result) {
 async function runRepairStepManual(step) {
   if (!repair.value.activeId || !repairCtx || repair.value.runningAuto || repair.value.runningStep) return
   if (!REPAIR_STEP_ORDER.includes(step)) return
-  if (bitmapEditingDisabled.value && step !== 'curve') { toast('放大后已禁用位图编辑，请使用矢量曲线工具'); return }
+  if (bitmapEditingDisabled.value && step !== 'curve' && step !== 'upscale') { toast('??????????????????????????????'); return }
   repair.value.runningStep = step
-  repair.value.status = `正在执行：${REPAIR_STEP_LABELS[step]}…`
+  repair.value.status = `?????${REPAIR_STEP_LABELS[step]}?`
   await nextTick()
   await new Promise(resolve => requestAnimationFrame(resolve))
   try {
     const before = captureRepairSnapshot()
-    if (!before) throw new Error('编辑器尚未就绪')
+    if (!before) throw new Error('???????')
     const src = repairCtx.getImageData(
       repairCrop.value.x, repairCrop.value.y,
       repairCanvasSize.value.w, repairCanvasSize.value.h)
@@ -3255,10 +3260,8 @@ async function runRepairStepManual(step) {
       || (step === 'fill' && !st.filledHoles && !st.whitePixels)
       || (step === 'erase' && !st.removedSpecks && !st.smoothedPixels)
     if (noop) {
-      repairUndo.pop(); updateRepairHist()
-      // 目标状态已满足也视为该步完成，避免进度指示停在原地让用户以为没生效
       repair.value.stepDone = { ...repair.value.stepDone, [step]: true }
-      repair.value.status = `${REPAIR_STEP_LABELS[step]}：当前图已满足要求，无需改动`
+      repair.value.status = `${REPAIR_STEP_LABELS[step]}??????????????`
       toast(repair.value.status)
       return
     }
@@ -3269,25 +3272,22 @@ async function runRepairStepManual(step) {
     repairUndo.push(before)
     if (repairUndo.length > 16) repairUndo.shift()
     repairRedo = []
-    updateRepairHist()
-
-    const applyCurveResult = (curveResult, { tool = 'curve', announce = true } = {}) => {
-      adoptGeneratedCurves(curveResult.strokes)
-      repair.value.tool = tool
-      if (announce) repair.value.stepDone = { ...repair.value.stepDone, curve: true }
-    }
 
     let curveStats = null
     if (step === 'curve') {
-      applyCurveResult(result)
+      adoptGeneratedCurves(result.strokes)
+      repair.value.tool = 'curve'
+      repair.value.vectorMode = 'vector'
+      repair.value.stepDone = { ...repair.value.stepDone, curve: true }
       curveStats = result.stats || {}
     } else if (step === 'upscale') {
-      // 放大不自动生成曲线/矢量；旧曲线基于放大前尺寸，需失效后由用户显式生成。
       invalidateCurves()
-      repair.value.stepDone = { ...repair.value.stepDone, upscale: true, curve: false }
+      regenerateCurvesFromPixels({ silent: true })
+      repair.value.tool = 'curve'
+      repair.value.vectorMode = 'vector'
+      repair.value.stepDone = { ...repair.value.stepDone, upscale: true, curve: repair.value.curves.strokes.length > 0 }
     } else {
-      // 像素变化后同步重建矢量曲线；但放大前不生成曲线（避免错位），等放大后统一生成。
-      const canAutoCurve = repair.value.appliedScale > 1 || ['fill', 'erase'].includes(step) && repair.value.curves.strokes.length > 0
+      const canAutoCurve = (Number(repair.value.appliedScale) || 1) > 1 || ((step === 'fill' || step === 'erase') && repair.value.curves.strokes.length > 0)
       if (canAutoCurve) {
         regenerateCurvesFromPixels({ silent: true })
       } else {
@@ -3300,7 +3300,8 @@ async function runRepairStepManual(step) {
       }
       repair.value.stepDone = { ...repair.value.stepDone, [step]: true, curve: repair.value.curves.strokes.length > 0 }
     }
-    if (!(step === 'upscale')) repair.value.stepDone = { ...repair.value.stepDone, [step]: true }
+    if (step !== 'upscale' && step !== 'curve') repair.value.stepDone = { ...repair.value.stepDone, [step]: true }
+
     repair.value.dirty = true
     await nextTick()
     syncCurveCanvas()
@@ -3311,14 +3312,14 @@ async function runRepairStepManual(step) {
     if (step === 'grayscale') msg += `：调整 ${st.grayscale || 0} 个像素`
     if (step === 'invert') msg += st.inverted ? '：已反相为白底黑字' : '：已是白底黑字，无需反相'
     if (step === 'background') msg += `：去 ${st.removedSpecks || 0} 个杂点，透明 ${st.transparentized || 0} 像素，纯黑 ${st.blackened || 0} 像素`
-    if (step === 'upscale') msg += `：${st.from?.join('×')} → ${st.to?.join('×')}（累计 ${repair.value.appliedScale} 倍）；未生成曲线，可按需生成后导出 SVG`
+    if (step === 'upscale') msg += `：${st.from?.join('×')} → ${st.to?.join('×')}（累计 ${repair.value.appliedScale} 倍）；已自动生成矢量曲线，可直接微调`
     if (step === 'curve') msg += `：生成 ${(curveStats?.strokes ?? st.strokes) || 0} 条可微调曲线`
     if (step === 'fill') msg += `：补 ${st.filledHoles || 0} 处空洞`
     if (step === 'erase') msg += `：去 ${st.removedSpecks || 0} 个杂点 / 平滑 ${st.smoothedPixels || 0} 像素`
-    repair.value.status = msg + (step === 'upscale' ? '；如需矢量请点击“生成曲线”' : '，可继续下一步或手动微调')
+    repair.value.status = msg + (step === 'upscale' ? '' : '，可继续下一步或手动微调')
     toast(msg)
   } catch (e) {
-    toast(`${REPAIR_STEP_LABELS[step]}失败：${e.message}`)
+    toast(`${REPAIR_STEP_LABELS[step]}???${e.message}`)
   } finally {
     repair.value.runningStep = ''
   }
@@ -3429,48 +3430,30 @@ async function saveRepair() {
   if (!repairCtx || !repair.value.activeId || repair.value.saving) return
   repair.value.saving = true
   try {
-    // 工作板带留白，导出时只裁剪当前图区域；尺寸为原图×倍数，服务端按倍数校验
-    const crop = repairCrop.value
-    const out = document.createElement('canvas')
-    out.width = repairCanvasSize.value.w
-    out.height = repairCanvasSize.value.h
-    out.getContext('2d').drawImage(repairCanvas,
-      crop.x, crop.y, out.width, out.height, 0, 0, out.width, out.height)
-    const blob = await canvasToBlob(out)
-    // 有曲线时始终按当前锚点即时序列化：矢量补笔/擦除后立即保存也不会漏掉最新编辑。
-    // 仅当像素编辑使曲线失效时，才按当前像素重建 SVG；矢量失败不阻断 PNG 主链路。
+    // 矢量单一轨制：只保存 SVG，不写 PNG 修复图；基础库原图不受影响。
+    const out = { width: repairCanvasSize.value.w, height: repairCanvasSize.value.h }
     let vectorTextToSave = ''
     if (repair.value.curves.strokes.length && !repair.value.vectorStale) vectorTextToSave = serializeRepairVectorFromCurves()
     else if (repair.value.vectorStale && repair.value.vectorText) vectorTextToSave = buildRepairVectorFromPixels()
     else if (repair.value.vectorText) vectorTextToSave = repair.value.vectorText
-    const d = await adminApi.saveImageRepair(repair.value.activeId, blob, repair.value.appliedScale)
-    repair.value.dirty = false
-    let vectorSaved = false
-    let vectorError = ''
-    if (vectorTextToSave) {
-      try {
-        await adminApi.saveImageVector(repair.value.activeId, vectorTextToSave, out.width, out.height)
-        adoptRepairVector(vectorTextToSave)
-        vectorSaved = true
-        if (repair.value.active) repair.value.active.hasVector = true
-      } catch (e) {
-        vectorError = e.message
-        // 位图已落库但矢量未落库：保留未保存标记，避免用户以为矢量也已同步。
-        repair.value.dirty = true
-      }
+    // 若已矢量化但尚未提取到曲线，按当前像素即时重建一次。
+    if (!vectorTextToSave && vectorized.value) vectorTextToSave = buildRepairVectorFromPixels()
+    if (!vectorTextToSave) {
+      toast('请先生成曲线后再保存矢量')
+      repair.value.status = '未保存：请先放大/一键修复或生成曲线'
+      return
     }
+    const d = await adminApi.saveImageVector(repair.value.activeId, vectorTextToSave, out.width, out.height)
+    adoptRepairVector(vectorTextToSave)
+    repair.value.dirty = false
     if (repair.value.active) {
       repair.value.active.repaired = true
+      repair.value.active.hasVector = true
       repair.value.active.repair_updated_at = d.repairedAt || ''
-      repair.value.active.repair_count = d.repairCount || 0
       if (d.url) repair.value.active.url = d.url
     }
-    repair.value.status = vectorSaved
-      ? '修复与矢量已保存；原图仍保留，可随时还原'
-      : vectorError
-        ? `修复已保存，矢量保存失败：${vectorError}`
-        : '修复已保存；原图仍保留，可随时还原'
-    toast(vectorError ? '位图已保存，矢量保存失败' : vectorSaved ? '修复与矢量已保存' : '修复已保存')
+    repair.value.status = '矢量已保存；原图仍保留，可随时还原'
+    toast('矢量已保存')
     await loadRepairImages(repair.value.page)
     const fresh = findRepairItem(repair.value.activeId)
     if (fresh && repair.value.active) repair.value.active = { ...repair.value.active, ...fresh }
@@ -4483,10 +4466,10 @@ onUnmounted(() => {
                         <button class="rtp-chip" :class="{ on: activeToolChip === 'grayscale' }" type="button" role="tab" :aria-selected="activeToolChip === 'grayscale'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('grayscale')"><span>1</span>灰度</button>
                         <button class="rtp-chip" :class="{ on: activeToolChip === 'invert' }" type="button" role="tab" :aria-selected="activeToolChip === 'invert'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('invert')"><span>2</span>反相</button>
                         <button class="rtp-chip" :class="{ on: activeToolChip === 'background' }" type="button" role="tab" :aria-selected="activeToolChip === 'background'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('background')"><span>3</span>去背景杂点</button>
-                        <button class="rtp-chip" :class="{ on: activeToolChip === 'upscale' }" type="button" role="tab" :aria-selected="activeToolChip === 'upscale'" :disabled="bitmapEditingDisabled" @click.stop="onFloatStepClick('upscale')"><span>4</span>放大</button>
+                        <button class="rtp-chip" :class="{ on: activeToolChip === 'upscale' }" type="button" role="tab" :aria-selected="activeToolChip === 'upscale'" :disabled="!repair.activeId" @click.stop="onFloatStepClick('upscale')"><span>4</span>放大</button>
                         <button class="rtp-chip" :class="{ on: activeToolChip === 'curve' }" type="button" role="tab" :aria-selected="activeToolChip === 'curve'" @click.stop="onFloatToolClick('curve', 'curve')"><span>5</span>曲线</button>
-                        <button class="rtp-chip" :class="{ on: activeToolChip === 'brush' }" type="button" role="tab" :aria-selected="activeToolChip === 'brush'" @click.stop="onFloatToolClick('brush', 'fill')"><span>6</span>补笔</button>
-                        <button class="rtp-chip" :class="{ on: activeToolChip === 'eraser' }" type="button" role="tab" :aria-selected="activeToolChip === 'eraser'" @click.stop="onFloatToolClick('eraser', 'erase')"><span>7</span>擦除</button>
+                        <button class="rtp-chip" :class="{ on: activeToolChip === 'brush' }" type="button" role="tab" :aria-selected="activeToolChip === 'brush'" @click.stop="onFloatToolClick('brush', 'fill')" :disabled="bitmapEditingDisabled"><span>6</span>补笔</button>
+                        <button class="rtp-chip" :class="{ on: activeToolChip === 'eraser' }" type="button" role="tab" :aria-selected="activeToolChip === 'eraser'" @click.stop="onFloatToolClick('eraser', 'erase')" :disabled="bitmapEditingDisabled"><span>7</span>擦除</button>
                       </div>
                       <div class="rtp-detail">
                         <section v-show="activeToolPane === 'grayscale'" class="rtp-pane" data-tool="grayscale">
@@ -4504,8 +4487,8 @@ onUnmounted(() => {
                         </section>
                         <section v-show="activeToolPane === 'upscale'" class="rtp-pane" data-tool="upscale">
                           <div class="rtp-pane-head"><b>4. 放大</b></div>
-                          <label class="rtp-field"><span>放大倍数 <b>{{ repair.requestedScale }}×</b></span><select v-model.number="repair.requestedScale" class="rtp-select" :disabled="bitmapEditingDisabled" @change="scheduleFloatPreview('upscale')"><option :value="1">1×</option><option :value="2">2×</option><option :value="4">4×</option><option :value="10">10×</option><option :value="20">20×</option><option :value="50">50×</option><option :value="100">100×</option></select></label>
-                          <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="bitmapEditingDisabled || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('upscale')">执行放大</button></div>
+                          <label class="rtp-field"><span>放大倍数 <b>{{ repair.requestedScale }}×</b></span><select v-model.number="repair.requestedScale" class="rtp-select" :disabled="!repair.activeId" @change="scheduleFloatPreview('upscale')"><option :value="1">1×</option><option :value="2">2×</option><option :value="4">4×</option><option :value="10">10×</option><option :value="20">20×</option><option :value="50">50×</option><option :value="100">100×</option></select></label>
+                          <div class="rtp-btn-row"><button class="rtp-btn primary" type="button" :disabled="!repair.activeId || !!repair.runningStep || repair.runningAuto" @click.stop="runFloatStepExecute('upscale')">执行放大</button></div>
                         </section>
                         <section v-show="activeToolPane === 'curve'" class="rtp-pane" data-tool="curve">
                           <div class="rtp-pane-head"><b>5. 曲线</b><span class="rtp-info">{{ curveSummary }}</span></div>
@@ -4543,7 +4526,7 @@ onUnmounted(() => {
                         </section>
                       </div>
                       <div class="rtp-foot">
-                        <button class="rtp-btn primary" type="button" :disabled="!!repair.runningStep || repair.runningAuto || floatPreview.running || (bitmapEditingDisabled && activeToolPane !== 'curve')" @click.stop="runFloatStepExecute(activeToolPane)">{{ floatPreview.running ? '执行中…' : (floatPreview.applied && floatPreview.step === activeToolPane ? '应用本步' : '执行本步') }}</button>
+                        <button class="rtp-btn primary" type="button" :disabled="!!repair.runningStep || repair.runningAuto || floatPreview.running || (bitmapEditingDisabled && activeToolPane !== 'curve' && activeToolPane !== 'upscale')" @click.stop="runFloatStepExecute(activeToolPane)">{{ floatPreview.running ? '执行中…' : (floatPreview.applied && floatPreview.step === activeToolPane ? '应用本步' : '执行本步') }}</button>
                         <button class="rtp-btn" type="button" :disabled="!floatPreview.base && !(floatPreview.step === activeToolPane && floatPreview.applied)" @click.stop="revertFloatPreview">还原本步</button>
                         <span v-if="floatPreview.running" class="rtp-state">预览中…</span>
                       </div>

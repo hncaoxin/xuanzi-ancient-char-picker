@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { db, initDb, getAgeGroup, USER_TYPES } from './db.js';
 import { parsePngInfo, validateRepairUpload } from './repairUpload.js';
 import { validateRepairVector } from './repairVector.js';
+import { selectServingFile } from './imageVariant.js';
 import { signToken, hashPassword, verifyPassword, authRequired, adminRequired, getUserById, INSECURE_JWT_SECRET } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -329,19 +330,24 @@ app.get('/api/img/:id', (req, res) => {
   if (!imgSessionFor(req, uid)) return bad(res, '登录状态已失效，请重新登录后查看', 403);
   if (!riskCheck('img', `user:${uid}`, req, res)) return;
   if (!riskCheck('img', `ip:${clientIp(req)}`, req, res)) return;
-  const row = db.prepare('SELECT file_name, repair_file_name FROM images WHERE id=?').get(id);
+  const row = db.prepare('SELECT file_name, repair_file_name, repair_vector_name FROM images WHERE id=?').get(id);
   if (!row) return bad(res, '图片不存在', 404);
-  // 修复版本存于可写的 REPAIR_DIR，不能交给 nginx 的 /_img/ 只读目录，直接由 node 发送。
-  const repairAbs = resolveRepairFile(row.repair_file_name);
-  const originalAbs = resolveImgFile(row.file_name);
-  const abs = repairAbs || originalAbs;
+  // 出图优先级：矢量 SVG > 修复 PNG（兼容旧数据）> 基础库原图。
+  // 矢量/修复版存于可写 REPAIR_DIR，不能交给 nginx /_img/ 只读目录，直接由 node 发送。
+  const serving = selectServingFile(row, {
+    vector: resolveVectorFile,
+    repair: resolveRepairFile,
+    original: resolveImgFile,
+  });
+  const abs = serving?.path;
   if (!abs) return bad(res, '图片不存在', 404);
-  res.setHeader('Content-Type', IMG_MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream');
+  const isOriginal = abs && row.file_name && abs === resolveImgFile(row.file_name);
+  res.setHeader('Content-Type', serving.mime || IMG_MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream');
   res.setHeader('Cache-Control', 'private, max-age=300, no-transform');
   res.setHeader('Content-Disposition', 'inline');
   res.setHeader('X-Robots-Tag', 'noimageindex, noarchive');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-  if (IMG_ACCEL && !repairAbs) {
+  if (IMG_ACCEL && isOriginal) {
     res.setHeader('X-Accel-Redirect', IMG_ACCEL_PREFIX + encodeURIComponent(path.basename(String(row.file_name))));
     return res.end();
   }
@@ -612,8 +618,8 @@ app.get('/api/admin/images', adminRequired, (req, res) => {
     where.push('i.enabled=0');
   } else {
     where.push('i.enabled=1');
-    if (state === 'repaired') where.push("i.repair_file_name<>''");
-    else if (state === 'pending') where.push("(i.repair_file_name IS NULL OR i.repair_file_name='')");
+    if (state === 'repaired') where.push("i.repair_vector_name<>''");
+    else if (state === 'pending') where.push("(i.repair_vector_name IS NULL OR i.repair_vector_name='')");
   }
   if (q) {
     where.push('(i.char LIKE ? OR i.author LIKE ? OR i.dynasty LIKE ? OR i.source_title LIKE ? OR i.file_name LIKE ?)');
@@ -631,7 +637,7 @@ app.get('/api/admin/images', adminRequired, (req, res) => {
     ORDER BY i.char, i.id LIMIT ? OFFSET ?`).all(...args, pageSize, (page - 1) * pageSize);
   const items = rows.map(r => ({
     ...r,
-    repaired: !!r.repair_file_name,
+    repaired: !!r.repair_vector_name,
     hasVector: !!r.repair_vector_name,
     removed: !r.enabled,
     url: imageUrl(r, req),
@@ -667,9 +673,9 @@ app.get('/api/admin/good-library', adminRequired, (req, res) => {
     style: r.style,
     author: r.author,
     image_id: r.image_id,
-    repaired: !!r.repair_file_name,
+    repaired: !!r.repair_vector_name,
     hasVector: !!r.repair_vector_name,
-    scale: r.repair_file_name ? (r.repair_scale || 1) : 1,
+    scale: r.repair_vector_name ? (r.repair_scale || 1) : 1,
     created_at: r.created_at,
     url: imageUrl({ id: r.image_id, repair_updated_at: r.repair_updated_at }, req),
   }));
@@ -712,9 +718,8 @@ app.get('/api/admin/images/:id/vector', adminRequired, (req, res) => {
 app.post('/api/admin/images/:id/vector', adminRequired, rateLimit({ windowMs: 10 * 60_000, max: 120, key: 'admin-vector' }),
   express.raw({ type: ['image/svg+xml', 'text/plain', 'application/xml', 'application/octet-stream'], limit: '2mb' }), (req, res) => {
     const id = asInt(req.params.id, 0, 1);
-    const row = db.prepare('SELECT id,char,repair_file_name,repair_width,repair_height FROM images WHERE id=?').get(id);
+    const row = db.prepare('SELECT id,char,repair_file_name,repair_width,repair_height,repair_vector_name FROM images WHERE id=?').get(id);
     if (!row) return bad(res, '图片不存在', 404);
-    if (!row.repair_file_name) return bad(res, '请先保存修复图片，再保存矢量图');
     const width = asInt(req.headers['x-repair-width'] ?? req.query.width, 0, 1);
     const height = asInt(req.headers['x-repair-height'] ?? req.query.height, 0, 1);
     const text = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : (typeof req.body === 'string' ? req.body : '');
@@ -726,7 +731,8 @@ app.post('/api/admin/images/:id/vector', adminRequired, rateLimit({ windowMs: 10
     try {
       fs.writeFileSync(tmp, text, 'utf8');
       fs.renameSync(tmp, abs);
-      db.prepare('UPDATE images SET repair_vector_name=? WHERE id=?').run(fileName, id);
+      // repair_updated_at 作为 imageUrl 的缓存版本号，必须随矢量更新一起推进。
+      db.prepare("UPDATE images SET repair_vector_name=?, repair_updated_at=datetime('now') WHERE id=?").run(fileName, id);
       if (row.repair_vector_name && row.repair_vector_name !== fileName) {
         const old = path.join(REPAIR_DIR, path.basename(row.repair_vector_name));
         try { if (fs.existsSync(old)) fs.unlinkSync(old); } catch (e) { console.warn('[vector] 清理旧文件失败', old, e.message); }
@@ -741,11 +747,14 @@ app.post('/api/admin/images/:id/vector', adminRequired, rateLimit({ windowMs: 10
       char: row.char, bytes: check.info.bytes, paths: check.info.pathCount,
       width, height,
     });
-    ok(res, { ok: true, vectorUrl: `/api/admin/images/${id}/vector`, pathCount: check.info.pathCount });
+    const fresh = db.prepare('SELECT repair_updated_at FROM images WHERE id=?').get(id);
+    ok(res, { ok: true, vectorUrl: `/api/admin/images/${id}/vector`, url: imageUrl({ id, repair_updated_at: fresh?.repair_updated_at }, req), repairedAt: fresh?.repair_updated_at || '', pathCount: check.info.pathCount });
   });
 
+// 矢量单一轨制下停用 PNG 修复写入（前端不再调用）；保留端点以避免旧客户端误用时写入不可见数据。
 app.post('/api/admin/images/:id/repair', adminRequired, rateLimit({ windowMs: 10 * 60_000, max: 120, key: 'admin-repair' }),
   express.raw({ type: ['image/png', 'image/jpeg'], limit: '64mb' }), (req, res) => {
+    return bad(res, '修复已切换为矢量模式，请在客户端保存矢量图（SVG）', 410);
     const id = asInt(req.params.id, 0, 1);
     const rawScale = req.headers['x-repair-scale'] ?? req.query.scale;
     const scale = rawScale == null || rawScale === '' ? 1 : Number(rawScale);
@@ -838,7 +847,7 @@ app.get('/api/admin/overview', adminRequired, (_req, res) => {
   const images = db.prepare('SELECT COUNT(*) c FROM images WHERE enabled=1').get().c;
   const selections = db.prepare('SELECT COUNT(*) c FROM selections').get().c;
   // 三个字库计数：基础=全部原图，修复=已有最新修复结果，好字=用户选字（去重到图片）
-  const repairedImages = db.prepare("SELECT COUNT(*) c FROM images WHERE enabled=1 AND repair_file_name<>''").get().c;
+  const repairedImages = db.prepare("SELECT COUNT(*) c FROM images WHERE enabled=1 AND repair_vector_name<>''").get().c;
   const goodImages = db.prepare('SELECT COUNT(DISTINCT s.image_id) c FROM selections s JOIN images i ON i.id=s.image_id WHERE i.enabled=1').get().c;
   const done = db.prepare("SELECT COUNT(*) c FROM progress WHERE status IN ('done','skipped_none')").get().c;
   const skippedNone = db.prepare("SELECT COUNT(*) c FROM progress WHERE status = 'skipped_none'").get().c;
