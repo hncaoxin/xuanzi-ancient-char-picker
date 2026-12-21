@@ -348,6 +348,7 @@ async function runFloatStepExecute(step) {
   if (floatPreview.value.step === step && floatPreview.value.applied && floatPreview.value.base) {
     commitFloatPreviewIfApplied()
     resetFloatPreviewSession()
+    if (step === 'upscale') { floatStep.value = 'curve'; floatPanelOpen.value = true }
     toast(REPAIR_STEP_LABELS[step] + '已应用')
     return
   }
@@ -3180,6 +3181,9 @@ async function runOneClickRepair() {
     repair.value.tool = 'curve'
     repair.value.vectorMode = 'vector'
     repair.value.dirty = true
+    // 一键修复后自动进入矢量编辑：工具面板切到「曲线」
+    floatStep.value = 'curve'
+    floatPanelOpen.value = true
     await nextTick()
     syncCurveCanvas()
     fitRepair()
@@ -3232,14 +3236,14 @@ function putRepairStepImage(result) {
 async function runRepairStepManual(step) {
   if (!repair.value.activeId || !repairCtx || repair.value.runningAuto || repair.value.runningStep) return
   if (!REPAIR_STEP_ORDER.includes(step)) return
-  if (bitmapEditingDisabled.value && step !== 'curve' && step !== 'upscale') { toast('??????????????????????????????'); return }
+  if (bitmapEditingDisabled.value && step !== 'curve' && step !== 'upscale') { toast('已进入矢量编辑，请使用曲线工具；如需重建可再次放大或一键修复'); return }
   repair.value.runningStep = step
-  repair.value.status = `?????${REPAIR_STEP_LABELS[step]}?`
+  repair.value.status = `正在执行：${REPAIR_STEP_LABELS[step]}…`
   await nextTick()
   await new Promise(resolve => requestAnimationFrame(resolve))
   try {
     const before = captureRepairSnapshot()
-    if (!before) throw new Error('???????')
+    if (!before) throw new Error('编辑器尚未就绪')
     const src = repairCtx.getImageData(
       repairCrop.value.x, repairCrop.value.y,
       repairCanvasSize.value.w, repairCanvasSize.value.h)
@@ -3261,7 +3265,7 @@ async function runRepairStepManual(step) {
       || (step === 'erase' && !st.removedSpecks && !st.smoothedPixels)
     if (noop) {
       repair.value.stepDone = { ...repair.value.stepDone, [step]: true }
-      repair.value.status = `${REPAIR_STEP_LABELS[step]}??????????????`
+      repair.value.status = `${REPAIR_STEP_LABELS[step]}：当前图已满足要求，无需改动`
       toast(repair.value.status)
       return
     }
@@ -3286,6 +3290,9 @@ async function runRepairStepManual(step) {
       repair.value.tool = 'curve'
       repair.value.vectorMode = 'vector'
       repair.value.stepDone = { ...repair.value.stepDone, upscale: true, curve: repair.value.curves.strokes.length > 0 }
+      // 自动进入矢量编辑：工具面板同步切到「曲线」
+      floatStep.value = 'curve'
+      floatPanelOpen.value = true
     } else {
       const canAutoCurve = (Number(repair.value.appliedScale) || 1) > 1 || ((step === 'fill' || step === 'erase') && repair.value.curves.strokes.length > 0)
       if (canAutoCurve) {
@@ -3319,7 +3326,7 @@ async function runRepairStepManual(step) {
     repair.value.status = msg + (step === 'upscale' ? '' : '，可继续下一步或手动微调')
     toast(msg)
   } catch (e) {
-    toast(`${REPAIR_STEP_LABELS[step]}???${e.message}`)
+    toast(`${REPAIR_STEP_LABELS[step]}失败：${e.message}`)
   } finally {
     repair.value.runningStep = ''
   }

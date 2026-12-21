@@ -293,7 +293,8 @@ check('补笔/擦除未进入手动画线模式', await evaluate(`!document.quer
   const exportAfter = await evaluate(`JSON.stringify((() => { const b = [...document.querySelectorAll('.repair-foot-actions button')].find(x => x.textContent.includes('导出矢量SVG')); const c=document.querySelector('.rtp-info')?.textContent||''; return {disabled: !!b && b.disabled === true, curve:c, status: document.querySelector('.repair-status-text')?.textContent||''}; })())`);
   const ex = JSON.parse(exportAfter);
   check('放大后SVG导出可用(矢量已生成)', ex.disabled === false, exportAfter);
-  check('修复5 放大后进入矢量编辑状态', (ex.status||'').includes('矢量'), ex.status);
+  const chipAfterUpscale = await evaluate(`document.querySelector('.rtp-chip.on')?.textContent.trim() || ''`);
+  check('修复5 放大后进入矢量编辑状态', (ex.status||'').includes('已自动生成矢量曲线') && ex.disabled === false && (ex.curve||'').includes('/') && chipAfterUpscale.includes('曲线'), `${ex.status} | chip=${chipAfterUpscale} | curve=${ex.curve}`);
 
   // 矢量单一轨制：放大后位图微调工具禁用
   const bitmapDisabled = JSON.parse(await evaluate(`JSON.stringify((() => {
