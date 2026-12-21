@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, initDb, getAgeGroup, USER_TYPES } from './db.js';
-import { parsePngInfo, validateRepairUpload } from './repairUpload.js';
+import { parseImageInfo, parsePngInfo, validateRepairUpload } from './repairUpload.js';
 import { validateRepairVector } from './repairVector.js';
 import { selectServingFile } from './imageVariant.js';
 import { signToken, hashPassword, verifyPassword, authRequired, adminRequired, getUserById, INSECURE_JWT_SECRET } from './auth.js';
@@ -113,16 +113,15 @@ try {
   console.error('[repair] 修复目录不可写:', REPAIR_DIR, e.message);
 }
 
-// PNG 结构解析与尺寸/倍数校验见 ./repairUpload.js（纯模块，便于单测）。
-function readPngSize(file) {
+// 图片尺寸解析见 ./repairUpload.js（纯模块，便于单测）。
+function readImageSize(file) {
   try {
-    // 必须读完整文件：pngStructureOk 要一直解析到 IEND，
-    // 只读 33 字节会导致所有合法 PNG 都被判为结构异常。
-    return parsePngInfo(fs.readFileSync(file));
+    return parseImageInfo(fs.readFileSync(file), path.basename(file));
   } catch {
     return null;
   }
 }
+function readPngSize(file) { return readImageSize(file); }
 function resolveImgFile(name) {
   const base = path.basename(String(name || ''));
   if (!base) return '';
@@ -693,7 +692,7 @@ app.get('/api/admin/images/:id/file', adminRequired, (req, res) => {
     : (resolveRepairFile(row.repair_file_name) || resolveImgFile(row.file_name));
   if (!abs) return bad(res, '图片不存在', 404);
   res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Content-Type', IMG_MIME[path.extname(abs).toLowerCase()] || 'image/png');
+  res.setHeader('Content-Type', IMG_MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream');
   res.setHeader('Content-Disposition', 'inline');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   return res.sendFile(abs);
@@ -753,7 +752,7 @@ app.post('/api/admin/images/:id/vector', adminRequired, rateLimit({ windowMs: 10
 
 // 矢量单一轨制下停用 PNG 修复写入（前端不再调用）；保留端点以避免旧客户端误用时写入不可见数据。
 app.post('/api/admin/images/:id/repair', adminRequired, rateLimit({ windowMs: 10 * 60_000, max: 120, key: 'admin-repair' }),
-  express.raw({ type: ['image/png', 'image/jpeg'], limit: '64mb' }), (req, res) => {
+  express.raw({ type: ['image/png', 'application/octet-stream'], limit: '64mb' }), (req, res) => {
     return bad(res, '修复已切换为矢量模式，请在客户端保存矢量图（SVG）', 410);
     const id = asInt(req.params.id, 0, 1);
     const rawScale = req.headers['x-repair-scale'] ?? req.query.scale;
@@ -765,8 +764,8 @@ app.post('/api/admin/images/:id/repair', adminRequired, rateLimit({ windowMs: 10
     if (png.bitDepth !== 8 || (png.colorType !== 6 && png.colorType !== 2)) return bad(res, '仅支持 8 位 RGB/RGBA PNG');
     const origAbs = resolveImgFile(row.file_name);
     if (!origAbs) return bad(res, '原始图片不存在', 404);
-    const orig = readPngSize(origAbs);
-    if (!orig) return bad(res, '原始图片格式异常，无法校验', 500);
+    const orig = readImageSize(origAbs);
+    if (!orig) return bad(res, '原始图片格式异常或不受支持（需 PNG/JPG），无法校验', 500);
     const check = validateRepairUpload({ original: orig, png, scale });
     if (!check.ok) return bad(res, check.error);
     const fileName = `repair-${id}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.png`;

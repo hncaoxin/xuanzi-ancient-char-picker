@@ -7,9 +7,12 @@ import { db, initDb } from './db.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const IMG_DIR = path.resolve(process.env.IMG_DIR || path.resolve(__dirname, '../../../app/cache/img'));
 
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg']);
+
 function parseFileName(fileName) {
-  if (!fileName.endsWith('.png')) return null;
-  const base = fileName.slice(0, -4);
+  const ext = path.extname(fileName).toLowerCase();
+  if (!IMAGE_EXTS.has(ext)) return null;
+  const base = fileName.slice(0, -ext.length);
   const parts = base.split('-');
   // expected: char-style-author-dynasty-source (5). Some have trailing -2 etc; join extras into source.
   if (parts.length < 5) return null;
@@ -24,8 +27,8 @@ function main() {
     console.error('IMG_DIR not found:', IMG_DIR);
     process.exit(1);
   }
-  const files = fs.readdirSync(IMG_DIR).filter(f => f.endsWith('.png'));
-  console.log('Found png files:', files.length, 'in', IMG_DIR);
+  const files = fs.readdirSync(IMG_DIR).filter(f => IMAGE_EXTS.has(path.extname(f).toLowerCase()));
+  console.log('Found image files:', files.length, 'in', IMG_DIR);
 
   const insertChar = db.prepare('INSERT OR IGNORE INTO characters(char) VALUES (?)');
   const getChar = db.prepare('SELECT id, char FROM characters WHERE char=?');
