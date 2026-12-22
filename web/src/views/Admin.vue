@@ -2245,6 +2245,7 @@ function drawRepairCurves() {
   const sel = repair.value.curves.selectedAnchor
   const selSeg = repair.value.curves.selectedSegment
   const sm = repair.value.curveSmooth
+  const hideAnchors = !!repair.value.showOriginal
   strokes.forEach((s, idx) => {
     const active = idx === repair.value.activeStroke
     ctx.save()
@@ -2257,10 +2258,10 @@ function drawRepairCurves() {
     ctx.beginPath(); drawSmoothCurvePath(ctx, s.outer, sm, s.arcs?.outer, s.segModes?.outer, 1, s.segCurv?.outer, s.handles?.outer); ctx.stroke()
     ctx.strokeStyle = active ? '#14A37A' : 'rgba(20,163,122,.5)'
     s.holes.forEach((h, hi) => { ctx.beginPath(); drawSmoothCurvePath(ctx, h, sm, s.arcs?.holes?.[hi], s.segModes?.holes?.[hi], -1, s.segCurv?.holes?.[hi], s.handles?.holes?.[hi]); ctx.stroke() })
-    if (active && curveEditable.value && selSeg && selSeg.stroke === idx) {
+    if (!hideAnchors && active && curveEditable.value && selSeg && selSeg.stroke === idx) {
       drawSelectedCurveSegment(ctx, s, selSeg, sm, scale)
     }
-    if (active && curveEditable.value) {
+    if (!hideAnchors && active && curveEditable.value) {
       const rr = 6.8 / scale
       const drawPt = (pt, color, key) => {
         const selected = isAnchorSelected(idx, key)
@@ -2312,7 +2313,7 @@ function drawRepairCurves() {
   })
 
   // 手动画线草稿预览（PS Pen 风格：落点 + 橡皮筋 + 手柄）
-  if (draft && draft.points.length) {
+  if (!hideAnchors && draft && draft.points.length) {
     const dpts = draft.points
     const dh = draft.handles || []
     ctx.save()
@@ -3030,7 +3031,7 @@ function onRepairPointerDown(ev) {
     return
   }
   // 曲线锚点拖动优先于绘制；不改动像素，不进入撤销栈
-  const handleHit = (!repair.value.curveAddMode && !repair.value.curveDrawMode && ev.detail < 2) ? hitCurveHandle(p) : null
+  const handleHit = (!repair.value.showOriginal && !repair.value.curveAddMode && !repair.value.curveDrawMode && ev.detail < 2) ? hitCurveHandle(p) : null
   if (handleHit) {
     ev.preventDefault()
     const cs = activeCurve.value
@@ -3061,8 +3062,8 @@ function onRepairPointerDown(ev) {
     try { repairCanvas.setPointerCapture?.(ev.pointerId) } catch { /* ignore */ }
     return
   }
-  const anchor = (!repair.value.curveDrawMode) ? hitCurveAnchor(p) : null
-  const segHit = (curveEditable.value && !repair.value.curveAddMode && !repair.value.curveDrawMode && ev.detail < 2) ? hitCurveSegment(p) : null
+  const anchor = (!repair.value.showOriginal && !repair.value.curveDrawMode) ? hitCurveAnchor(p) : null
+  const segHit = (!repair.value.showOriginal && curveEditable.value && !repair.value.curveAddMode && !repair.value.curveDrawMode && ev.detail < 2) ? hitCurveSegment(p) : null
   // Prefer segment selection over anchor when a segment is hit.
   const zoom = repair.value.zoom || 1
   let useAnchor = false
@@ -3871,7 +3872,7 @@ async function reloadRepair() {
 }
 async function toggleOriginal() {
   if (!repair.value.activeId) return
-  if (repair.value.showOriginal) { repair.value.showOriginal = false; return }
+  if (repair.value.showOriginal) { repair.value.showOriginal = false; drawRepairCurves(); return }
   if (!repairOriginalUrl.value) {
     try {
       const blob = await adminApi.imageBlob(repair.value.activeId, 'original')
@@ -3884,6 +3885,7 @@ async function toggleOriginal() {
     }
   }
   repair.value.showOriginal = true
+  drawRepairCurves()
 }
 function canvasToBlob(canvas) {
   return new Promise((resolve, reject) => {
