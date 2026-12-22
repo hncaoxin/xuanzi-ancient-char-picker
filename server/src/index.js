@@ -564,6 +564,218 @@ app.get('/api/task/chars', authRequired, (req, res) => {
   ok(res, { items, progress: getOverallProgress(req.user.id) });
 });
 
+// --- user repair library (read-only) ---
+// 仅供普通登录用户按汉字检索“修复库”图片（已生成矢量修复版的条目），用于桌面端预览/选取。
+// 不暴露管理字段与管理操作；图片仍通过签名 /api/img 链路出图（修复版优先）。
+app.get('/api/repair-library', authRequired, riskGuard('api'), (req, res) => {
+  const char = cleanStr(req.query.char, 10);
+  const style = cleanStr(req.query.style, 20);
+  const page = asInt(req.query.page, 1, 1, 100000);
+  const pageSize = asInt(req.query.pageSize, 24, 1, 100);
+  if (!char) return bad(res, '请提供要查询的汉字（char）');
+
+  const charRow = db.prepare('SELECT id,char,enabled FROM characters WHERE char=?').get(char);
+  if (!charRow || !charRow.enabled) {
+    issueImgSession(req, res, { id: req.user.id, role: 'user' });
+    return ok(res, { char: charRow ? { id: charRow.id, char: charRow.char } : { char }, items: [], total: 0, page, pageSize, styles: [] });
+  }
+
+  const styleRows = db.prepare(`
+    SELECT DISTINCT i.style
+    FROM images i
+    WHERE i.char_id=? AND i.enabled=1 AND i.repair_vector_name<>''
+      AND i.style IS NOT NULL AND i.style<>''
+    ORDER BY CASE
+      WHEN i.style='行书' OR i.style='行' THEN 1
+      WHEN i.style='楷书' OR i.style='楷' THEN 2
+      WHEN i.style='隶书' OR i.style='隶' THEN 3
+      WHEN i.style='篆书' OR i.style='篆' THEN 4
+      WHEN i.style='草书' OR i.style='草' THEN 5
+      ELSE 99 END, i.style
+  `).all(charRow.id).map(r => r.style);
+
+  const where = ["i.char_id=?", "i.enabled=1", "i.repair_vector_name<>''"];
+  const args = [charRow.id];
+  if (style) { where.push('i.style=?'); args.push(style); }
+  const whereSql = where.join(' AND ');
+  const total = db.prepare(`SELECT COUNT(*) c FROM images i WHERE ${whereSql}`).get(...args).c;
+  const rows = db.prepare(`
+    SELECT i.id, i.char_id, i.char, i.style, i.author, i.dynasty, i.source_title, i.repair_updated_at, i.repair_vector_name
+    FROM images i
+    WHERE ${whereSql}
+    ORDER BY CASE
+      WHEN i.style='行书' OR i.style='行' THEN 1
+      WHEN i.style='楷书' OR i.style='楷' THEN 2
+      WHEN i.style='隶书' OR i.style='隶' THEN 3
+      WHEN i.style='篆书' OR i.style='篆' THEN 4
+      WHEN i.style='草书' OR i.style='草' THEN 5
+      ELSE 99 END, i.style, i.dynasty, i.author, i.id
+    LIMIT ? OFFSET ?
+  `).all(...args, pageSize, (page - 1) * pageSize);
+
+  // 确保桌面端首次进入即可拿到图片会话 cookie（即使未显式调用 /api/img-session）
+  issueImgSession(req, res, { id: req.user.id, role: 'user' });
+  const selectedImageIds = db.prepare('SELECT image_id FROM selections WHERE user_id=? AND char_id=? ORDER BY id').all(req.user.id, charRow.id).map(r => r.image_id);
+  const selectedSet = new Set(selectedImageIds);
+  const items = rows.map(r => ({
+    id: r.id,
+    char_id: r.char_id,
+    char: r.char,
+    style: r.style,
+    author: r.author,
+    dynasty: r.dynasty,
+    source_title: r.source_title,
+    hasVector: !!r.repair_vector_name,
+    repairedAt: r.repair_updated_at || '',
+    inGoodLibrary: selectedSet.has(r.id),
+    url: imageUrl({ id: r.id, repair_updated_at: r.repair_updated_at }, req),
+    fileUrl: `/api/repair-library/${r.id}/file`,
+  }));
+
+  ok(res, {
+    char: { id: charRow.id, char: charRow.char, ...charInfo(charRow.char), ...charVariants(charRow.char) },
+    items, total, page, pageSize, styles: styleRows, selectedImageIds,
+  });
+});
+
+// 普通用户图片会话自愈：桌面端可凭 Bearer token 补发图片会话 cookie（与管理员 /api/admin/img-session 对称）。
+// 同时提供 /api/auth/img-session（CORS 正常）与 /api/img-session（兼容旧路径；该前缀会跳过 CORS）。
+function handleUserImgSession(req, res) {
+  issueImgSession(req, res, { id: req.user.id, role: 'user' });
+  ok(res, { ok: true, user: { id: req.user.id } });
+}
+app.post('/api/auth/img-session', authRequired, handleUserImgSession);
+app.post('/api/img-session', authRequired, handleUserImgSession);
+
+// 退出登录（无状态 JWT）：清理图片会话 cookie，客户端再丢弃 token 即完成退出。
+app.post('/api/auth/logout', authRequired, (req, res) => {
+  const ck = parseCookies(req);
+  const names = ['pick_s', 'pick_as'];
+  const dels = [];
+  for (const name of names) {
+    const sid = ck[name];
+    if (sid) imgSessions.delete(sid);
+    const attrs = [`${name}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
+    if (wantSecureCookie(req)) attrs.push('Secure');
+    dels.push(attrs.join('; '));
+  }
+  if (dels.length) res.setHeader('Set-Cookie', dels);
+  ok(res, { ok: true });
+});
+
+// 普通用户按图片ID获取“修复库”图片文件（Bearer 鉴权，不依赖图片会话 cookie）。
+// 便于桌面端直接预览/调取，避免跨域 cookie 限制；仅允许已修复矢量图。
+app.get('/api/repair-library/:id/file', authRequired, rateLimit({ windowMs: 60_000, max: 240, key: 'repair-file' }), (req, res) => {
+  const id = asInt(req.params.id, 0, 1);
+  const row = db.prepare('SELECT id,char,enabled,file_name,repair_file_name,repair_vector_name FROM images WHERE id=?').get(id);
+  if (!row || !row.enabled) return bad(res, '图片不存在', 404);
+  if (!row.repair_vector_name) return bad(res, '该图片不在修复库中', 404);
+  const serving = selectServingFile(row, {
+    vector: resolveVectorFile,
+    repair: resolveRepairFile,
+    original: resolveImgFile,
+  });
+  const abs = serving?.path;
+  if (!abs) return bad(res, '图片文件不存在', 404);
+  res.setHeader('Content-Type', serving.mime || IMG_MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream');
+  res.setHeader('Cache-Control', 'private, max-age=300, no-transform');
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('X-Robots-Tag', 'noimageindex, noarchive');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return res.sendFile(abs);
+});
+
+// 用户“好字入库”（专用触发）：可一次入库多张修复库图片。
+// 与现有 selections/好字库模型一致（按 image_id 记录），采用“增量入库”（不删除该字已有选中）。
+// 会同步更新 progress（selected_count/status），与现有好字库统计口径兼容。
+app.post('/api/good-library', authRequired, rateLimit({ windowMs: 60_000, max: 60, key: 'good-library' }), (req, res) => {
+  const rawIds = Array.isArray(req.body?.imageIds) ? req.body.imageIds : [];
+  const ids = [...new Set(rawIds.map(n => asInt(n, 0, 1)))].filter(n => n > 0);
+  if (ids.length === 0) return bad(res, '请提供要入库的图片 imageIds');
+  if (ids.length > 100) return bad(res, '单次入库图片数量不能超过 100');
+
+  const placeholders = ids.map(() => '?').join(',');
+  const rows = db.prepare(`
+    SELECT id, char_id, char, style, repair_vector_name, enabled
+    FROM images
+    WHERE id IN (${placeholders})
+  `).all(...ids);
+  if (rows.length !== ids.length) return bad(res, '包含无效图片');
+  const badRow = rows.find(r => !r.enabled);
+  if (badRow) return bad(res, '包含已下架图片');
+  const notRepaired = rows.find(r => !r.repair_vector_name);
+  if (notRepaired) return bad(res, '仅支持将修复库图片入库好字库');
+  const charIds = [...new Set(rows.map(r => r.char_id))];
+  if (charIds.length !== 1) return bad(res, '一次只能入库同一个字的图片');
+  const charId = charIds[0];
+  const charRow = db.prepare('SELECT id,char,enabled FROM characters WHERE id=?').get(charId);
+  if (!charRow || !charRow.enabled) return bad(res, '字不存在');
+
+  const dur = asInt(req.body?.durationMs, 0, 0, 60 * 60 * 1000);
+  const client = cleanStr(req.headers['x-client'] || req.body?.client || '', 40);
+
+  let inserted = 0;
+  let selectedCount = 0;
+  db.exec('BEGIN');
+  try {
+    const ins = db.prepare('INSERT OR IGNORE INTO selections(user_id,image_id,char_id,char,duration_ms,client) VALUES (?,?,?,?,?,?)');
+    for (const imgId of ids) {
+      const info = ins.run(req.user.id, imgId, charId, charRow.char, dur, client);
+      if (info && Number(info.changes) > 0) inserted += 1;
+    }
+    selectedCount = db.prepare('SELECT COUNT(*) c FROM selections WHERE user_id=? AND char_id=?').get(req.user.id, charId).c;
+    db.prepare(`INSERT INTO progress(user_id,char_id,status,selected_count,skip_reason,updated_at) VALUES (?,?,?,?,?,datetime('now'))
+      ON CONFLICT(user_id,char_id) DO UPDATE SET status=excluded.status, selected_count=excluded.selected_count, skip_reason='', updated_at=datetime('now')`)
+      .run(req.user.id, charId, selectedCount > 0 ? 'done' : 'pending', selectedCount, '');
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+
+  audit(req, 'user.good_library_add', `char:${charRow.char}`, { charId, imageIds: ids, inserted, selectedCount });
+  ok(res, { ok: true, char: { id: charRow.id, char: charRow.char }, requested: ids.length, inserted, selectedCount, imageIds: ids });
+});
+
+// 用户查看自己的好字库（按图片粒度，与 selections 一致），支持按字/书体筛选。
+app.get('/api/good-library', authRequired, (req, res) => {
+  const char = cleanStr(req.query.char, 10);
+  const style = cleanStr(req.query.style, 20);
+  const page = asInt(req.query.page, 1, 1, 100000);
+  const pageSize = asInt(req.query.pageSize, 24, 1, 100);
+  const where = ['s.user_id=?', 'i.enabled=1'];
+  const args = [req.user.id];
+  if (char) { where.push('s.char=?'); args.push(char); }
+  if (style) { where.push('i.style=?'); args.push(style); }
+  const whereSql = where.join(' AND ');
+  const join = 'FROM selections s JOIN images i ON i.id=s.image_id';
+  const total = db.prepare(`SELECT COUNT(*) c ${join} WHERE ${whereSql}`).get(...args).c;
+  const rows = db.prepare(`
+    SELECT s.id, s.image_id, s.char_id, s.char, i.style, i.author, i.dynasty, i.source_title,
+      i.repair_updated_at, i.repair_vector_name, s.created_at
+    ${join} WHERE ${whereSql}
+    ORDER BY s.created_at DESC, s.id DESC
+    LIMIT ? OFFSET ?
+  `).all(...args, pageSize, (page - 1) * pageSize);
+  issueImgSession(req, res, { id: req.user.id, role: 'user' });
+  const items = rows.map(r => ({
+    id: r.id,
+    image_id: r.image_id,
+    char_id: r.char_id,
+    char: r.char,
+    style: r.style,
+    author: r.author,
+    dynasty: r.dynasty,
+    source_title: r.source_title,
+    hasVector: !!r.repair_vector_name,
+    repairedAt: r.repair_updated_at || '',
+    created_at: r.created_at,
+    url: imageUrl({ id: r.image_id, repair_updated_at: r.repair_updated_at }, req),
+    fileUrl: `/api/repair-library/${r.image_id}/file`,
+  }));
+  ok(res, { items, total, page, pageSize });
+});
+
 // --- admin ---
 app.post('/api/admin/login', rateLimit({ windowMs: 10 * 60_000, max: 30, key: 'admin-login' }), (req, res) => {
   const username = cleanStr(req.body?.username, 50);
@@ -677,6 +889,7 @@ app.get('/api/admin/good-library', adminRequired, (req, res) => {
     scale: r.repair_vector_name ? (r.repair_scale || 1) : 1,
     created_at: r.created_at,
     url: imageUrl({ id: r.image_id, repair_updated_at: r.repair_updated_at }, req),
+    fileUrl: `/api/repair-library/${r.image_id}/file`,
   }));
   ok(res, { items, total, page, pageSize });
 });
