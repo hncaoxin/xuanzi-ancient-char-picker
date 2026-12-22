@@ -914,6 +914,8 @@ select.select {
 .repair-foot-kv b { color: var(--ink-2); font-weight: 500; font-variant-numeric: tabular-nums; }
 .repair-status-text { color: var(--ink-2); white-space: nowrap; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
 .repair-unsaved { color: #8C3B2A; border: 1px solid #ECDDD6; background: #FBF5F3; border-radius: 999px; padding: 2px 8px; font-size: 11px; white-space: nowrap; }
+.repair-vector-state { color: #1E6E57; border: 1px solid #D5E8E0; background: #F3FAF7; border-radius: 999px; padding: 2px 8px; font-size: 11px; white-space: nowrap; }
+.repair-vector-state.stale { color: #8C3B2A; border-color: #ECDDD6; background: #FBF5F3; }
 .repair-foot-actions { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
 .repair-foot-actions .btn { min-height: 32px; }
 
@@ -1046,6 +1048,7 @@ select.select {
 .rtp-field input[type="range"] { width: 100%; height: 16px; accent-color: var(--accent); cursor: pointer; }
 .rtp-select { width: 100%; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--ink); font-size: 11px; }
 .rtp-btn-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.rtp-tol { flex: 1 1 96px; max-width: 130px; }
 .rtp-btn {
   min-height: 26px; padding: 4px 7px; border-radius: 7px; border: 1px solid var(--line);
   background: #fff; color: var(--ink-2); font-size: 10px; white-space: nowrap;
@@ -1124,6 +1127,16 @@ select.select {
 .repair-select-panel .glyph-item:hover { background: #F7F5F1; border-color: #E3DDD2; }
 .repair-select-panel .glyph-item.is-active { background: #FBF6F4; border-color: #ECDDD7; box-shadow: inset 3px 0 0 var(--accent); }
 .repair-select-panel .glyph-item.removed { opacity: .62; }
+.repair-select-panel .glyph-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.repair-select-panel .glyph-del-btn {
+  border: 1px solid #E7D6D1; background: #FBF5F4; color: #8F4A3D;
+  font-size: 12px; line-height: 1; padding: 5px 8px; border-radius: 6px;
+  cursor: pointer; white-space: nowrap;
+}
+.repair-select-panel .glyph-del-btn:hover { background: #F6ECEA; border-color: #D9BEB7; color: #7A352A; }
+.repair-select-panel .glyph-del-btn:focus-visible { outline: 2px solid rgba(143,74,61,.25); outline-offset: 1px; }
+.repair-menu button.danger { color: #8F4A3D; }
+.repair-menu button.danger:hover:not(:disabled) { background: #FBF5F4; }
 .repair-select-panel .glyph-thumb { width: 52px; height: 52px; border-radius: 8px; border: 1px solid #EAE6DE; background: #FBFAF7; display: grid; place-items: center; overflow: hidden; }
 .repair-select-panel .glyph-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .repair-select-panel .glyph-meta { min-width: 0; display: grid; gap: 2px; }

@@ -52,3 +52,41 @@ export function repairFlowState({ stepDone = {}, currentKey = '', selected = fal
   const next = steps.slice(currentIndex < 0 ? 0 : currentIndex + 1).find(s => !s.done) || null
   return { steps, currentIndex, next, selected: !!selected }
 }
+
+
+// 锚点精简用：计算两条同向采样折线的最大单向偏差（点到折线线段的真实距离）。
+// 用于判断“删掉某个锚点后，渲染曲线是否仍在容差内”，避免删点改变字形。
+function distToSegment2(p, a, b) {
+  const vx = b[0] - a[0], vy = b[1] - a[1]
+  const wx = p[0] - a[0], wy = p[1] - a[1]
+  const len2 = vx * vx + vy * vy
+  let t = len2 > 0 ? (wx * vx + wy * vy) / len2 : 0
+  t = t < 0 ? 0 : t > 1 ? 1 : t
+  const dx = wx - vx * t, dy = wy - vy * t
+  return dx * dx + dy * dy
+}
+export function maxPolylineDeviation(a = [], b = []) {
+  if (!Array.isArray(a) || !Array.isArray(b) || !a.length || !b.length) return Infinity
+  let maxD2 = 0
+  for (const p of a) {
+    if (!p) continue
+    let best = Infinity
+    for (let i = 0; i + 1 < b.length; i++) {
+      if (!b[i] || !b[i + 1]) continue
+      const d2 = distToSegment2(p, b[i], b[i + 1])
+      if (d2 < best) best = d2
+    }
+    if (best !== Infinity && best > maxD2) maxD2 = best
+  }
+  return Math.sqrt(maxD2)
+}
+
+// 统计当前笔画（或全部笔画）的锚点数，供编辑器状态条显示，帮助控制毛笔字的锚点密度。
+export function countCurveAnchors(strokes) {
+  let outer = 0, holes = 0
+  for (const s of strokes || []) {
+    outer += s?.outer?.length || 0
+    for (const h of s?.holes || []) holes += h?.length || 0
+  }
+  return { outer, holes, total: outer + holes }
+}
