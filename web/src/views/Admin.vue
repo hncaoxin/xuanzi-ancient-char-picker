@@ -4,7 +4,7 @@ import { adminApi, getAdminToken, setAdminToken, clearAdminToken } from '../api'
 import { autoFillHoles, removeSpecks, smoothEdges, detectMode, extractStrokeCurves, pointInPolygon, runRepairPipeline, runRepairStep, effectiveScale, recommendedScale } from '../lib/imageRepair'
 import { toImageData } from '../lib/repairWorkerCore'
 import {
-  segModeAt, curvAt, arcSideAt, curveSegmentControls, strokesToSvg,
+  segModeAt, curvAt, arcSideAt, curveSegmentControls, strokesToSvg, svgToStrokes,
   imageStrokesToBoard, boardStrokesToImage, vectorOverlayRect,
 } from '../lib/curveGeometry'
 import {
@@ -1226,10 +1226,29 @@ function snapshotRepair() {
   return true
 }
 /* ---------- 矢量图（SVG）联动 ---------- */
-function adoptRepairVector(text) {
+function adoptRepairVector(text, { restoreStrokes = false } = {}) {
   repair.value.vectorText = typeof text === 'string' && text.trim() ? text : ''
   repair.value.vectorStale = false
-  if (!repair.value.vectorText) repair.value.vectorMode = 'raster'
+  if (!repair.value.vectorText) { repair.value.vectorMode = 'raster'; return false }
+  if (restoreStrokes && (!repair.value.curves?.strokes?.length)) {
+    try {
+      const parsed = svgToStrokes(repair.value.vectorText)
+      if (parsed.length) {
+        const cloned = parsed.map(st => JSON.parse(JSON.stringify(st)))
+        cloned.forEach(st => { ensureArcs(st); ensureSegModes(st); ensureSegCurvs(st); ensureHandles(st) })
+        const boardStrokes = imageStrokesToBoard(cloned, repairCrop.value)
+        repair.value.curves.strokes = boardStrokes
+        repair.value.curves.curveSpace = 'board'
+        repair.value.curves.selectedAnchor = null
+        repair.value.curves.selectedAnchors = []
+        repair.value.curves.selectedSegment = null
+        repair.value.activeStroke = 0
+        repair.value.showCurves = true
+        return true
+      }
+    } catch { /* SVG parse failed, keep preview-only */ }
+  }
+  return false
 }
 function clearRepairVector() {
   repair.value.vectorText = ''
@@ -1581,8 +1600,9 @@ async function openRepair(item, { force = false } = {}) {
     repair.value.active = { ...fresh }
     clearRepairVector()
     repair.value.pixelsStale = false
+    let restoredFromVector = false
     if (fresh?.hasVector || item?.hasVector) {
-      try { adoptRepairVector(await adminApi.imageVectorText(item.id)) }
+      try { restoredFromVector = !!adoptRepairVector(await adminApi.imageVectorText(item.id), { restoreStrokes: true }) }
       catch { /* 矢量读取失败不影响位图编辑 */ }
     }
     repair.value.appliedScale = Math.max(1, Number(fresh?.repair_scale) || 1)
@@ -1593,10 +1613,20 @@ async function openRepair(item, { force = false } = {}) {
     repair.value.dirty = false
     repair.value.fit = true
     repair.value.zoom = 1
-    repair.value.status = `已载入 ${bw}×${bh}` + (repair.value.appliedScale > 1 ? `（${repair.value.appliedScale} 倍高清）` : '') + '，可一键修复或手动调整'
+    if (restoredFromVector) {
+      const ui = repairEditModeState('vector', repair.value.tool)
+      repair.value.tool = ui.tool
+      repair.value.vectorMode = 'vector'
+      floatStep.value = ui.floatStep
+      repair.value.stepDone = { ...repair.value.stepDone, curve: true }
+      repair.value.status = `已载入 ${bw}×${bh}` + (repair.value.appliedScale > 1 ? `（${repair.value.appliedScale} 倍高清）` : '') + '，已恢复可编辑矢量曲线'
+    } else {
+      repair.value.status = `已载入 ${bw}×${bh}` + (repair.value.appliedScale > 1 ? `（${repair.value.appliedScale} 倍高清）` : '') + '，可一键修复或手动调整'
+    }
     await nextTick()
     syncCurveCanvas()
     fitRepair()
+    if (restoredFromVector) { bumpCurveVersion({ keepVectorFresh: true }); drawRepairCurves() }
     // 图片切换后布局/滚动条可能还在收敛，下一帧再按整图适配一次
     requestAnimationFrame(() => { if (repair.value.activeId && repair.value.fit) fitRepair() })
   } catch (e) {
@@ -3273,7 +3303,7 @@ function onRepairPointerMove(ev) {
             patch.out = { x: other.x - drag.ax, y: other.y - drag.ay }
           }
         }
-        if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; markRepairVectorStale(); }
+        if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; }
         setHandle(cs, drag.type, drag.hi, drag.anchorIndex, patch)
         if (Math.hypot((p.x - drag.ax) - (drag.startHx - drag.ax), (p.y - drag.ay) - (drag.startHy - drag.ay)) > 0.5) drag.moved = true
         bumpCurveVersion({ skipVectorSync: true })
@@ -3283,7 +3313,7 @@ function onRepairPointerMove(ev) {
         const dx = p.x - drag.ax
         const dy = p.y - drag.ay
         if (Math.hypot(dx, dy) > 1.2) {
-          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; markRepairVectorStale(); }
+          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; }
           drag.moved = true
           setHandle(cs, drag.type, drag.i, drag.anchor, { mode: 'smooth', in: { x: -dx, y: -dy }, out: { x: dx, y: dy } })
           bumpCurveVersion({ skipVectorSync: true }); scheduleDrawRepairCurves()
@@ -3293,7 +3323,7 @@ function onRepairPointerMove(ev) {
         const dx = p.x - drag.startPx
         const dy = p.y - drag.startPy
         if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) {
-          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; markRepairVectorStale(); }
+          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; }
           drag.moved = true
           const aPatch = { mode: drag.modeA || 'corner', out: { x: (drag.startAOut?.x || 0) + dx, y: (drag.startAOut?.y || 0) + dy } }
           const bPatch = { mode: drag.modeB || 'corner', in: { x: (drag.startBIn?.x || 0) + dx, y: (drag.startBIn?.y || 0) + dy } }
@@ -3318,7 +3348,7 @@ function onRepairPointerMove(ev) {
         const next = Math.max(0.2, Math.min(3, Math.round(raw * 100) / 100))
         const prev = curvAt(curveCurvs(cs, drag.type, drag.hi), drag.seg)
         if (Math.abs(prev - next) > 0.001) {
-          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; markRepairVectorStale(); }
+          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; }
           setSegCurvAt(cs, drag.type, drag.hi, drag.seg, next)
           drag.moved = true
           bumpCurveVersion({ skipVectorSync: true })
@@ -3340,7 +3370,7 @@ function onRepairPointerMove(ev) {
         const dx = nx - drag.startX
         const dy = ny - drag.startY
         if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; markRepairVectorStale(); }
+          if (!drag.dirtied) { snapshotVector(); repair.value.dirty = true; drag.dirtied = true; _curveDragActive = true; }
           const group = (Array.isArray(drag.group) && drag.group.length) ? drag.group : [{ type: drag.type, hi: drag.i, index: drag.anchor, orig: [drag.origX, drag.origY] }]
           for (const g of group) {
             const pts = g.type === 'outer' ? cs.outer : cs.holes?.[g.hi]
@@ -3595,6 +3625,7 @@ async function runOneClickRepair() {
     await nextTick()
     syncCurveCanvas()
     fitRepair()
+    if (restoredFromVector) { bumpCurveVersion({ keepVectorFresh: true }); drawRepairCurves() }
     drawRepairCurves()
 
     const chain = steps.map(n => REPAIR_STEP_LABELS[n] || n).join(' → ')
@@ -3721,6 +3752,7 @@ async function runRepairStepManual(step) {
     await nextTick()
     syncCurveCanvas()
     fitRepair()
+    if (restoredFromVector) { bumpCurveVersion({ keepVectorFresh: true }); drawRepairCurves() }
     drawRepairCurves()
 
     let msg = `${REPAIR_STEP_LABELS[step]}完成`
@@ -3874,11 +3906,12 @@ async function saveRepair() {
   try {
     // 矢量单一轨制：只保存 SVG，不写 PNG 修复图；基础库原图不受影响。
     const out = { width: repairCanvasSize.value.w, height: repairCanvasSize.value.h }
+    // 矢量保存：位图改动后 pixelsStale 强制从像素重建；否则有曲线时以曲线锚点为真源序列化（避免手调被覆盖）。
     let vectorTextToSave = ''
     if (repair.value.pixelsStale) {
       // 像素已改：丢弃旧曲线，按当前像素重建；落库 SVG 与落库位图严格一致。
       if (regenerateCurvesFromPixels({ silent: true })) vectorTextToSave = repair.value.vectorText
-    } else if (repair.value.curves.strokes.length && !repair.value.vectorStale) {
+    } else if (repair.value.curves.strokes.length) {
       vectorTextToSave = serializeRepairVectorFromCurves()
     } else if (repair.value.vectorText) {
       vectorTextToSave = repair.value.vectorText

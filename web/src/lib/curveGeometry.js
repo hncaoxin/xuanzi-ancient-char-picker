@@ -175,6 +175,165 @@ function arcToPath(pts, smooth, arcs, modes, curvs, handles, bodySide) {
  * viewBox 使用图像像素坐标，不写死 width/height —— 显示尺寸交给容器，
  * 因此放大不经过重采样，边缘始终锐利。
  */
+
+
+function parsePathD(d) {
+  const tokens = String(d || '').match(/[MLCZ]|-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi) || []
+  const nums = []
+  const cmds = []
+  for (const t of tokens) {
+    if (/^[MLCZ]$/i.test(t)) cmds.push({ c: t.toUpperCase(), i: nums.length })
+    else nums.push(Number(t))
+  }
+  const out = []
+  let cur = null
+  let startPt = null
+  const readPair = () => {
+    if (i + 2 > nums.length) return null
+    const p = [nums[i], nums[i + 1]]
+    i += 2
+    if (!p.every(Number.isFinite)) return null
+    return p
+  }
+  const samePt = (a, b) => !!a && !!b && Math.abs(a[0] - b[0]) < 0.01 && Math.abs(a[1] - b[1]) < 0.01
+  let i = 0
+  for (const cmd of cmds) {
+    i = cmd.i
+    if (cmd.c === 'M') {
+      const p = readPair(); if (!p) break
+      cur = p; startPt = p
+      out.push({ points: [p], modes: [], handles: [{ in: null, out: null, mode: 'corner' }], closed: false })
+    } else if (cmd.c === 'L') {
+      const p = readPair(); if (!p || !out.length) break
+      const contour = out[out.length - 1]
+      if (startPt && samePt(p, startPt) && contour.points.length >= 2) {
+        contour.modes.push('line'); contour.closed = true; cur = startPt; continue
+      }
+      contour.points.push(p)
+      contour.modes.push('line')
+      contour.handles.push({ in: null, out: null, mode: 'corner' })
+      cur = p
+    } else if (cmd.c === 'C') {
+      const c1 = readPair(); const c2 = readPair(); const p = readPair()
+      if (!c1 || !c2 || !p || !out.length) break
+      const contour = out[out.length - 1]
+      const prev = contour.points[contour.points.length - 1] || cur
+      const idxPrev = contour.points.length - 1
+      const inRel = { x: c2[0] - p[0], y: c2[1] - p[1] }
+      const outRel = { x: c1[0] - prev[0], y: c1[1] - prev[1] }
+      const prevH = contour.handles[idxPrev] || { in: null, out: null, mode: 'corner' }
+      contour.handles[idxPrev] = { ...prevH, out: outRel, mode: smoothHandleMode(prevH.in, outRel, prevH.mode) }
+      if (startPt && samePt(p, startPt) && contour.points.length >= 2) {
+        contour.modes.push('curve')
+        const h0 = contour.handles[0] || { in: null, out: null, mode: 'corner' }
+        contour.handles[0] = { ...h0, in: inRel, mode: smoothHandleMode(inRel, h0.out, h0.mode) }
+        contour.closed = true; cur = startPt; continue
+      }
+      contour.points.push(p)
+      contour.modes.push('curve')
+      contour.handles.push({ in: inRel, out: null, mode: 'corner' })
+      cur = p
+    } else if (cmd.c === 'Z') {
+      const contour = out[out.length - 1]
+      if (contour) contour.closed = true
+      cur = startPt
+    }
+  }
+  for (const contour of out) {
+    contour.handles = (contour.handles || []).map(h => {
+      if (!h) return { in: null, out: null, mode: 'corner' }
+      const mode = (h.in && h.out) ? smoothHandleMode(h.in, h.out, h.mode) : (h.mode || 'corner')
+      return { in: h.in || null, out: h.out || null, mode }
+    })
+    const n = contour.points.length
+    // Missing closing segment (implicit Z) defaults to line for polygons / curve otherwise.
+    while (contour.modes.length < n) contour.modes.push(contour.closed ? 'line' : 'curve')
+    if (contour.modes.length > n) contour.modes.length = n
+    while (contour.handles.length < n) contour.handles.push({ in: null, out: null, mode: 'corner' })
+    if (contour.handles.length > n) contour.handles.length = n
+  }
+  return out.filter(c => Array.isArray(c.points) && c.points.length >= 2)
+}
+
+function smoothHandleMode(inH, outH, fallback = 'smooth') {
+  if (!inH || !outH) return fallback || 'corner'
+  const il = Math.hypot(inH.x, inH.y)
+  const ol = Math.hypot(outH.x, outH.y)
+  if (il < 1e-3 || ol < 1e-3) return 'corner'
+  const ix = inH.x / il, iy = inH.y / il
+  const ox = outH.x / ol, oy = outH.y / ol
+  const cross = Math.abs(ix * oy - iy * ox)
+  const dot = ix * ox + iy * oy
+  if (dot < -0.985 && cross < 0.08) return 'smooth'
+  return 'corner'
+}
+
+function contourArea(pts) {
+  let a = 0
+  for (let i = 0; i < pts.length; i++) {
+    const j = (i + 1) % pts.length
+    a += pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1]
+  }
+  return a / 2
+}
+
+function pointInSimplePoly(x, y, pts) {
+  let inside = false
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i][0], yi = pts[i][1]
+    const xj = pts[j][0], yj = pts[j][1]
+    const hit = ((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / ((yj - yi) || 1e-9) + xi)
+    if (hit) inside = !inside
+  }
+  return inside
+}
+
+/**
+ * Parse SVG produced by strokesToSvg() back into editable stroke objects.
+ * Returns [] when SVG is not in the expected simple format.
+ */
+export function svgToStrokes(svgText) {
+  const svg = String(svgText || '')
+  if (!svg.includes('<svg') || !svg.includes('<path')) return []
+  const pathRe = /<path\b([^>]*)>/gi
+  const strokes = []
+  let m
+  while ((m = pathRe.exec(svg))) {
+    const attrs = m[1] || ''
+    const dMatch = attrs.match(/\bd\s*=\s*["']([^"']*)["']/i)
+    if (!dMatch) continue
+    const contours = parsePathD(dMatch[1])
+    if (!contours.length) continue
+    const outerC = contours[0]
+    const holeCs = contours.slice(1)
+    const mk = (c) => {
+      const n = c.points.length
+      const segModes = Array.from({ length: n }, (_, i) => c.modes[i] ?? 'curve')
+      const handles = c.handles.slice(0, n).map(h => ({ in: h?.in ? { ...h.in } : null, out: h?.out ? { ...h.out } : null, mode: h?.mode || 'corner' }))
+      while (handles.length < n) handles.push({ in: null, out: null, mode: 'corner' })
+      return {
+        outer: c.points.map(p => [p[0], p[1]]),
+        holes: [],
+        arcs: { outer: Array(n).fill(1), holes: [] },
+        segModes: { outer: segModes, holes: [] },
+        segCurv: { outer: Array(n).fill(1), holes: [] },
+        handles: { outer: handles, holes: [] },
+      }
+    }
+    const stroke = mk(outerC)
+    for (const hc of holeCs) {
+      const h = mk(hc)
+      stroke.holes.push(h.outer)
+      stroke.arcs.holes.push(h.arcs.outer)
+      stroke.segModes.holes.push(h.segModes.outer)
+      stroke.segCurv.holes.push(h.segCurv.outer)
+      stroke.handles.holes.push(h.handles.outer)
+    }
+    strokes.push(stroke)
+  }
+  return strokes
+}
+
 export function strokesToSvg(strokes, options = {}) {
   const w = Math.max(1, Math.round(Number(options.width) || 1))
   const h = Math.max(1, Math.round(Number(options.height) || 1))
