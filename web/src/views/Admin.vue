@@ -1329,9 +1329,19 @@ function scheduleRepairVectorSync() {
   }, 300)
 }
 function switchRepairEditMode(mode) {
-  if (mode === 'vector' && !repair.value.vectorText) {
-    toast(repair.value.vectorStale ? '位图已修改，请先重新生成矢量' : '尚未生成矢量曲线')
-    return
+  if (mode === 'vector') {
+    // 任何位图文件都可直接进入矢量编辑：若尚无矢量曲线，先从当前像素自动生成。
+    if (!repair.value.vectorText || repair.value.vectorStale || !repair.value.curves.strokes.length) {
+      if (!repairCtx || !repair.value.activeId) {
+        toast('请先选择字迹')
+        return
+      }
+      const n = regenerateCurvesFromPixels({ silent: true })
+      if (!n && !repair.value.vectorText) {
+        toast('当前图像未提取到可编辑曲线，可先调整图像后重试')
+        return
+      }
+    }
   }
   // activeToolPane 是 computed，只能写它的来源 floatStep；直接写 .value 会静默失败。
   const next = repairEditModeState(mode, repair.value.tool)
@@ -1339,7 +1349,12 @@ function switchRepairEditMode(mode) {
   repair.value.tool = next.tool
   floatStep.value = next.floatStep
   repair.value.curves.dragging = null
-  if (mode !== 'vector') repair.value.curves.marquee = null
+  if (mode === 'vector') {
+    repair.value.showCurves = true
+    floatPanelOpen.value = true
+  } else {
+    repair.value.curves.marquee = null
+  }
   drawRepairCurves()
 }
 function toggleRepairVectorMode() {
@@ -4946,7 +4961,7 @@ onUnmounted(() => {
                   <div class="repair-stage-top" aria-label="画布控制">
                     <div class="repair-stage-tabs" role="tablist" aria-label="编辑模式">
                       <button class="repair-stage-tab" :class="{ on: repair.vectorMode !== 'vector' }" type="button" role="tab" :aria-selected="repair.vectorMode !== 'vector'" :disabled="!repair.activeId" @click="switchRepairEditMode('raster')">位图编辑</button>
-                      <button class="repair-stage-tab" :class="{ on: repair.vectorMode === 'vector' }" type="button" role="tab" :aria-selected="repair.vectorMode === 'vector'" :disabled="!repair.activeId || !repair.vectorText || repair.vectorStale" @click="switchRepairEditMode('vector')">矢量编辑</button>
+                      <button class="repair-stage-tab" :class="{ on: repair.vectorMode === 'vector' }" type="button" role="tab" :aria-selected="repair.vectorMode === 'vector'" :disabled="!repair.activeId" @click="switchRepairEditMode('vector')">矢量编辑</button>
                       <button class="repair-stage-tab" :class="{ on: repair.showOriginal }" type="button" role="tab" :aria-selected="repair.showOriginal" :disabled="!repair.activeId" @click="toggleOriginal">原图对比</button>
                     </div>
                     <div class="repair-zoom" aria-label="缩放">
