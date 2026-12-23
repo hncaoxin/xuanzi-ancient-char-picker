@@ -4597,16 +4597,91 @@ onUnmounted(() => {
 
           <div class="content">
             <!-- overview -->
-            <section v-show="page === 'overview'" class="view" aria-label="数据总览">
-              <div class="kpis">
-                <article class="kpi"><span class="kpi-label">选字总数</span><b class="kpi-num">{{ overview ? fmt(overview.chars) : '—' }}</b><span class="kpi-sub">当前启用字库</span></article>
-                <article class="kpi"><span class="kpi-label">字迹图片</span><b class="kpi-num">{{ overview ? fmt(overview.images) : '—' }}</b><span class="kpi-sub">修复库 {{ fmt(overview?.repairedImages) }} · 平均每字 {{ avgPerChar }} 张</span></article>
-                <article class="kpi"><span class="kpi-label">有效选票</span><b class="kpi-num">{{ overview ? fmt(overview.selections) : '—' }}</b><span class="kpi-sub">完成 {{ fmt(overview?.pickedDone) }} · 跳过 {{ fmt(overview?.skippedNone) }}</span></article>
-                <article class="kpi"><span class="kpi-label">注册用户</span><b class="kpi-num">{{ overview ? fmt(overview.users) : '—' }}</b><span class="kpi-sub">近 7 天活跃 {{ fmt(stats?.quality?.activeUsers7d) }} 人</span></article>
-                <article class="kpi"><span class="kpi-label">客户端在线</span><b class="kpi-num">{{ overview ? fmt(overview.clientsOnline) : '—' }}</b><span class="kpi-sub">累计记录 {{ fmt(overview?.clientsTotal) }} 台</span></article>
+            <section v-show="page === 'overview'" class="view ov" aria-label="数据总览">
+              <div class="ov-hero">
+                <div class="ov-hero-left">
+                  <div class="ov-eyebrow"><span class="ov-live-dot" :class="{on: (overview?.clientsOnline||0) > 0}"></span>客户端实时状态</div>
+                  <h2 class="ov-hero-title">客户端分布与在线情况</h2>
+                  <p class="ov-hero-sub">打开即看在线数量与地理位置；每 15 秒自动刷新。</p>
+                  <div class="ov-stats">
+                    <div class="ov-stat primary">
+                      <span class="ov-stat-label">当前在线</span>
+                      <b class="ov-stat-num">{{ overview ? fmt(overview.clientsOnline) : '—' }}</b>
+                      <span class="ov-stat-sub">台客户端</span>
+                    </div>
+                    <div class="ov-stat">
+                      <span class="ov-stat-label">累计记录</span>
+                      <b class="ov-stat-num">{{ overview ? fmt(overview.clientsTotal) : '—' }}</b>
+                      <span class="ov-stat-sub">台</span>
+                    </div>
+                    <div class="ov-stat">
+                      <span class="ov-stat-label">已定位</span>
+                      <b class="ov-stat-num">{{ fmt(clientMap.mapped || 0) }}</b>
+                      <span class="ov-stat-sub">/ {{ fmt(clientMap.total || 0) }} 条记录</span>
+                    </div>
+                    <div class="ov-stat">
+                      <span class="ov-stat-label">视图</span>
+                      <div class="ov-mode">
+                        <button type="button" class="ov-mode-btn" :class="{on: clientMapMode==='all'}" @click="loadClientMap('all')">全部</button>
+                        <button type="button" class="ov-mode-btn" :class="{on: clientMapMode==='online'}" @click="loadClientMap('online')">在线</button>
+                      </div>
+                      <span class="ov-stat-sub">{{ clientMapMode==='online' ? '仅显示在线' : '显示全部记录' }}</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="ov-hero-right">
+                  <div class="ov-mini-kpis">
+                    <div class="ov-mini"><span>注册用户</span><b>{{ overview ? fmt(overview.users) : '—' }}</b></div>
+                    <div class="ov-mini"><span>有效选票</span><b>{{ overview ? fmt(overview.selections) : '—' }}</b></div>
+                    <div class="ov-mini"><span>字迹图片</span><b>{{ overview ? fmt(overview.images) : '—' }}</b></div>
+                    <div class="ov-mini"><span>字库</span><b>{{ overview ? fmt(overview.chars) : '—' }}</b></div>
+                  </div>
+                </div>
               </div>
 
-              <div class="grid-main">
+              <section class="card ov-map-card" aria-labelledby="h-map">
+                <div class="card-head">
+                  <div>
+                    <h2 id="h-map">客户端位置地图</h2>
+                    <div class="ov-map-sub">中文地图底图 · 按来源/上报 IP 城市级定位 · 点击点位查看详情</div>
+                  </div>
+                  <span class="card-note"><span class="ov-live-dot sm" :class="{on: (overview?.clientsOnline||0) > 0}"></span>在线 {{ fmt(overview?.clientsOnline) }} / {{ fmt(overview?.clientsTotal) }}</span>
+                </div>
+                <WorldMap
+                  :points="clientMap.points || []"
+                  :total="clientMap.total || 0"
+                  :mapped="clientMap.mapped || 0"
+                  :model-value="clientMapMode"
+                  @update:model-value="loadClientMap($event)"
+                />
+              </section>
+
+              <div class="ov-bottom">
+                <section class="card" aria-labelledby="h-loginlog">
+                  <div class="card-head">
+                    <h2 id="h-loginlog">登录日志</h2>
+                    <span class="card-note">每 15 秒自动刷新 · 共 {{ fmt(loginLogs.total) }} 条</span>
+                  </div>
+                  <div class="table-wrap">
+                    <table class="table">
+                      <thead><tr><th>时间</th><th>角色</th><th>用户/账号</th><th>客户端</th><th>版本</th><th>来源 IP</th><th>地理位置</th><th>事件</th></tr></thead>
+                      <tbody>
+                        <tr v-for="r in loginLogs.items" :key="r.id">
+                          <td class="mono">{{ r.created_at || '—' }}</td>
+                          <td>{{ r.actor_role === 'admin' ? '管理员' : '用户' }}</td>
+                          <td>{{ r.username || '—' }}</td>
+                          <td>{{ r.app_name || r.client_id || 'Web' }}</td>
+                          <td>{{ r.app_version || '—' }}</td>
+                          <td class="mono">{{ r.ip || r.reported_ip || '—' }}</td>
+                          <td>{{ [r.country,r.region,r.city].filter(Boolean).join(' / ') || '—' }}</td>
+                          <td><span class="ov-evt" :class="r.event">{{ r.event === 'client_online' ? '客户端上线' : (r.event === 'login' ? '登录' : (r.event || '—')) }}</span></td>
+                        </tr>
+                        <tr v-if="!loginLogs.items.length"><td colspan="8" class="empty">暂无登录日志</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
                 <section class="card" aria-labelledby="h-recent">
                   <div class="card-head"><h2 id="h-recent">最近选票</h2><button class="text-link" type="button" @click="goPage('selections')">查看全部</button></div>
                   <div class="recent">
@@ -4620,86 +4695,51 @@ onUnmounted(() => {
                   </div>
                   <p class="card-foot">展示最近 {{ recent.length }} 条记录，按提交时间倒序</p>
                 </section>
-
-                <section class="card" aria-labelledby="h-map">
-                  <div class="card-head"><h2 id="h-map">客户端地图</h2><span class="card-note">在线 {{ fmt(overview?.clientsOnline) }} / {{ fmt(overview?.clientsTotal) }}</span></div>
-                  <WorldMap
-                    :points="clientMap.points || []"
-                    :total="clientMap.total || 0"
-                    :mapped="clientMap.mapped || 0"
-                    :model-value="clientMapMode"
-                    @update:model-value="loadClientMap($event)"
-                  />
-                </section>
               </div>
 
-              <section class="card" aria-labelledby="h-loginlog" style="margin-top:16px;">
-                <div class="card-head">
-                  <h2 id="h-loginlog">登录日志</h2>
-                  <span class="card-note">每 15 秒自动刷新 · 共 {{ fmt(loginLogs.total) }} 条</span>
-                </div>
-                <div class="table-wrap">
-                  <table class="table">
-                    <thead><tr><th>时间</th><th>角色</th><th>用户/账号</th><th>客户端</th><th>版本</th><th>来源 IP</th><th>上报外网 IP</th><th>地理位置</th><th>事件</th></tr></thead>
-                    <tbody>
-                      <tr v-for="r in loginLogs.items" :key="r.id">
-                        <td class="mono">{{ r.created_at || '—' }}</td>
-                        <td>{{ r.actor_role === 'admin' ? '管理员' : '用户' }}</td>
-                        <td>{{ r.username || '—' }}</td>
-                        <td>{{ r.app_name || r.client_id || 'Web' }}</td>
-                        <td>{{ r.app_version || '—' }}</td>
-                        <td class="mono">{{ r.ip || '—' }}</td>
-                        <td class="mono">{{ r.reported_ip || '—' }}</td>
-                        <td>{{ [r.country,r.region,r.city].filter(Boolean).join(' / ') || '—' }}</td>
-                        <td>{{ r.event === 'client_online' ? '客户端上线' : (r.event === 'login' ? '登录' : (r.event || '—')) }}</td>
-                      </tr>
-                      <tr v-if="!loginLogs.items.length"><td colspan="9" class="empty">暂无登录日志</td></tr>
-                    </tbody>
-                  </table>
-                </div>
-                <p class="card-foot">显示最近登录/客户端上线记录（含来源 IP、客户端上报外网 IP 与地理位置）；页面在总览时自动刷新。</p>
-              </section>
-
-              <div class="grid-main">
-                <section class="card" aria-labelledby="h-hot">
-                  <div class="card-head"><h2 id="h-hot">热门字迹</h2><span class="card-note">按选票数</span></div>
-                  <div class="hot">
-                    <button v-for="x in topImages" :key="x.id" class="hot-tile" type="button" @click="openImage(x, topImages)">
-                      <img v-if="imgSrc(x)" :src="imgSrc(x)" :alt="x.char" loading="lazy">
-                      <span v-else class="hot-char">{{ x.char }}</span>
-                      <span class="hot-foot"><b>{{ x.char }}</b><span>{{ fmt(x.votes) }} 票</span></span>
-                    </button>
-                    <div v-if="!topImages.length" class="empty">暂无数据</div>
-                  </div>
-                  <p class="card-foot">点击任意字迹查看大图与出处</p>
-                </section>
-              </div>
-
-              <div class="grid-2">
-                <section class="card" aria-labelledby="h-style">
-                  <div class="card-head"><h2 id="h-style">书体分布</h2><span class="card-note">选票总数 {{ fmt(overview?.selections) }}</span></div>
-                  <div class="dist">
-                    <div v-for="d in styleDist" :key="d.style || 'none'" class="dist-row">
-                      <div class="dist-top"><span class="dist-name">{{ d.style || '未知' }}</span><span class="dist-val">{{ fmt(d.votes) }}</span></div>
-                      <div class="bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / styleMax) + '%' }"></i></div>
+              <details class="ov-more">
+                <summary class="ov-more-summary">更多运营数据（热门字迹 / 书体 / 朝代）</summary>
+                <div class="grid-main" style="margin-top:14px;">
+                  <section class="card" aria-labelledby="h-hot">
+                    <div class="card-head"><h2 id="h-hot">热门字迹</h2><span class="card-note">按选票数</span></div>
+                    <div class="hot">
+                      <button v-for="x in topImages" :key="x.id" class="hot-tile" type="button" @click="openImage(x, topImages)">
+                        <img v-if="imgSrc(x)" :src="imgSrc(x)" :alt="x.char" loading="lazy">
+                        <span v-else class="hot-char">{{ x.char }}</span>
+                        <span class="hot-foot"><b>{{ x.char }}</b><span>{{ fmt(x.votes) }} 票</span></span>
+                      </button>
+                      <div v-if="!topImages.length" class="empty">暂无数据</div>
                     </div>
-                    <div v-if="!styleDist.length" class="empty">暂无数据</div>
-                  </div>
-                  <p class="card-foot">按入选字迹所属书体统计</p>
-                </section>
-                <section class="card dynasty" aria-labelledby="h-dyn">
-                  <div class="card-head"><h2 id="h-dyn">朝代分布</h2><span class="card-note">TOP {{ dynastyDist.length }}</span></div>
-                  <div class="dist">
-                    <div v-for="d in dynastyDist" :key="d.dynasty || 'none'" class="dist-row">
-                      <div class="dist-top"><span class="dist-name">{{ d.dynasty || '未知' }}</span><span class="dist-val">{{ fmt(d.votes) }}</span></div>
-                      <div class="bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / dynastyMax) + '%' }"></i></div>
+                    <p class="card-foot">点击任意字迹查看大图与出处</p>
+                  </section>
+                </div>
+
+                <div class="grid-2">
+                  <section class="card" aria-labelledby="h-style">
+                    <div class="card-head"><h2 id="h-style">书体分布</h2><span class="card-note">选票总数 {{ fmt(overview?.selections) }}</span></div>
+                    <div class="dist">
+                      <div v-for="d in styleDist" :key="d.style || 'none'" class="dist-row">
+                        <div class="dist-top"><span class="dist-name">{{ d.style || '未知' }}</span><span class="dist-val">{{ fmt(d.votes) }}</span></div>
+                        <div class="bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / styleMax) + '%' }"></i></div>
+                      </div>
+                      <div v-if="!styleDist.length" class="empty">暂无数据</div>
                     </div>
-                    <div v-if="!dynastyDist.length" class="empty">暂无数据</div>
-                  </div>
-                  <p class="card-foot">按作品所属朝代统计，无出处作品不计入</p>
-                </section>
-              </div>
-              <p class="source-note">说明：字库规模、图片数量、选票与用户数据均取自服务器真实数据库，随页面刷新实时更新。</p>
+                    <p class="card-foot">按入选字迹所属书体统计</p>
+                  </section>
+                  <section class="card dynasty" aria-labelledby="h-dyn">
+                    <div class="card-head"><h2 id="h-dyn">朝代分布</h2><span class="card-note">TOP {{ dynastyDist.length }}</span></div>
+                    <div class="dist">
+                      <div v-for="d in dynastyDist" :key="d.dynasty || 'none'" class="dist-row">
+                        <div class="dist-top"><span class="dist-name">{{ d.dynasty || '未知' }}</span><span class="dist-val">{{ fmt(d.votes) }}</span></div>
+                        <div class="bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / dynastyMax) + '%' }"></i></div>
+                      </div>
+                      <div v-if="!dynastyDist.length" class="empty">暂无数据</div>
+                    </div>
+                    <p class="card-foot">按作品所属朝代统计，无出处作品不计入</p>
+                  </section>
+                </div>
+                <p class="source-note">说明：字库规模、图片数量、选票与用户数据均取自服务器真实数据库，随页面刷新实时更新。</p>
+              </details>
             </section>
 
             <!-- analytics -->
@@ -5727,4 +5767,46 @@ onUnmounted(() => {
   </div>
 </template>
 
-<style scoped src="./admin.css"></style>
+<style scoped src="./admin.css">
+/* ---- overview redesign ---- */
+.ov{display:flex;flex-direction:column;gap:16px}
+.ov-hero{display:flex;justify-content:space-between;gap:20px;align-items:stretch;background:linear-gradient(135deg,#f7f4ee 0%,#eef4f3 52%,#f6f1e8 100%);border:1px solid #ddd6c8;border-radius:20px;padding:22px 22px 18px;box-shadow:0 8px 24px rgba(60,40,10,.05)}
+.ov-hero-left{flex:1;min-width:0}
+.ov-eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:700;letter-spacing:.08em;color:#5f6f6a;text-transform:uppercase;margin-bottom:8px}
+.ov-live-dot{width:8px;height:8px;border-radius:50%;background:#b8b1a5;box-shadow:0 0 0 4px rgba(184,177,165,.18);flex:0 0 auto}
+.ov-live-dot.on{background:#1f9a73;box-shadow:0 0 0 4px rgba(31,154,115,.14);animation:ovpulse 2s infinite}
+.ov-live-dot.sm{width:7px;height:7px;box-shadow:none;animation:none;display:inline-block;vertical-align:middle;margin-right:6px}
+@keyframes ovpulse{0%{box-shadow:0 0 0 4px rgba(31,154,115,.14)}70%{box-shadow:0 0 0 8px rgba(31,154,115,0)}100%{box-shadow:0 0 0 4px rgba(31,154,115,0)}}
+.ov-hero-title{margin:0;font-size:28px;line-height:1.2;color:#2b2a26;font-weight:800;letter-spacing:-.01em}
+.ov-hero-sub{margin:8px 0 0;color:#6d695f;font-size:13px}
+.ov-stats{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));gap:12px;margin-top:18px}
+.ov-stat{background:rgba(255,255,255,.72);border:1px solid #e3ddd1;border-radius:14px;padding:14px 16px;min-width:0}
+.ov-stat.primary{background:#1f6f63;border-color:#1f6f63;color:#fff;box-shadow:0 10px 22px rgba(31,111,99,.18)}
+.ov-stat-label{display:block;font-size:12px;color:#6f6a61;margin-bottom:6px}
+.ov-stat.primary .ov-stat-label,.ov-stat.primary .ov-stat-sub{color:rgba(255,255,255,.82)}
+.ov-stat-num{display:block;font-size:32px;line-height:1;color:#2c2a27;font-weight:800;font-variant-numeric:tabular-nums}
+.ov-stat.primary .ov-stat-num{color:#fff;font-size:40px}
+.ov-stat-sub{display:block;margin-top:8px;font-size:12px;color:#7a756d}
+.ov-mode{display:flex;gap:8px;margin-top:2px}
+.ov-mode-btn{border:1px solid #d6cfc2;background:#fff;color:#5a544b;border-radius:999px;padding:6px 12px;font-size:12px;cursor:pointer}
+.ov-mode-btn.on{background:#2f6f67;color:#fff;border-color:#2f6f67}
+.ov-hero-right{display:flex;align-items:flex-end}
+.ov-mini-kpis{display:grid;grid-template-columns:repeat(2,minmax(100px,1fr));gap:10px;min-width:260px}
+.ov-mini{background:rgba(255,255,255,.55);border:1px solid #e4ddd1;border-radius:12px;padding:10px 12px}
+.ov-mini span{display:block;font-size:12px;color:#746f67}
+.ov-mini b{display:block;margin-top:4px;font-size:20px;color:#2f2d2a;font-variant-numeric:tabular-nums}
+.ov-map-card{padding:16px 16px 12px}
+.ov-map-card .card-head{margin-bottom:12px;align-items:flex-start}
+.ov-map-sub{margin-top:4px;font-size:12px;color:#7a746c;font-weight:400}
+.ov-bottom{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:16px}
+.ov-evt{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#f3efe8;color:#6a655d}
+.ov-evt.client_online{background:#e7f5ef;color:#1f7a5c}
+.ov-evt.login{background:#eef3f8;color:#4f6d8a}
+.ov-more{border:1px solid #e3ddd1;border-radius:16px;background:#fbf9f5;padding:0 16px}
+.ov-more-summary{cursor:pointer;padding:14px 0;color:#5f5a52;font-size:13px;font-weight:700;user-select:none}
+.ov-more[open]{padding-bottom:16px}
+.ov-more[open] .ov-more-summary{border-bottom:1px solid #e8e2d8;margin-bottom:0}
+@media (max-width:1200px){.ov-hero{flex-direction:column}.ov-hero-right{align-items:stretch}.ov-mini-kpis{width:100%;grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (max-width:900px){.ov-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-bottom{grid-template-columns:1fr}.ov-hero-title{font-size:24px}}
+@media (max-width:640px){.ov-stats{grid-template-columns:1fr}.ov-mini-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-stat-num{font-size:28px}.ov-stat.primary .ov-stat-num{font-size:34px}}
+</style>

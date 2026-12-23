@@ -1,23 +1,19 @@
 <template>
   <div class="wm">
-    <div class="wm-head">
-      <div>
-        <div class="wm-title">客户端地理位置</div>
-        <div class="wm-sub">按上报/来源 IP 定位（城市级参考，中文地图）</div>
-      </div>
-      <div class="wm-tabs">
-        <button type="button" class="wm-tab" :class="{on: modelValue==='all'}" @click="$emit('update:modelValue','all')">全部 <b>{{ total }}</b></button>
-        <button type="button" class="wm-tab" :class="{on: modelValue==='online'}" @click="$emit('update:modelValue','online')">在线 <b>{{ onlineCount }}</b></button>
-      </div>
-    </div>
     <div class="wm-map-wrap">
       <div class="wm-map" ref="mapEl"></div>
+      <div class="wm-overlay">
+        <div class="wm-tabs">
+          <button type="button" class="wm-tab" :class="{on: modelValue==='all'}" @click="$emit('update:modelValue','all')">全部 <b>{{ total }}</b></button>
+          <button type="button" class="wm-tab" :class="{on: modelValue==='online'}" @click="$emit('update:modelValue','online')">在线 <b>{{ onlineCount }}</b></button>
+        </div>
+      </div>
       <div v-if="!mapped" class="wm-empty">暂无可定位的客户端（等待上报公网 IP/心跳）</div>
     </div>
     <div class="wm-legend">
       <span><i class="dot on"></i>在线 {{ onlineCount }}</span>
       <span><i class="dot off"></i>离线 {{ Math.max(0, total - onlineCount) }}</span>
-      <span class="wm-meta">已定位 {{ mapped }} / 总记录 {{ total }}</span>
+      <span class="wm-meta">已定位 {{ mapped }} / 总记录 {{ total }} · 坐标为 IP 城市级参考</span>
     </div>
   </div>
 </template>
@@ -130,19 +126,17 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.wm{background:linear-gradient(180deg,#fcfaf6,#f6f2ea);border:1px solid #e7e0d2;border-radius:16px;padding:14px 14px 10px;box-shadow:0 6px 18px rgba(60,40,10,.04)}
-.wm-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px}
-.wm-title{font-size:15px;font-weight:700;color:#2f2a22}
-.wm-sub{font-size:12px;color:#7a7266;margin-top:2px}
+.wm{background:transparent;border:0;padding:0;box-shadow:none}
+.wm-map-wrap{position:relative;border-radius:14px;overflow:hidden;border:1px solid #dbe3ea;background:#eef3f7}
+.wm-map{width:100%;height:min(62vh,680px);min-height:460px}
+.wm-overlay{position:absolute;top:14px;right:14px;z-index:500}
 .wm-tabs{display:flex;gap:8px;flex-wrap:wrap}
-.wm-tab{border:1px solid #d8cfbf;background:#fff;color:#5a5348;border-radius:999px;padding:6px 12px;font-size:12px;cursor:pointer}
+.wm-tab{border:1px solid rgba(47,42,34,.12);background:rgba(255,255,255,.94);color:#5a5348;border-radius:999px;padding:7px 14px;font-size:12px;cursor:pointer;box-shadow:0 4px 12px rgba(30,40,50,.08);backdrop-filter:blur(4px)}
 .wm-tab b{margin-left:4px;color:#2f2a22}
-.wm-tab.on{background:#2f6f67;color:#fff;border-color:#2f6f67}
+.wm-tab.on{background:#1f6f63;color:#fff;border-color:#1f6f63}
 .wm-tab.on b{color:#fff}
-.wm-map-wrap{position:relative;border-radius:12px;overflow:hidden;border:1px solid #e5ddd0;background:#f7f4ee}
-.wm-map{width:100%;height:420px;min-height:320px}
-.wm-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#8a8276;font-size:13px;pointer-events:none;background:rgba(247,244,238,.35)}
-.wm-legend{display:flex;gap:14px;align-items:center;margin-top:8px;font-size:12px;color:#6f675c;flex-wrap:wrap}
+.wm-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#6f7a86;font-size:14px;pointer-events:none;background:rgba(238,243,247,.35)}
+.wm-legend{display:flex;gap:14px;align-items:center;margin-top:10px;font-size:12px;color:#6f675c;flex-wrap:wrap}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:middle}
 .dot.on{background:#1f8f6a}.dot.off{background:#b08a5a}
 .wm-meta{margin-left:auto;color:#8a8276}
