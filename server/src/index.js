@@ -1814,6 +1814,19 @@ app.get('/api/admin/audits', adminRequired, (req, res) => {
   ok(res, { items, total, page, pageSize });
 });
 
+// 本地地图瓦片（管理员总览地图使用；只读）
+const MAP_TILES_DIR = process.env.MAP_TILES_DIR || '/data/pick-platform/map-tiles';
+if (fs.existsSync(MAP_TILES_DIR)) {
+  app.use('/map-tiles', express.static(MAP_TILES_DIR, {
+    maxAge: '30d',
+    immutable: true,
+    setHeaders(res, filePath) {
+      if (filePath.endsWith('.png')) res.setHeader('Content-Type', 'image/png');
+    }
+  }));
+  console.log('[map] serving tiles from', MAP_TILES_DIR);
+}
+
 // serve built web
 if (fs.existsSync(WEB_DIST)) {
   app.use(express.static(WEB_DIST, {

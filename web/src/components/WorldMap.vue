@@ -102,15 +102,29 @@ onMounted(async () => {
     zoomControl: true,
     attributionControl: true,
     preferCanvas: true,
-    // 整数缩放避免分数缩放导致瓦片间出现亚像素缝隙
+    // 整数缩放 + 关闭缩放动画：彻底避免缩放时 transform scale 造成瓦片缝隙
     zoomSnap: 1,
     zoomDelta: 1,
     wheelPxPerZoomLevel: 120,
+    zoomAnimation: false,
     fadeAnimation: false,
-    zoomAnimation: true,
+    markerZoomAnimation: false,
   })
-  // 高德中文地图瓦片（中文地名、地域准确）
-  L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}', {
+  // 本地中国区瓦片（z3-9，已下载到服务器），缺失时回退高德在线瓦片；中文地名
+  const local = L.tileLayer('/map-tiles/amap/{z}/{x}/{y}.png', {
+    maxNativeZoom: 9,
+    maxZoom: 18,
+    minZoom: 2,
+    tileSize: 256,
+    detectRetina: false,
+    className: 'amap-tile',
+    updateWhenIdle: false,
+    updateWhenZooming: false,
+    keepBuffer: 3,
+    attribution: '&copy; 高德地图 | 坐标为IP城市级参考'
+  })
+  // 在线兜底（本地无瓦片/更高 zoom 时）
+  const remote = L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
     subdomains: ['1', '2', '3', '4'],
     maxZoom: 18,
     minZoom: 2,
@@ -118,9 +132,14 @@ onMounted(async () => {
     detectRetina: false,
     className: 'amap-tile',
     updateWhenIdle: false,
+    updateWhenZooming: false,
     keepBuffer: 3,
     attribution: '&copy; 高德地图 | 坐标为IP城市级参考'
-  }).addTo(map)
+  })
+  remote.addTo(map)
+  local.addTo(map)
+  local.setZIndex(2)
+  remote.setZIndex(1)
   map.setView([35.5, 105], 4)
   renderMarkers()
   // container may be revealed by v-show; observe size
@@ -145,13 +164,22 @@ onBeforeUnmount(() => {
 .wm-map-wrap{position:relative;border-radius:14px;overflow:hidden;border:1px solid #dbe3ea;background:#eef3f7}
 .wm-map{width:100%;height:min(62vh,680px);min-height:460px;background:#eef3f7}
 :deep(.leaflet-container){background:#eef3f7}
-/* 防止全局 img 样式把 256px 瓦片撑出缝隙 */
+/* 防止全局 img 样式把 256px 瓦片撑出缝隙；并消除瓦片拼接细线 */
 :deep(.leaflet-tile-pane img),
 :deep(.leaflet-pane img),
-:deep(.leaflet-tile){max-width:none !important;max-height:none !important;padding:0 !important;margin:0 !important;border:0 !important;outline:1px solid transparent;box-shadow:none !important;image-rendering:auto}
+:deep(.leaflet-tile){
+  max-width:none !important;max-height:none !important;
+  padding:0 !important;margin:0 !important;border:0 !important;
+  box-shadow:none !important;
+  /* 关键：禁用边缘抗锯齿导致的瓦片接缝线 */
+  outline:1px solid transparent;
+  image-rendering:pixelated;
+  image-rendering:crisp-edges;
+  backface-visibility:hidden;
+}
 :deep(.leaflet-tile-container){overflow:visible}
-/* Amap 瓦片在亚像素缩放时会出现 1px 缝隙：将 256px 瓦片强制重叠 1px 消除分割线 */
-:deep(img.leaflet-tile.amap-tile){width:257px !important;height:257px !important}
+/* 257px 重叠 1px，覆盖缩放/取整产生的缝隙 */
+:deep(img.leaflet-tile.amap-tile){width:257px !important;height:257px !important;margin:-1px 0 0 -1px !important;}
 .wm-overlay{position:absolute;top:14px;right:14px;z-index:500}
 .wm-tabs{display:flex;gap:8px;flex-wrap:wrap}
 .wm-tab{border:1px solid rgba(47,42,34,.12);background:rgba(255,255,255,.94);color:#5a5348;border-radius:999px;padding:7px 14px;font-size:12px;cursor:pointer;box-shadow:0 4px 12px rgba(30,40,50,.08);backdrop-filter:blur(4px)}
