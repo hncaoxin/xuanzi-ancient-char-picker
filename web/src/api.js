@@ -39,6 +39,83 @@ function makeClient(admin=false) {
 export const api = makeClient(false);
 export const adminClient = makeClient(true);
 
+const CLIENT_APP = { name: 'XuanziWeb', version: '1.0.0' };
+function getOrCreateClientId() {
+  const k = 'pick_client_id';
+  let v = '';
+  try { v = localStorage.getItem(k) || ''; } catch {}
+  if (!v) {
+    v = (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : ('web-' + Math.random().toString(36).slice(2) + Date.now().toString(36)));
+    try { localStorage.setItem(k, v); } catch {}
+  }
+  return v;
+}
+async function reportClientPresence(event, { keepalive = false } = {}) {
+  const token = getToken();
+  if (!token) return;
+  const body = JSON.stringify({
+    client_id: getOrCreateClientId(),
+    app_name: CLIENT_APP.name,
+    app_version: CLIENT_APP.version,
+    platform: (navigator.platform || navigator.userAgentData?.platform || 'web').toString().slice(0, 40),
+    detail: { source: 'web' },
+  });
+  try {
+    await fetch(`/api/client/${event}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body,
+      keepalive,
+      cache: 'no-store',
+    });
+  } catch {}
+}
+
+let _presenceTimer = null;
+let _presenceHandlersBound = false;
+let _presenceLast = 0;
+function _presenceBoundHeartbeat() {
+  const now = Date.now();
+  if (now - _presenceLast < 10000) return; // de-dupe
+  _presenceLast = now;
+  reportClientPresence('heartbeat');
+}
+function _onPresenceVisibility() {
+  if (document.visibilityState === 'hidden') reportClientPresence('heartbeat', { keepalive: true });
+  else _presenceBoundHeartbeat();
+}
+function _onPresencePageHide() {
+  reportClientPresence('offline', { keepalive: true });
+}
+
+export const clientPresence = {
+  start() {
+    this.stop();
+    reportClientPresence('online');
+    _presenceTimer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      reportClientPresence('heartbeat');
+    }, 45000);
+    if (!_presenceHandlersBound) {
+      document.addEventListener('visibilitychange', _onPresenceVisibility);
+      window.addEventListener('pagehide', _onPresencePageHide);
+      _presenceHandlersBound = true;
+    }
+  },
+  stop() {
+    if (_presenceTimer) { clearInterval(_presenceTimer); _presenceTimer = null; }
+    if (_presenceHandlersBound) {
+      document.removeEventListener('visibilitychange', _onPresenceVisibility);
+      window.removeEventListener('pagehide', _onPresencePageHide);
+      _presenceHandlersBound = false;
+    }
+  },
+  async offline() {
+    this.stop();
+    await reportClientPresence('offline', { keepalive: true });
+  },
+};
+
 export const adminApi = {
   login: (d) => request('/api/admin/login', { method:'POST', body: JSON.stringify(d), admin:false }),
   imgSession: () => request('/api/admin/img-session', { method:'POST', body: JSON.stringify({}), admin:true }),
