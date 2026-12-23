@@ -1,5 +1,6 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import WorldMap from '../components/WorldMap.vue'
 import { adminApi, getAdminToken, setAdminToken, clearAdminToken } from '../api'
 import { autoFillHoles, removeSpecks, smoothEdges, detectMode, extractStrokeCurves, pointInPolygon, runRepairPipeline, runRepairStep, effectiveScale, recommendedScale } from '../lib/imageRepair'
 import { toImageData } from '../lib/repairWorkerCore'
@@ -73,6 +74,10 @@ const exportMenuStyle = ref({ top: '0px', left: '0px', minWidth: '180px' })
 const overview = ref(null)
 const stats = ref(null)
 const analytics = ref(null)
+const clientMap = ref({ mode: 'all', total: 0, mapped: 0, points: [] })
+const clientMapMode = ref('all')
+const loginLogs = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '' })
+let loginLogTimer = null
 const analyticsLoading = ref(false)
 const recent = ref([])
 const filterOptions = ref({ styles: [], chars: [], userTypes: [], ageGroups: [] })
@@ -80,6 +85,7 @@ const filterOptions = ref({ styles: [], chars: [], userTypes: [], ageGroups: [] 
 const users = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', userType: '', status: '' })
 const sels = ref({ items: [], total: 0, page: 1, pageSize: 25, q: '', char: '', style: '', user_type: '', age_group: '', user_id: 0, user_label: '' })
 const audits = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', action: '' })
+const loginLogPages = computed(() => Math.max(1, Math.ceil((loginLogs.value.total || 0) / (loginLogs.value.pageSize || 1))))
 const good = ref({ items: [], total: 0, page: 1, pageSize: 24, char: '', style: '', userId: 0, loading: false })
 const repair = ref({
   items: [], total: 0, page: 1, pageSize: 24, q: '', char: '', style: '', state: '',
@@ -795,6 +801,38 @@ async function loadFilters() {
     if (!handleUnauthorized(e)) { /* filters are optional */ }
   }
 }
+async function loadClientMap(mode = clientMapMode.value) {
+  clientMapMode.value = mode
+  try {
+    const d = await adminApi.clientMap(mode)
+    clientMap.value = d || { mode, total: 0, mapped: 0, points: [] }
+  } catch (e) {
+    console.warn('loadClientMap failed', e)
+  }
+}
+async function loadLoginLogs(p = loginLogs.value.page) {
+  loginLogs.value.page = p
+  const q = new URLSearchParams({ page: String(p), pageSize: String(loginLogs.value.pageSize), q: loginLogs.value.q || '' }).toString()
+  try {
+    const d = await adminApi.loginLogs(q)
+    loginLogs.value = { ...loginLogs.value, ...d }
+  } catch (e) {
+    console.warn('loadLoginLogs failed', e)
+  }
+}
+function startLoginLogPolling() {
+  stopLoginLogPolling()
+  loginLogTimer = setInterval(() => {
+    if (document.visibilityState === 'hidden') return
+    if (page.value !== 'overview') return
+    loadLoginLogs(loginLogs.value.page)
+    loadClientMap(clientMapMode.value)
+  }, 15000)
+}
+function stopLoginLogPolling() {
+  if (loginLogTimer) { clearInterval(loginLogTimer); loginLogTimer = null }
+}
+
 async function loadOverview() {
   try {
     const [o, s, r, a] = await Promise.all([
@@ -807,6 +845,8 @@ async function loadOverview() {
     stats.value = s || {}
     recent.value = r.items || []
     if (!audits.value.items.length) audits.value.total = a.total || 0
+    await Promise.allSettled([loadClientMap(clientMapMode.value), loadLoginLogs(1)])
+    startLoginLogPolling()
   } catch (e) {
     if (handleUnauthorized(e)) return
     toast('加载总览失败：' + e.message)
@@ -949,7 +989,8 @@ function goPage(p) {
   if (libraryPages.has(p)) { libraryOpen.value = true; groupOpen.value.data = true }
   if (p === 'users' || p === 'audits' || p === 'settings') groupOpen.value.manage = true
   if (p === 'overview') loadOverview()
-  else if (p === 'analytics') loadAnalytics()
+  else { stopLoginLogPolling() }
+  if (p === 'analytics') loadAnalytics()
   else if (p === 'repair') { loadRepairImages(repair.value.page); nextTick(() => requestAnimationFrame(() => { if (repair.value.fit) fitRepair() })) }
   else if (p === 'good') loadGoodLibrary(1)
   else if (p === 'users') loadUsers(1)
@@ -4362,6 +4403,7 @@ onUnmounted(() => {
   clearTimeout(auditTimer)
   clearTimeout(repairTimer)
   clearTimeout(vectorSyncTimer)
+  stopLoginLogPolling()
   if (repairWorker) { repairWorker.terminate(); repairWorker = null }
   releaseOriginalUrl()
 })
@@ -4561,6 +4603,7 @@ onUnmounted(() => {
                 <article class="kpi"><span class="kpi-label">字迹图片</span><b class="kpi-num">{{ overview ? fmt(overview.images) : '—' }}</b><span class="kpi-sub">修复库 {{ fmt(overview?.repairedImages) }} · 平均每字 {{ avgPerChar }} 张</span></article>
                 <article class="kpi"><span class="kpi-label">有效选票</span><b class="kpi-num">{{ overview ? fmt(overview.selections) : '—' }}</b><span class="kpi-sub">完成 {{ fmt(overview?.pickedDone) }} · 跳过 {{ fmt(overview?.skippedNone) }}</span></article>
                 <article class="kpi"><span class="kpi-label">注册用户</span><b class="kpi-num">{{ overview ? fmt(overview.users) : '—' }}</b><span class="kpi-sub">近 7 天活跃 {{ fmt(stats?.quality?.activeUsers7d) }} 人</span></article>
+                <article class="kpi"><span class="kpi-label">客户端在线</span><b class="kpi-num">{{ overview ? fmt(overview.clientsOnline) : '—' }}</b><span class="kpi-sub">累计记录 {{ fmt(overview?.clientsTotal) }} 台</span></article>
               </div>
 
               <div class="grid-main">
@@ -4578,6 +4621,46 @@ onUnmounted(() => {
                   <p class="card-foot">展示最近 {{ recent.length }} 条记录，按提交时间倒序</p>
                 </section>
 
+                <section class="card" aria-labelledby="h-map">
+                  <div class="card-head"><h2 id="h-map">客户端地图</h2><span class="card-note">在线 {{ fmt(overview?.clientsOnline) }} / {{ fmt(overview?.clientsTotal) }}</span></div>
+                  <WorldMap
+                    :points="clientMap.points || []"
+                    :total="clientMap.total || 0"
+                    :mapped="clientMap.mapped || 0"
+                    :model-value="clientMapMode"
+                    @update:model-value="loadClientMap($event)"
+                  />
+                </section>
+              </div>
+
+              <section class="card" aria-labelledby="h-loginlog" style="margin-top:16px;">
+                <div class="card-head">
+                  <h2 id="h-loginlog">登录日志</h2>
+                  <span class="card-note">每 15 秒自动刷新 · 共 {{ fmt(loginLogs.total) }} 条</span>
+                </div>
+                <div class="table-wrap">
+                  <table class="table">
+                    <thead><tr><th>时间</th><th>角色</th><th>用户/账号</th><th>客户端</th><th>版本</th><th>来源 IP</th><th>上报外网 IP</th><th>地理位置</th><th>事件</th></tr></thead>
+                    <tbody>
+                      <tr v-for="r in loginLogs.items" :key="r.id">
+                        <td class="mono">{{ r.created_at || '—' }}</td>
+                        <td>{{ r.actor_role === 'admin' ? '管理员' : '用户' }}</td>
+                        <td>{{ r.username || '—' }}</td>
+                        <td>{{ r.app_name || r.client_id || 'Web' }}</td>
+                        <td>{{ r.app_version || '—' }}</td>
+                        <td class="mono">{{ r.ip || '—' }}</td>
+                        <td class="mono">{{ r.reported_ip || '—' }}</td>
+                        <td>{{ [r.country,r.region,r.city].filter(Boolean).join(' / ') || '—' }}</td>
+                        <td>{{ r.event === 'client_online' ? '客户端上线' : (r.event === 'login' ? '登录' : (r.event || '—')) }}</td>
+                      </tr>
+                      <tr v-if="!loginLogs.items.length"><td colspan="9" class="empty">暂无登录日志</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="card-foot">显示最近登录/客户端上线记录（含来源 IP、客户端上报外网 IP 与地理位置）；页面在总览时自动刷新。</p>
+              </section>
+
+              <div class="grid-main">
                 <section class="card" aria-labelledby="h-hot">
                   <div class="card-head"><h2 id="h-hot">热门字迹</h2><span class="card-note">按选票数</span></div>
                   <div class="hot">

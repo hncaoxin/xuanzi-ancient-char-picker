@@ -52,6 +52,9 @@ export const adminApi = {
   stats: () => request('/api/admin/stats', { admin:true }),
   analytics: () => request('/api/admin/analytics', { admin:true }),
   audits: (q='') => request('/api/admin/audits' + (q?`?${q}`:''), { admin:true }),
+  loginLogs: (q='') => request('/api/admin/login-logs' + (q?`?${q}`:''), { admin:true }),
+  clientMap: (mode='all') => request('/api/admin/client-map?mode=' + encodeURIComponent(mode), { admin:true }),
+  clientPresence: (q='') => request('/api/admin/client-presence' + (q?`?${q}`:''), { admin:true }),
   exportUrl: (mode='masked') => `/api/admin/export.csv?mode=${encodeURIComponent(mode)}`,
   changePassword: (d) => request('/api/admin/change-password', { method:'POST', body: JSON.stringify(d), admin:true }),
 

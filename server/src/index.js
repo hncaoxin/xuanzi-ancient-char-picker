@@ -206,6 +206,76 @@ function markStaleClientsOffline() {
   } catch (e) { console.warn('[presence] stale-mark failed', e.message); }
 }
 setInterval(markStaleClientsOffline, 60_000).unref();
+
+// --- geo lookup (best-effort, cached; no external dep) ---
+const geoCache = new Map(); // ip -> {country,region,city,lat,lon,ts}
+const GEO_TTL_MS = 24 * 60 * 60 * 1000;
+function isPrivateIp(ip) {
+  const v = String(ip || '').trim().replace(/^::ffff:/i, '');
+  if (!v) return true;
+  if (v === '::1' || v === '127.0.0.1' || v === 'localhost') return true;
+  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(v)) return true;
+  if (/^(fc|fd|fe80:)/i.test(v)) return true;
+  return false;
+}
+function normalizeIp(ip) { return String(ip || '').trim().replace(/^::ffff:/i, '').slice(0, 80); }
+async function lookupGeo(ip) {
+  const norm = normalizeIp(ip);
+  if (!norm || isPrivateIp(norm)) return null;
+  const hit = geoCache.get(norm);
+  if (hit && (Date.now() - hit.ts) < GEO_TTL_MS) return hit;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1800);
+    const r = await fetch(`http://ip-api.com/json/${encodeURIComponent(norm)}?fields=status,country,regionName,city,lat,lon`, { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!r.ok) return null;
+    const d = await r.json().catch(() => null);
+    if (!d || d.status !== 'success') return null;
+    const geo = { country: cleanStr(d.country, 60), region: cleanStr(d.regionName, 60), city: cleanStr(d.city, 60), lat: Number.isFinite(Number(d.lat)) ? Number(d.lat) : null, lon: Number.isFinite(Number(d.lon)) ? Number(d.lon) : null, ts: Date.now() };
+    geoCache.set(norm, geo);
+    if (geoCache.size > 5000) {
+      const first = geoCache.keys().next().value;
+      if (first) geoCache.delete(first);
+    }
+    return geo;
+  } catch {
+    return null;
+  }
+}
+async function resolveGeoForRequest(req, body) {
+  // prefer client-reported public ip, else observed source ip
+  const reported = normalizeIp(body?.public_ip || body?.publicIp || body?.external_ip || body?.externalIp || body?.reported_ip || '');
+  const observed = normalizeIp(clientIp(req));
+  const ip = (!isPrivateIp(reported) ? reported : observed);
+  const geo = await lookupGeo(ip);
+  return { ipObserved: observed, ipReported: reported, geo };
+}
+function insertLoginLog(entry) {
+  try {
+    db.prepare(`
+      INSERT INTO login_logs(actor_role,user_id,username,client_id,app_name,app_version,platform,ip,reported_ip,country,region,city,lat,lon,user_agent,event,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))
+    `).run(
+      entry.actor_role || 'user',
+      entry.user_id || null,
+      cleanStr(entry.username, 80),
+      cleanStr(entry.client_id, 120),
+      cleanStr(entry.app_name, 80),
+      cleanStr(entry.app_version, 40),
+      cleanStr(entry.platform, 40),
+      cleanStr(entry.ip, 80),
+      cleanStr(entry.reported_ip, 80),
+      cleanStr(entry.country, 60),
+      cleanStr(entry.region, 60),
+      cleanStr(entry.city, 60),
+      Number.isFinite(Number(entry.lat)) ? Number(entry.lat) : null,
+      Number.isFinite(Number(entry.lon)) ? Number(entry.lon) : null,
+      cleanStr(entry.user_agent, 300),
+      cleanStr(entry.event || 'login', 40),
+    );
+  } catch (e) { console.warn('[login_log] insert failed', e.message); }
+}
 function clientIp(req) { return (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').toString().split(',')[0].trim().slice(0, 80); }
 function audit(req, action, target = '', meta = '') {
   try {
@@ -432,7 +502,7 @@ app.post('/api/auth/register', rateLimit({ windowMs: 10 * 60_000, max: 30, key: 
   ok(res, { token, user });
 });
 
-app.post('/api/auth/login', rateLimit({ windowMs: 10 * 60_000, max: 60, key: 'login' }), (req, res) => {
+app.post('/api/auth/login', rateLimit({ windowMs: 10 * 60_000, max: 60, key: 'login' }), async (req, res) => {
   const nickname = cleanStr(req.body?.nickname, 30);
   const password = String(req.body?.password ?? '');
   if (!nickname || !password) return bad(res, '请输入昵称和密码');
@@ -443,6 +513,10 @@ app.post('/api/auth/login', rateLimit({ windowMs: 10 * 60_000, max: 60, key: 'lo
   const user = getUserById(row.id);
   const token = signToken({ id: user.id, nickname: user.nickname, role: 'user' });
   issueImgSession(req, res, { id: user.id, role: 'user' });
+  const ip = clientIp(req);
+  const geo = await lookupGeo(ip);
+  insertLoginLog({ actor_role: 'user', user_id: user.id, username: user.nickname, ip, reported_ip: '', country: geo?.country, region: geo?.region, city: geo?.city, lat: geo?.lat, lon: geo?.lon, user_agent: req.headers['user-agent'] || '', event: 'login' });
+  audit(req, 'user.login', `user:${user.id}`, { ip, country: geo?.country, region: geo?.region, city: geo?.city });
   ok(res, { token, user });
 });
 
@@ -703,7 +777,7 @@ app.get('/api/repair-library/:id/file', authRequired, rateLimit({ windowMs: 60_0
   return res.sendFile(abs);
 });
 
-function upsertClientPresence(req, event) {
+async function upsertClientPresence(req, event) {
   const body = req.body || {};
   const clientId = cleanClientId(body.client_id || body.clientId || body.device_id || body.deviceId);
   const appName = cleanStr(body.app_name || body.appName || body.software_name || body.softwareName || body.name, 80);
@@ -719,37 +793,55 @@ function upsertClientPresence(req, event) {
   const ip = clientIp(req);
   const ua = cleanStr(req.headers['user-agent'] || '', 300);
   const nowExpr = "datetime('now')";
-  const existing = db.prepare('SELECT id,status,online_at,offline_at,app_name,app_version,platform,reported_ip,detail FROM client_presence WHERE user_id=? AND client_id=?').get(req.user.id, clientId);
+  const existing = db.prepare('SELECT id,status,online_at,offline_at,app_name,app_version,platform,reported_ip,detail,country,region,city,lat,lon,geo_updated_at FROM client_presence WHERE user_id=? AND client_id=?').get(req.user.id, clientId);
   const finalName = appName || existing?.app_name || '';
   const finalVersion = appVersion || existing?.app_version || '';
   const finalPlatform = platform || existing?.platform || '';
   const finalReportedIp = reportedIp || existing?.reported_ip || '';
   const finalDetail = detail || existing?.detail || '';
 
+  // Geo: resolve best-effort. Reuse cached/existing geo if IP unchanged and geo exists.
+  let geo = null;
+  const geoIp = normalizeIp(finalReportedIp) && !isPrivateIp(finalReportedIp) ? normalizeIp(finalReportedIp) : normalizeIp(ip);
+  const ipChanged = !existing || normalizeIp(existing.reported_ip || existing.ip || '') !== geoIp;
+  if (existing && existing.lat != null && existing.lon != null && !ipChanged) {
+    geo = { country: existing.country || '', region: existing.region || '', city: existing.city || '', lat: existing.lat, lon: existing.lon };
+  } else {
+    geo = await lookupGeo(geoIp);
+    if (!geo && existing && existing.lat != null && existing.lon != null) {
+      geo = { country: existing.country || '', region: existing.region || '', city: existing.city || '', lat: existing.lat, lon: existing.lon };
+    }
+  }
+  const gCountry = geo?.country || '';
+  const gRegion = geo?.region || '';
+  const gCity = geo?.city || '';
+  const gLat = Number.isFinite(Number(geo?.lat)) ? Number(geo.lat) : null;
+  const gLon = Number.isFinite(Number(geo?.lon)) ? Number(geo.lon) : null;
+
   if (existing) {
     if (status === 'offline') {
       db.prepare(`
         UPDATE client_presence
-        SET app_name=?, app_version=?, platform=?, status='offline', ip=?, reported_ip=?, user_agent=?, detail=?, offline_at=${nowExpr}, last_seen_at=${nowExpr}, updated_at=${nowExpr}
+        SET app_name=?, app_version=?, platform=?, status='offline', ip=?, reported_ip=?, user_agent=?, detail=?, country=?, region=?, city=?, lat=?, lon=?, geo_updated_at=CASE WHEN ? IS NOT NULL THEN ${nowExpr} ELSE geo_updated_at END, offline_at=${nowExpr}, last_seen_at=${nowExpr}, updated_at=${nowExpr}
         WHERE id=?
-      `).run(finalName, finalVersion, finalPlatform, ip, finalReportedIp, ua, finalDetail, existing.id);
+      `).run(finalName, finalVersion, finalPlatform, ip, finalReportedIp, ua, finalDetail, gCountry, gRegion, gCity, gLat, gLon, gLat, existing.id);
     } else {
       const onlineAtExpr = existing.online_at ? 'online_at' : nowExpr;
       db.prepare(`
         UPDATE client_presence
-        SET app_name=?, app_version=?, platform=?, status='online', ip=?, reported_ip=?, user_agent=?, detail=?, online_at=${onlineAtExpr}, offline_at=NULL, last_seen_at=${nowExpr}, updated_at=${nowExpr}
+        SET app_name=?, app_version=?, platform=?, status='online', ip=?, reported_ip=?, user_agent=?, detail=?, country=?, region=?, city=?, lat=?, lon=?, geo_updated_at=CASE WHEN ? IS NOT NULL THEN ${nowExpr} ELSE geo_updated_at END, online_at=${onlineAtExpr}, offline_at=NULL, last_seen_at=${nowExpr}, updated_at=${nowExpr}
         WHERE id=?
-      `).run(finalName, finalVersion, finalPlatform, ip, finalReportedIp, ua, finalDetail, existing.id);
+      `).run(finalName, finalVersion, finalPlatform, ip, finalReportedIp, ua, finalDetail, gCountry, gRegion, gCity, gLat, gLon, gLat, existing.id);
     }
   } else {
     db.prepare(`
-      INSERT INTO client_presence(user_id,client_id,app_name,app_version,platform,status,ip,reported_ip,user_agent,detail,online_at,offline_at,last_seen_at,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?, ${status === 'offline' ? 'NULL' : nowExpr}, ${status === 'offline' ? nowExpr : 'NULL'}, ${nowExpr}, ${nowExpr}, ${nowExpr})
-    `).run(req.user.id, clientId, finalName, finalVersion, finalPlatform, status, ip, finalReportedIp, ua, finalDetail);
+      INSERT INTO client_presence(user_id,client_id,app_name,app_version,platform,status,ip,reported_ip,user_agent,detail,country,region,city,lat,lon,geo_updated_at,online_at,offline_at,last_seen_at,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ${gLat != null ? nowExpr : "''"}, ${status === 'offline' ? 'NULL' : nowExpr}, ${status === 'offline' ? nowExpr : 'NULL'}, ${nowExpr}, ${nowExpr}, ${nowExpr})
+    `).run(req.user.id, clientId, finalName, finalVersion, finalPlatform, status, ip, finalReportedIp, ua, finalDetail, gCountry, gRegion, gCity, gLat, gLon);
   }
 
   const row = db.prepare(`
-    SELECT id,user_id,client_id,app_name,app_version,platform,status,ip,reported_ip,user_agent,online_at,offline_at,last_seen_at,updated_at
+    SELECT id,user_id,client_id,app_name,app_version,platform,status,ip,reported_ip,country,region,city,lat,lon,user_agent,online_at,offline_at,last_seen_at,updated_at
     FROM client_presence WHERE user_id=? AND client_id=?
   `).get(req.user.id, clientId);
 
@@ -760,26 +852,46 @@ function upsertClientPresence(req, event) {
     platform: finalPlatform,
     ip,
     reported_ip: finalReportedIp,
+    country: gCountry, region: gRegion, city: gCity,
     event,
   });
+
+  // 登录日志：客户端上线时记录一条（心跳不刷屏）
+  if (event === 'online') {
+    const u = db.prepare('SELECT nickname,name FROM users WHERE id=?').get(req.user.id);
+    insertLoginLog({
+      actor_role: 'user',
+      user_id: req.user.id,
+      username: (u?.nickname || u?.name || ''),
+      client_id: clientId,
+      app_name: finalName,
+      app_version: finalVersion,
+      platform: finalPlatform,
+      ip,
+      reported_ip: finalReportedIp,
+      country: gCountry, region: gRegion, city: gCity, lat: gLat, lon: gLon,
+      user_agent: ua,
+      event: 'client_online',
+    });
+  }
   return { ok: true, event, presence: row };
 }
 
 // --- desktop client presence (上线/心跳/离线) ---
-app.post('/api/client/online', authRequired, rateLimit({ windowMs: 60_000, max: 120, key: 'client-online' }), (req, res) => {
-  const r = upsertClientPresence(req, 'online');
+app.post('/api/client/online', authRequired, rateLimit({ windowMs: 60_000, max: 120, key: 'client-online' }), async (req, res) => {
+  const r = await upsertClientPresence(req, 'online');
   if (r.error) return bad(res, r.error);
   ok(res, r);
 });
 
-app.post('/api/client/heartbeat', authRequired, rateLimit({ windowMs: 60_000, max: 240, key: 'client-heartbeat' }), (req, res) => {
-  const r = upsertClientPresence(req, 'heartbeat');
+app.post('/api/client/heartbeat', authRequired, rateLimit({ windowMs: 60_000, max: 240, key: 'client-heartbeat' }), async (req, res) => {
+  const r = await upsertClientPresence(req, 'heartbeat');
   if (r.error) return bad(res, r.error);
   ok(res, r);
 });
 
-app.post('/api/client/offline', authRequired, rateLimit({ windowMs: 60_000, max: 120, key: 'client-offline' }), (req, res) => {
-  const r = upsertClientPresence(req, 'offline');
+app.post('/api/client/offline', authRequired, rateLimit({ windowMs: 60_000, max: 120, key: 'client-offline' }), async (req, res) => {
+  const r = await upsertClientPresence(req, 'offline');
   if (r.error) return bad(res, r.error);
   ok(res, r);
 });
@@ -788,7 +900,7 @@ app.post('/api/client/offline', authRequired, rateLimit({ windowMs: 60_000, max:
 app.get('/api/client/presence', authRequired, (req, res) => {
   markStaleClientsOffline();
   const rows = db.prepare(`
-    SELECT id,client_id,app_name,app_version,platform,status,ip,reported_ip,online_at,offline_at,last_seen_at,updated_at
+    SELECT id,client_id,app_name,app_version,platform,status,ip,reported_ip,country,region,city,lat,lon,online_at,offline_at,last_seen_at,updated_at
     FROM client_presence WHERE user_id=? ORDER BY last_seen_at DESC LIMIT 50
   `).all(req.user.id);
   ok(res, { items: rows });
@@ -886,14 +998,17 @@ app.get('/api/good-library', authRequired, (req, res) => {
 });
 
 // --- admin ---
-app.post('/api/admin/login', rateLimit({ windowMs: 10 * 60_000, max: 30, key: 'admin-login' }), (req, res) => {
+app.post('/api/admin/login', rateLimit({ windowMs: 10 * 60_000, max: 30, key: 'admin-login' }), async (req, res) => {
   const username = cleanStr(req.body?.username, 50);
   const password = String(req.body?.password ?? '');
   const row = db.prepare('SELECT * FROM admins WHERE username=?').get(username);
   if (!row || !verifyPassword(password, row.password_hash)) return bad(res, '管理员账号或密码错误');
   const token = signToken({ id: row.id, username: row.username, role: 'admin' }, '7d');
   issueImgSession(req, res, { id: row.id, role: 'admin' });
-  audit({ user: { id: row.id, role: 'admin', username: row.username } }, 'admin.login', `admin:${row.id}`, { ip: clientIp(req) });
+  const ip = clientIp(req);
+  const geo = await lookupGeo(ip);
+  audit({ user: { id: row.id, role: 'admin', username: row.username } }, 'admin.login', `admin:${row.id}`, { ip, country: geo?.country, region: geo?.region, city: geo?.city });
+  insertLoginLog({ actor_role: 'admin', user_id: row.id, username: row.username, ip, reported_ip: '', country: geo?.country, region: geo?.region, city: geo?.city, lat: geo?.lat, lon: geo?.lon, user_agent: req.headers['user-agent'] || '', event: 'login' });
   ok(res, { token, admin: { username: row.username, role: row.role } });
 });
 
@@ -1181,7 +1296,7 @@ app.get('/api/admin/client-presence', adminRequired, (req, res) => {
   const join = 'FROM client_presence p LEFT JOIN users u ON u.id=p.user_id';
   const total = db.prepare(`SELECT COUNT(*) c ${join} ${whereSql}`).get(...args).c;
   const items = db.prepare(`
-    SELECT p.id,p.user_id,u.nickname,u.name,p.client_id,p.app_name,p.app_version,p.platform,p.status,p.ip,p.reported_ip,p.user_agent,p.online_at,p.offline_at,p.last_seen_at,p.updated_at
+    SELECT p.id,p.user_id,u.nickname,u.name,p.client_id,p.app_name,p.app_version,p.platform,p.status,p.ip,p.reported_ip,p.country,p.region,p.city,p.lat,p.lon,p.user_agent,p.online_at,p.offline_at,p.last_seen_at,p.updated_at
     ${join} ${whereSql}
     ORDER BY p.last_seen_at DESC, p.id DESC
     LIMIT ? OFFSET ?
@@ -1189,7 +1304,44 @@ app.get('/api/admin/client-presence', adminRequired, (req, res) => {
   ok(res, { items, total, page, pageSize });
 });
 
+// 客户端地图点位（全部/在线）
+app.get('/api/admin/client-map', adminRequired, (req, res) => {
+  markStaleClientsOffline();
+  const mode = cleanStr(req.query.mode, 10).toLowerCase() === 'online' ? 'online' : 'all';
+  const where = mode === 'online' ? "WHERE p.status='online'" : '';
+  const rows = db.prepare(`
+    SELECT p.id,p.user_id,u.nickname,p.client_id,p.app_name,p.app_version,p.platform,p.status,p.ip,p.reported_ip,p.country,p.region,p.city,p.lat,p.lon,p.last_seen_at
+    FROM client_presence p LEFT JOIN users u ON u.id=p.user_id
+    ${where}
+    ORDER BY p.last_seen_at DESC
+    LIMIT 1000
+  `).all();
+  const points = [];
+  for (const r of rows) {
+    if (r.lat == null || r.lon == null || r.lat === '' || r.lon === '') continue;
+    const lat = Number(r.lat); const lon = Number(r.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) continue;
+    points.push({
+      id: r.id,
+      user_id: r.user_id,
+      nickname: r.nickname || '',
+      client_id: r.client_id,
+      app_name: r.app_name,
+      app_version: r.app_version,
+      platform: r.platform,
+      status: r.status,
+      ip: r.reported_ip || r.ip || '',
+      location: [r.country, r.region, r.city].filter(Boolean).join(' '),
+      lat, lon,
+      last_seen_at: r.last_seen_at,
+    });
+  }
+  ok(res, { mode, total: rows.length, mapped: points.length, points });
+});
+
 app.get('/api/admin/overview', adminRequired, (_req, res) => {
+  markStaleClientsOffline();
   const users = db.prepare('SELECT COUNT(*) c FROM users').get().c;
   const chars = db.prepare('SELECT COUNT(*) c FROM characters WHERE enabled=1').get().c;
   const images = db.prepare('SELECT COUNT(*) c FROM images WHERE enabled=1').get().c;
@@ -1202,7 +1354,9 @@ app.get('/api/admin/overview', adminRequired, (_req, res) => {
   const pickedDone = db.prepare("SELECT COUNT(*) c FROM progress WHERE status = 'done'").get().c;
   const byType = db.prepare(`SELECT user_type, COUNT(*) c FROM users GROUP BY user_type ORDER BY c DESC`).all();
   const byAge = db.prepare(`SELECT age_group, COUNT(*) c FROM users GROUP BY age_group ORDER BY age_group`).all();
-  ok(res, { users, chars, images, selections, repairedImages, goodImages, doneProgress: done, pickedDone, skippedNone, byType, byAge });
+  const clientsTotal = db.prepare("SELECT COUNT(*) c FROM client_presence").get().c;
+  const clientsOnline = db.prepare("SELECT COUNT(*) c FROM client_presence WHERE status='online'").get().c;
+  ok(res, { users, chars, images, selections, repairedImages, goodImages, doneProgress: done, pickedDone, skippedNone, byType, byAge, clientsTotal, clientsOnline });
 });
 
 app.get('/api/admin/users', adminRequired, (req, res) => {
@@ -1618,6 +1772,26 @@ app.get('/api/admin/export.csv', adminRequired, (req, res) => {
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="selections-${mode}.csv"`);
   res.send('\uFEFF' + csv);
+});
+
+app.get('/api/admin/login-logs', adminRequired, (req, res) => {
+  const page = asInt(req.query.page, 1, 1, 100000);
+  const pageSize = asInt(req.query.pageSize, 50, 1, 200);
+  const q = cleanStr(req.query.q, 100);
+  const role = cleanStr(req.query.role, 20);
+  const where = ['1=1']; const args = [];
+  if (q) {
+    where.push('(username LIKE ? OR client_id LIKE ? OR app_name LIKE ? OR app_version LIKE ? OR ip LIKE ? OR reported_ip LIKE ? OR country LIKE ? OR region LIKE ? OR city LIKE ?)');
+    const like = `%${q}%`; args.push(like, like, like, like, like, like, like, like, like);
+  }
+  if (role) { where.push('actor_role=?'); args.push(role); }
+  const whereSql = where.join(' AND ');
+  const total = db.prepare(`SELECT COUNT(*) c FROM login_logs WHERE ${whereSql}`).get(...args).c;
+  const items = db.prepare(`
+    SELECT id,actor_role,user_id,username,client_id,app_name,app_version,platform,ip,reported_ip,country,region,city,lat,lon,user_agent,event,created_at
+    FROM login_logs WHERE ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?
+  `).all(...args, pageSize, (page - 1) * pageSize);
+  ok(res, { items, total, page, pageSize });
 });
 
 app.get('/api/admin/audits', adminRequired, (req, res) => {

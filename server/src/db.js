@@ -119,9 +119,45 @@ export function initDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_client_presence_seen ON client_presence(last_seen_at DESC);
     CREATE INDEX IF NOT EXISTS idx_client_presence_user ON client_presence(user_id, last_seen_at DESC);
+
+    CREATE TABLE IF NOT EXISTS login_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_role TEXT NOT NULL DEFAULT 'user',
+      user_id INTEGER,
+      username TEXT NOT NULL DEFAULT '',
+      client_id TEXT NOT NULL DEFAULT '',
+      app_name TEXT NOT NULL DEFAULT '',
+      app_version TEXT NOT NULL DEFAULT '',
+      platform TEXT NOT NULL DEFAULT '',
+      ip TEXT NOT NULL DEFAULT '',
+      reported_ip TEXT NOT NULL DEFAULT '',
+      country TEXT NOT NULL DEFAULT '',
+      region TEXT NOT NULL DEFAULT '',
+      city TEXT NOT NULL DEFAULT '',
+      lat REAL,
+      lon REAL,
+      user_agent TEXT NOT NULL DEFAULT '',
+      event TEXT NOT NULL DEFAULT 'login',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_login_logs_created ON login_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_login_logs_user ON login_logs(user_id, created_at DESC);
   `);
 
   // lightweight migrations for existing DBs
+  const ensureColumn = (table, col, defSql) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(r => r.name);
+    if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${defSql}`);
+  };
+  for (const [table, col, defSql] of [
+    ['client_presence', 'country', "TEXT NOT NULL DEFAULT ''"],
+    ['client_presence', 'region', "TEXT NOT NULL DEFAULT ''"],
+    ['client_presence', 'city', "TEXT NOT NULL DEFAULT ''"],
+    ['client_presence', 'lat', 'REAL'],
+    ['client_presence', 'lon', 'REAL'],
+    ['client_presence', 'geo_updated_at', "TEXT NOT NULL DEFAULT ''"],
+  ]) ensureColumn(table, col, defSql);
+
   for (const sql of [
     "ALTER TABLE selections ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE selections ADD COLUMN client TEXT DEFAULT ''",
