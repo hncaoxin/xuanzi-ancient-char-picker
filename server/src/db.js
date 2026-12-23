@@ -96,6 +96,29 @@ export function initDb() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS client_presence (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER,
+      client_id TEXT NOT NULL,
+      app_name TEXT NOT NULL DEFAULT '',
+      app_version TEXT NOT NULL DEFAULT '',
+      platform TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'online',
+      ip TEXT NOT NULL DEFAULT '',
+      reported_ip TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT '',
+      detail TEXT NOT NULL DEFAULT '',
+      online_at TEXT,
+      offline_at TEXT,
+      last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, client_id),
+      FOREIGN KEY(user_id) REFERENCES users(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_client_presence_seen ON client_presence(last_seen_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_client_presence_user ON client_presence(user_id, last_seen_at DESC);
   `);
 
   // lightweight migrations for existing DBs

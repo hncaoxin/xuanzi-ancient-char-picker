@@ -188,6 +188,24 @@ function ok(res, data) { return res.json(data); }
 function bad(res, msg, code = 400) { return res.status(code).json({ error: msg }); }
 function asInt(v, def, min = 0, max = Number.MAX_SAFE_INTEGER) { const n = Number.parseInt(v, 10); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def; }
 function cleanStr(v, max = 200) { return String(v ?? '').trim().slice(0, max); }
+function cleanClientId(v) { return cleanStr(v, 120).replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 120); }
+function normalizePresenceStatus(v) {
+  const s = cleanStr(v, 20).toLowerCase();
+  if (['online', 'offline', 'heartbeat'].includes(s)) return s;
+  return '';
+}
+const CLIENT_PRESENCE_OFFLINE_MS = Math.max(60_000, Number(process.env.CLIENT_PRESENCE_OFFLINE_MS || 120_000));
+function markStaleClientsOffline() {
+  try {
+    const before = new Date(Date.now() - CLIENT_PRESENCE_OFFLINE_MS).toISOString().slice(0, 19).replace('T', ' ');
+    db.prepare(`
+      UPDATE client_presence
+      SET status='offline', offline_at=COALESCE(offline_at, last_seen_at), updated_at=datetime('now')
+      WHERE status IN ('online','heartbeat') AND last_seen_at < ?
+    `).run(before);
+  } catch (e) { console.warn('[presence] stale-mark failed', e.message); }
+}
+setInterval(markStaleClientsOffline, 60_000).unref();
 function clientIp(req) { return (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').toString().split(',')[0].trim().slice(0, 80); }
 function audit(req, action, target = '', meta = '') {
   try {
@@ -685,6 +703,97 @@ app.get('/api/repair-library/:id/file', authRequired, rateLimit({ windowMs: 60_0
   return res.sendFile(abs);
 });
 
+function upsertClientPresence(req, event) {
+  const body = req.body || {};
+  const clientId = cleanClientId(body.client_id || body.clientId || body.device_id || body.deviceId);
+  const appName = cleanStr(body.app_name || body.appName || body.software_name || body.softwareName || body.name, 80);
+  const appVersion = cleanStr(body.app_version || body.appVersion || body.software_version || body.softwareVersion || body.version, 40);
+  const platform = cleanStr(body.platform || body.os || body.device || '', 40);
+  const reportedIp = cleanStr(body.public_ip || body.publicIp || body.external_ip || body.externalIp || body.ip || '', 80);
+  const detail = body.detail && typeof body.detail === 'object' ? JSON.stringify(body.detail).slice(0, 1000) : cleanStr(body.detail, 1000);
+  const status = event === 'offline' ? 'offline' : 'online';
+  if (!clientId) return { error: '请提供 client_id（客户端唯一标识）' };
+  if (event === 'online' && (!appName || !appVersion)) return { error: '上线时请提供 app_name（软件名称）和 app_version（版本号）' };
+
+  markStaleClientsOffline();
+  const ip = clientIp(req);
+  const ua = cleanStr(req.headers['user-agent'] || '', 300);
+  const nowExpr = "datetime('now')";
+  const existing = db.prepare('SELECT id,status,online_at,offline_at,app_name,app_version,platform,reported_ip,detail FROM client_presence WHERE user_id=? AND client_id=?').get(req.user.id, clientId);
+  const finalName = appName || existing?.app_name || '';
+  const finalVersion = appVersion || existing?.app_version || '';
+  const finalPlatform = platform || existing?.platform || '';
+  const finalReportedIp = reportedIp || existing?.reported_ip || '';
+  const finalDetail = detail || existing?.detail || '';
+
+  if (existing) {
+    if (status === 'offline') {
+      db.prepare(`
+        UPDATE client_presence
+        SET app_name=?, app_version=?, platform=?, status='offline', ip=?, reported_ip=?, user_agent=?, detail=?, offline_at=${nowExpr}, last_seen_at=${nowExpr}, updated_at=${nowExpr}
+        WHERE id=?
+      `).run(finalName, finalVersion, finalPlatform, ip, finalReportedIp, ua, finalDetail, existing.id);
+    } else {
+      const onlineAtExpr = existing.online_at ? 'online_at' : nowExpr;
+      db.prepare(`
+        UPDATE client_presence
+        SET app_name=?, app_version=?, platform=?, status='online', ip=?, reported_ip=?, user_agent=?, detail=?, online_at=${onlineAtExpr}, offline_at=NULL, last_seen_at=${nowExpr}, updated_at=${nowExpr}
+        WHERE id=?
+      `).run(finalName, finalVersion, finalPlatform, ip, finalReportedIp, ua, finalDetail, existing.id);
+    }
+  } else {
+    db.prepare(`
+      INSERT INTO client_presence(user_id,client_id,app_name,app_version,platform,status,ip,reported_ip,user_agent,detail,online_at,offline_at,last_seen_at,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?, ${status === 'offline' ? 'NULL' : nowExpr}, ${status === 'offline' ? nowExpr : 'NULL'}, ${nowExpr}, ${nowExpr}, ${nowExpr})
+    `).run(req.user.id, clientId, finalName, finalVersion, finalPlatform, status, ip, finalReportedIp, ua, finalDetail);
+  }
+
+  const row = db.prepare(`
+    SELECT id,user_id,client_id,app_name,app_version,platform,status,ip,reported_ip,user_agent,online_at,offline_at,last_seen_at,updated_at
+    FROM client_presence WHERE user_id=? AND client_id=?
+  `).get(req.user.id, clientId);
+
+  audit(req, event === 'offline' ? 'client.offline' : (event === 'heartbeat' ? 'client.heartbeat' : 'client.online'), `client:${clientId}`, {
+    client_id: clientId,
+    app_name: finalName,
+    app_version: finalVersion,
+    platform: finalPlatform,
+    ip,
+    reported_ip: finalReportedIp,
+    event,
+  });
+  return { ok: true, event, presence: row };
+}
+
+// --- desktop client presence (上线/心跳/离线) ---
+app.post('/api/client/online', authRequired, rateLimit({ windowMs: 60_000, max: 120, key: 'client-online' }), (req, res) => {
+  const r = upsertClientPresence(req, 'online');
+  if (r.error) return bad(res, r.error);
+  ok(res, r);
+});
+
+app.post('/api/client/heartbeat', authRequired, rateLimit({ windowMs: 60_000, max: 240, key: 'client-heartbeat' }), (req, res) => {
+  const r = upsertClientPresence(req, 'heartbeat');
+  if (r.error) return bad(res, r.error);
+  ok(res, r);
+});
+
+app.post('/api/client/offline', authRequired, rateLimit({ windowMs: 60_000, max: 120, key: 'client-offline' }), (req, res) => {
+  const r = upsertClientPresence(req, 'offline');
+  if (r.error) return bad(res, r.error);
+  ok(res, r);
+});
+
+// 查询当前用户自己的客户端在线状态（桌面端调试/展示可用）
+app.get('/api/client/presence', authRequired, (req, res) => {
+  markStaleClientsOffline();
+  const rows = db.prepare(`
+    SELECT id,client_id,app_name,app_version,platform,status,ip,reported_ip,online_at,offline_at,last_seen_at,updated_at
+    FROM client_presence WHERE user_id=? ORDER BY last_seen_at DESC LIMIT 50
+  `).all(req.user.id);
+  ok(res, { items: rows });
+});
+
 // 用户“好字入库”（专用触发）：可一次入库多张修复库图片。
 // 与现有 selections/好字库模型一致（按 image_id 记录），采用“增量入库”（不删除该字已有选中）。
 // 会同步更新 progress（selected_count/status），与现有好字库统计口径兼容。
@@ -1052,6 +1161,33 @@ app.post('/api/admin/images/:id/enable', adminRequired, (req, res) => {
   ok(res, { ok: true, enabled: 1 });
 });
 
+
+// 管理端查看客户端上报状态（上线/心跳/离线）
+app.get('/api/admin/client-presence', adminRequired, (req, res) => {
+  markStaleClientsOffline();
+  const page = asInt(req.query.page, 1, 1, 100000);
+  const pageSize = asInt(req.query.pageSize, 50, 1, 200);
+  const status = normalizePresenceStatus(req.query.status);
+  const q = cleanStr(req.query.q, 100);
+  const where = [];
+  const args = [];
+  if (status) { where.push('p.status=?'); args.push(status === 'heartbeat' ? 'online' : status); }
+  if (q) {
+    where.push('(u.nickname LIKE ? OR u.name LIKE ? OR p.client_id LIKE ? OR p.app_name LIKE ? OR p.app_version LIKE ? OR p.ip LIKE ? OR p.reported_ip LIKE ?)');
+    const like = `%${q}%`;
+    args.push(like, like, like, like, like, like, like);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const join = 'FROM client_presence p LEFT JOIN users u ON u.id=p.user_id';
+  const total = db.prepare(`SELECT COUNT(*) c ${join} ${whereSql}`).get(...args).c;
+  const items = db.prepare(`
+    SELECT p.id,p.user_id,u.nickname,u.name,p.client_id,p.app_name,p.app_version,p.platform,p.status,p.ip,p.reported_ip,p.user_agent,p.online_at,p.offline_at,p.last_seen_at,p.updated_at
+    ${join} ${whereSql}
+    ORDER BY p.last_seen_at DESC, p.id DESC
+    LIMIT ? OFFSET ?
+  `).all(...args, pageSize, (page - 1) * pageSize);
+  ok(res, { items, total, page, pageSize });
+});
 
 app.get('/api/admin/overview', adminRequired, (_req, res) => {
   const users = db.prepare('SELECT COUNT(*) c FROM users').get().c;
