@@ -4599,53 +4599,49 @@ onUnmounted(() => {
             <!-- overview -->
             <section v-show="page === 'overview'" class="view ov" aria-label="数据总览">
               <div class="ov-hero">
-                <div class="ov-hero-left">
-                  <div class="ov-eyebrow"><span class="ov-live-dot" :class="{on: (overview?.clientsOnline||0) > 0}"></span>客户端实时状态</div>
-                  <h2 class="ov-hero-title">客户端分布与在线情况</h2>
-                  <p class="ov-hero-sub">打开即看在线数量与地理位置；每 15 秒自动刷新。</p>
-                  <div class="ov-stats">
-                    <div class="ov-stat primary">
-                      <span class="ov-stat-label">当前在线</span>
-                      <b class="ov-stat-num">{{ overview ? fmt(overview.clientsOnline) : '—' }}</b>
-                      <span class="ov-stat-sub">台客户端</span>
-                    </div>
-                    <div class="ov-stat">
-                      <span class="ov-stat-label">累计记录</span>
-                      <b class="ov-stat-num">{{ overview ? fmt(overview.clientsTotal) : '—' }}</b>
-                      <span class="ov-stat-sub">台</span>
-                    </div>
-                    <div class="ov-stat">
-                      <span class="ov-stat-label">已定位</span>
-                      <b class="ov-stat-num">{{ fmt(clientMap.mapped || 0) }}</b>
-                      <span class="ov-stat-sub">/ {{ fmt(clientMap.total || 0) }} 条记录</span>
-                    </div>
-                    <div class="ov-stat">
-                      <span class="ov-stat-label">视图</span>
-                      <div class="ov-mode">
-                        <button type="button" class="ov-mode-btn" :class="{on: clientMapMode==='all'}" @click="loadClientMap('all')">全部</button>
-                        <button type="button" class="ov-mode-btn" :class="{on: clientMapMode==='online'}" @click="loadClientMap('online')">在线</button>
-                      </div>
-                      <span class="ov-stat-sub">{{ clientMapMode==='online' ? '仅显示在线' : '显示全部记录' }}</span>
-                    </div>
+                <div class="ov-hero-top">
+                  <div class="ov-hero-title-wrap">
+                    <div class="ov-eyebrow"><span class="ov-live-dot" :class="{on: (overview?.clientsOnline||0) > 0}"></span>实时监控 · 每 15 秒刷新</div>
+                    <h2 class="ov-hero-title">客户端在线状态</h2>
+                  </div>
+                  <div class="ov-hero-meta">
+                    <span class="ov-meta-pill"><span class="ov-meta-dot on"></span>在线 <b>{{ overview ? fmt(overview.clientsOnline) : '—' }}</b></span>
+                    <span class="ov-meta-pill muted">累计 <b>{{ overview ? fmt(overview.clientsTotal) : '—' }}</b></span>
+                    <span class="ov-meta-pill muted">已定位 <b>{{ fmt(clientMap.mapped || 0) }}</b> / {{ fmt(clientMap.total || 0) }}</span>
                   </div>
                 </div>
-                <div class="ov-hero-right">
-                  <div class="ov-mini-kpis">
-                    <div class="ov-mini"><span>注册用户</span><b>{{ overview ? fmt(overview.users) : '—' }}</b></div>
-                    <div class="ov-mini"><span>有效选票</span><b>{{ overview ? fmt(overview.selections) : '—' }}</b></div>
-                    <div class="ov-mini"><span>字迹图片</span><b>{{ overview ? fmt(overview.images) : '—' }}</b></div>
-                    <div class="ov-mini"><span>字库</span><b>{{ overview ? fmt(overview.chars) : '—' }}</b></div>
+                <div class="ov-status-strip">
+                  <div class="ov-status-main">
+                    <span class="ov-status-label">当前在线客户端</span>
+                    <div class="ov-status-value">
+                      <b>{{ overview ? fmt(overview.clientsOnline) : '—' }}</b>
+                      <small>/ {{ overview ? fmt(overview.clientsTotal) : '—' }} 台</small>
+                    </div>
+                    <div class="ov-status-bar" aria-hidden="true">
+                      <i :style="{ width: ((overview?.clientsTotal ? (overview.clientsOnline / overview.clientsTotal) * 100 : 0)) + '%' }"></i>
+                    </div>
+                  </div>
+                  <div class="ov-kpi-grid">
+                    <div class="ov-kpi"><span class="ov-kpi-label">注册用户</span><b class="ov-kpi-num">{{ overview ? fmt(overview.users) : '—' }}</b></div>
+                    <div class="ov-kpi"><span class="ov-kpi-label">有效选票</span><b class="ov-kpi-num">{{ overview ? fmt(overview.selections) : '—' }}</b></div>
+                    <div class="ov-kpi"><span class="ov-kpi-label">字迹图片</span><b class="ov-kpi-num">{{ overview ? fmt(overview.images) : '—' }}</b></div>
+                    <div class="ov-kpi"><span class="ov-kpi-label">字库</span><b class="ov-kpi-num">{{ overview ? fmt(overview.chars) : '—' }}</b></div>
                   </div>
                 </div>
               </div>
 
               <section class="card ov-map-card" aria-labelledby="h-map">
-                <div class="card-head">
+                <div class="card-head ov-map-head">
                   <div>
-                    <h2 id="h-map">客户端位置地图</h2>
-                    <div class="ov-map-sub">中文地图底图 · 按来源/上报 IP 城市级定位 · 点击点位查看详情</div>
+                    <h2 id="h-map">客户端位置分布</h2>
+                    <div class="ov-map-sub">中文地图 · 按来源/上报 IP 城市级定位 · 点击点位查看详情</div>
                   </div>
-                  <span class="card-note"><span class="ov-live-dot sm" :class="{on: (overview?.clientsOnline||0) > 0}"></span>在线 {{ fmt(overview?.clientsOnline) }} / {{ fmt(overview?.clientsTotal) }}</span>
+                  <div class="ov-map-actions">
+                    <div class="ov-mode">
+                      <button type="button" class="ov-mode-btn" :class="{on: clientMapMode==='all'}" @click="loadClientMap('all')">全部</button>
+                      <button type="button" class="ov-mode-btn" :class="{on: clientMapMode==='online'}" @click="loadClientMap('online')">仅在线</button>
+                    </div>
+                  </div>
                 </div>
                 <WorldMap
                   :points="clientMap.points || []"
@@ -5770,34 +5766,39 @@ onUnmounted(() => {
 <style scoped src="./admin.css">
 /* ---- overview redesign ---- */
 .ov{display:flex;flex-direction:column;gap:16px}
-.ov-hero{display:flex;justify-content:space-between;gap:20px;align-items:stretch;background:linear-gradient(135deg,#f7f4ee 0%,#eef4f3 52%,#f6f1e8 100%);border:1px solid #ddd6c8;border-radius:20px;padding:22px 22px 18px;box-shadow:0 8px 24px rgba(60,40,10,.05)}
-.ov-hero-left{flex:1;min-width:0}
-.ov-eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:700;letter-spacing:.08em;color:#5f6f6a;text-transform:uppercase;margin-bottom:8px}
+.ov-hero{background:#fbf8f2;border:1px solid #e3ddd1;border-radius:20px;padding:20px 22px;box-shadow:0 6px 20px rgba(60,40,10,.04)}
+.ov-hero-top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:18px}
+.ov-eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:700;letter-spacing:.06em;color:#6a766f;margin-bottom:6px}
 .ov-live-dot{width:8px;height:8px;border-radius:50%;background:#b8b1a5;box-shadow:0 0 0 4px rgba(184,177,165,.18);flex:0 0 auto}
 .ov-live-dot.on{background:#1f9a73;box-shadow:0 0 0 4px rgba(31,154,115,.14);animation:ovpulse 2s infinite}
-.ov-live-dot.sm{width:7px;height:7px;box-shadow:none;animation:none;display:inline-block;vertical-align:middle;margin-right:6px}
 @keyframes ovpulse{0%{box-shadow:0 0 0 4px rgba(31,154,115,.14)}70%{box-shadow:0 0 0 8px rgba(31,154,115,0)}100%{box-shadow:0 0 0 4px rgba(31,154,115,0)}}
-.ov-hero-title{margin:0;font-size:28px;line-height:1.2;color:#2b2a26;font-weight:800;letter-spacing:-.01em}
-.ov-hero-sub{margin:8px 0 0;color:#6d695f;font-size:13px}
-.ov-stats{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));gap:12px;margin-top:18px}
-.ov-stat{background:rgba(255,255,255,.72);border:1px solid #e3ddd1;border-radius:14px;padding:14px 16px;min-width:0}
-.ov-stat.primary{background:#1f6f63;border-color:#1f6f63;color:#fff;box-shadow:0 10px 22px rgba(31,111,99,.18)}
-.ov-stat-label{display:block;font-size:12px;color:#6f6a61;margin-bottom:6px}
-.ov-stat.primary .ov-stat-label,.ov-stat.primary .ov-stat-sub{color:rgba(255,255,255,.82)}
-.ov-stat-num{display:block;font-size:32px;line-height:1;color:#2c2a27;font-weight:800;font-variant-numeric:tabular-nums}
-.ov-stat.primary .ov-stat-num{color:#fff;font-size:40px}
-.ov-stat-sub{display:block;margin-top:8px;font-size:12px;color:#7a756d}
-.ov-mode{display:flex;gap:8px;margin-top:2px}
-.ov-mode-btn{border:1px solid #d6cfc2;background:#fff;color:#5a544b;border-radius:999px;padding:6px 12px;font-size:12px;cursor:pointer}
+.ov-hero-title{margin:0;font-size:30px;line-height:1.15;color:#2b2a26;font-weight:800;letter-spacing:-.01em}
+.ov-hero-meta{display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end}
+.ov-meta-pill{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:999px;background:#eef6f3;border:1px solid #d7e8e1;color:#3f6a5f;font-size:12px}
+.ov-meta-pill.muted{background:#f6f2ea;border-color:#e6dfd2;color:#6d685f}
+.ov-meta-pill b{font-size:14px;color:#2f5f55;font-variant-numeric:tabular-nums}
+.ov-meta-pill.muted b{color:#3a3833}
+.ov-meta-dot{width:7px;height:7px;border-radius:50%;background:#b8b1a5}
+.ov-meta-dot.on{background:#1f9a73}
+.ov-status-strip{display:grid;grid-template-columns:minmax(260px,420px) minmax(0,1fr);gap:18px;align-items:stretch}
+.ov-status-main{background:linear-gradient(135deg,#1f6f63,#2a7f72);color:#fff;border-radius:16px;padding:18px 20px;box-shadow:0 10px 22px rgba(31,111,99,.18)}
+.ov-status-label{display:block;font-size:12px;color:rgba(255,255,255,.82);margin-bottom:8px}
+.ov-status-value{display:flex;align-items:flex-end;gap:8px}
+.ov-status-value b{font-size:44px;line-height:1;font-weight:800;font-variant-numeric:tabular-nums}
+.ov-status-value small{font-size:14px;color:rgba(255,255,255,.86);padding-bottom:6px}
+.ov-status-bar{margin-top:14px;height:6px;background:rgba(255,255,255,.22);border-radius:999px;overflow:hidden}
+.ov-status-bar i{display:block;height:100%;min-width:0;background:#d8f0e7;border-radius:999px}
+.ov-kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.ov-kpi{background:#fff;border:1px solid #e6dfd2;border-radius:14px;padding:14px 16px;min-width:0}
+.ov-kpi-label{display:block;font-size:12px;color:#746e66;margin-bottom:8px}
+.ov-kpi-num{display:block;font-size:30px;line-height:1;color:#2f2d2a;font-weight:800;font-variant-numeric:tabular-nums}
+.ov-mode{display:flex;gap:8px}
+.ov-mode-btn{border:1px solid #d6cfc2;background:#fff;color:#5a544b;border-radius:999px;padding:7px 14px;font-size:12px;cursor:pointer}
 .ov-mode-btn.on{background:#2f6f67;color:#fff;border-color:#2f6f67}
-.ov-hero-right{display:flex;align-items:flex-end}
-.ov-mini-kpis{display:grid;grid-template-columns:repeat(2,minmax(100px,1fr));gap:10px;min-width:260px}
-.ov-mini{background:rgba(255,255,255,.55);border:1px solid #e4ddd1;border-radius:12px;padding:10px 12px}
-.ov-mini span{display:block;font-size:12px;color:#746f67}
-.ov-mini b{display:block;margin-top:4px;font-size:20px;color:#2f2d2a;font-variant-numeric:tabular-nums}
 .ov-map-card{padding:16px 16px 12px}
-.ov-map-card .card-head{margin-bottom:12px;align-items:flex-start}
+.ov-map-head{margin-bottom:12px;align-items:flex-start}
 .ov-map-sub{margin-top:4px;font-size:12px;color:#7a746c;font-weight:400}
+.ov-map-actions{display:flex;align-items:center;gap:12px}
 .ov-bottom{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:16px}
 .ov-evt{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#f3efe8;color:#6a655d}
 .ov-evt.client_online{background:#e7f5ef;color:#1f7a5c}
@@ -5806,7 +5807,7 @@ onUnmounted(() => {
 .ov-more-summary{cursor:pointer;padding:14px 0;color:#5f5a52;font-size:13px;font-weight:700;user-select:none}
 .ov-more[open]{padding-bottom:16px}
 .ov-more[open] .ov-more-summary{border-bottom:1px solid #e8e2d8;margin-bottom:0}
-@media (max-width:1200px){.ov-hero{flex-direction:column}.ov-hero-right{align-items:stretch}.ov-mini-kpis{width:100%;grid-template-columns:repeat(4,minmax(0,1fr))}}
-@media (max-width:900px){.ov-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-bottom{grid-template-columns:1fr}.ov-hero-title{font-size:24px}}
-@media (max-width:640px){.ov-stats{grid-template-columns:1fr}.ov-mini-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-stat-num{font-size:28px}.ov-stat.primary .ov-stat-num{font-size:34px}}
+@media (max-width:1200px){.ov-status-strip{grid-template-columns:1fr}.ov-kpi-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (max-width:900px){.ov-hero-top{flex-direction:column;align-items:flex-start}.ov-hero-meta{justify-content:flex-start}.ov-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-bottom{grid-template-columns:1fr}.ov-hero-title{font-size:26px}}
+@media (max-width:640px){.ov-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-status-value b{font-size:38px}.ov-kpi-num{font-size:26px}.ov-map-head{flex-direction:column;align-items:flex-start}}
 </style>

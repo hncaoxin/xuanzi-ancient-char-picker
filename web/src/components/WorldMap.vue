@@ -116,7 +116,7 @@ onMounted(async () => {
   const remote = L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
     subdomains: SUBS,
     maxZoom: 18,
-    minZoom: 10, // z<=9 由本地层提供（含缺失回退）
+    minZoom: 11, // z<=10 由本地层提供（含缺失回退）
     tileSize: 256,
     detectRetina: false,
     className: 'amap-tile',
@@ -126,7 +126,7 @@ onMounted(async () => {
     attribution: '&copy; 高德地图 | 坐标为IP城市级参考'
   })
   const local = L.tileLayer('/map-tiles/amap/{z}/{x}/{y}.png', {
-    maxZoom: 9,
+    maxZoom: 10,
     minZoom: 2,
     tileSize: 256,
     detectRetina: false,
