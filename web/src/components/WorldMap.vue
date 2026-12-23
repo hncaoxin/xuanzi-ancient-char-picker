@@ -110,23 +110,23 @@ onMounted(async () => {
     fadeAnimation: false,
     markerZoomAnimation: false,
   })
-  // 本地中国区瓦片（z3-9，已下载到服务器），缺失时回退高德在线瓦片；中文地名
-  const local = L.tileLayer('/map-tiles/amap/{z}/{x}/{y}.png', {
-    maxNativeZoom: 9,
-    maxZoom: 18,
-    minZoom: 2,
-    tileSize: 256,
-    detectRetina: false,
-    className: 'amap-tile',
-    updateWhenIdle: false,
-    updateWhenZooming: false,
-    keepBuffer: 3,
-    attribution: '&copy; 高德地图 | 坐标为IP城市级参考'
-  })
-  // 在线兜底（本地无瓦片/更高 zoom 时）
+  // 本地中国区瓦片（z3-9 已下载到服务器）；缺失/高层级回退高德在线瓦片；中文地名
+  const SUBS = ['1','2','3','4']
+  const amapUrl = (s, x, y, z) => `https://webrd0${s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=${x}&y=${y}&z=${z}`
   const remote = L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
-    subdomains: ['1', '2', '3', '4'],
+    subdomains: SUBS,
     maxZoom: 18,
+    minZoom: 10, // z<=9 由本地层提供（含缺失回退）
+    tileSize: 256,
+    detectRetina: false,
+    className: 'amap-tile',
+    updateWhenIdle: false,
+    updateWhenZooming: false,
+    keepBuffer: 3,
+    attribution: '&copy; 高德地图 | 坐标为IP城市级参考'
+  })
+  const local = L.tileLayer('/map-tiles/amap/{z}/{x}/{y}.png', {
+    maxZoom: 9,
     minZoom: 2,
     tileSize: 256,
     detectRetina: false,
@@ -136,10 +136,16 @@ onMounted(async () => {
     keepBuffer: 3,
     attribution: '&copy; 高德地图 | 坐标为IP城市级参考'
   })
-  remote.addTo(map)
+  // 本地缺瓦片（中国 bbox 外 / 未下载范围）时回退到在线瓦片
+  local.on('tileerror', (e) => {
+    if (!e || !e.tile || !e.coords) return
+    if (e.tile._fellback) return
+    e.tile._fellback = true
+    const s = SUBS[(e.coords.x + e.coords.y) % 4]
+    e.tile.src = amapUrl(s, e.coords.x, e.coords.y, e.coords.z)
+  })
   local.addTo(map)
-  local.setZIndex(2)
-  remote.setZIndex(1)
+  remote.addTo(map)
   map.setView([35.5, 105], 4)
   renderMarkers()
   // container may be revealed by v-show; observe size
