@@ -227,7 +227,8 @@ async function lookupGeo(ip) {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 1800);
-    const r = await fetch(`http://ip-api.com/json/${encodeURIComponent(norm)}?fields=status,country,regionName,city,lat,lon`, { signal: ctrl.signal });
+    // lang=zh-CN 返回中文国家/省市名；坐标由 IP 地理库提供
+    const r = await fetch(`http://ip-api.com/json/${encodeURIComponent(norm)}?lang=zh-CN&fields=status,country,regionName,city,lat,lon`, { signal: ctrl.signal });
     clearTimeout(timer);
     if (!r.ok) return null;
     const d = await r.json().catch(() => null);
