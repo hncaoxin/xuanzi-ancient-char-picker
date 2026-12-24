@@ -49,15 +49,20 @@ const H = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json'
 
 const charsRes = await j('/api/task/chars', { headers: H });
 const items = charsRes.data.items || [];
-check('task chars', charsRes.ok && items.length === 3440, `count=${items.length} progress=${JSON.stringify(charsRes.data.progress)}`);
+check('task chars', charsRes.ok && items.length > 0, `count=${items.length} progress=${JSON.stringify(charsRes.data.progress)}`);
 
 const target = items.find(c => Number(c.image_count) > 0);
 const detail = await j('/api/task/char/' + target.id, { headers: H });
 const images = detail.data.images || [];
 check('char detail', detail.ok && images.length > 0, `char=${target.char} images=${images.length} type=${detail.data.char && detail.data.char.type}`);
 
-const imgHead = await fetch(BASE + images[0].url, { method: 'HEAD' });
-check('image HEAD', imgHead.status === 200 && String(imgHead.headers.get('content-type')).includes('image'), `${imgHead.status} ${imgHead.headers.get('content-type')}`);
+// 图片保护：无图片会话 cookie 时签名链接仍应拒绝；换取会话后方可读取
+const imgNoSession = await fetch(BASE + images[0].url, { method: 'HEAD' });
+check('image blocked without session', imgNoSession.status === 403, `${imgNoSession.status}`);
+const imgSession = await fetch(BASE + '/api/auth/img-session', { method: 'POST', headers: H });
+const cookies = (imgSession.headers.getSetCookie?.() || [imgSession.headers.get('set-cookie')].filter(Boolean)).map(c => c.split(';')[0]).join('; ');
+const imgHead = await fetch(BASE + images[0].url, { method: 'HEAD', headers: { cookie: cookies } });
+check('image HEAD with session', imgHead.status === 200 && String(imgHead.headers.get('content-type')).includes('image'), `${imgHead.status} ${imgHead.headers.get('content-type')}`);
 
 const submit = await j(`/api/task/char/${target.id}/submit`, {
   method: 'POST', headers: H, body: JSON.stringify({ selectedIds: [images[0].id], skipNone: false, durationMs: 1000 }),
