@@ -171,21 +171,22 @@ onBeforeUnmount(() => {
 .wm-map{width:100%;height:min(62vh,680px);min-height:460px;background:#eef3f7}
 :deep(.leaflet-container){background:#eef3f7}
 /* 防止全局 img 样式把 256px 瓦片撑出缝隙；并消除瓦片拼接细线 */
-:deep(.leaflet-tile-pane img),
-:deep(.leaflet-pane img),
-:deep(.leaflet-tile){
+:deep(.wm-map img.leaflet-tile){
   max-width:none !important;max-height:none !important;
-  padding:0 !important;margin:0 !important;border:0 !important;
+  padding:0 !important;border:0 !important;
   box-shadow:none !important;
-  /* 关键：禁用边缘抗锯齿导致的瓦片接缝线 */
   outline:1px solid transparent;
-  image-rendering:pixelated;
-  image-rendering:crisp-edges;
+  image-rendering:auto;
   backface-visibility:hidden;
 }
 :deep(.leaflet-tile-container){overflow:visible}
-/* 257px 重叠 1px，覆盖缩放/取整产生的缝隙 */
-:deep(img.leaflet-tile.amap-tile){width:257px !important;height:257px !important;margin:-1px 0 0 -1px !important;}
+/* .amap-tile 是 Leaflet 的 tile-layer 容器；瓦片本身不带 amap-tile 类。
+   256px 瓦片在小数像素坐标下会露出 1px 背景缝，用 257px 重叠彻底覆盖。 */
+:deep(.amap-tile img.leaflet-tile){
+  width:257px !important;
+  height:257px !important;
+  margin:0 !important;
+}
 .wm-overlay{position:absolute;top:14px;right:14px;z-index:500}
 .wm-tabs{display:flex;gap:8px;flex-wrap:wrap}
 .wm-tab{border:1px solid rgba(47,42,34,.12);background:rgba(255,255,255,.94);color:#5a5348;border-radius:999px;padding:7px 14px;font-size:12px;cursor:pointer;box-shadow:0 4px 12px rgba(30,40,50,.08);backdrop-filter:blur(4px)}
