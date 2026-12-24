@@ -110,7 +110,7 @@ onMounted(async () => {
     fadeAnimation: false,
     markerZoomAnimation: false,
   })
-  // 本地中国区瓦片（z3-9 已下载到服务器）；缺失/高层级回退高德在线瓦片；中文地名
+  // 本地中国区瓦片（z3-10 已下载到服务器）；缺失/高层级回退高德在线瓦片；中文地名
   const SUBS = ['1','2','3','4']
   const amapUrl = (s, x, y, z) => `https://webrd0${s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=${x}&y=${y}&z=${z}`
   const remote = L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
