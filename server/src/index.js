@@ -9,7 +9,7 @@ import { db, initDb, getAgeGroup, USER_TYPES } from './db.js';
 import { parseImageInfo, parsePngInfo, validateRepairUpload } from './repairUpload.js';
 import { validateRepairVector } from './repairVector.js';
 import { selectServingFile } from './imageVariant.js';
-import { signToken, hashPassword, verifyPassword, authRequired, adminRequired, getUserById, INSECURE_JWT_SECRET } from './auth.js';
+import { signToken, hashPassword, verifyPassword, authRequired, adminRequired, getUserById, INSECURE_JWT_SECRET, newSessionId, requireActivatedUser } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -185,7 +185,7 @@ function ensureAdmin() {
 }
 
 function ok(res, data) { return res.json(data); }
-function bad(res, msg, code = 400) { return res.status(code).json({ error: msg }); }
+function bad(res, msg, code = 400, extra) { return res.status(code).json({ error: msg, ...(extra && typeof extra === 'object' ? extra : {}) }); }
 function asInt(v, def, min = 0, max = Number.MAX_SAFE_INTEGER) { const n = Number.parseInt(v, 10); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def; }
 function cleanStr(v, max = 200) { return String(v ?? '').trim().slice(0, max); }
 function cleanClientId(v) { return cleanStr(v, 120).replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 120); }
@@ -463,6 +463,19 @@ if (!process.env.IMG_SIGN_KEY) {
 }
 
 
+function revokeUserImgSessions(userId) {
+  for (const [sid, sess] of imgSessions) {
+    if (sess?.uid === userId) imgSessions.delete(sid);
+  }
+}
+
+function rotateUserSession(userId) {
+  const sid = newSessionId();
+  db.prepare("UPDATE users SET current_session_id=?, session_updated_at=datetime('now') WHERE id=?").run(sid, userId);
+  revokeUserImgSessions(userId);
+  return sid;
+}
+
 // --- health/meta ---
 app.get('/api/health', (_req, res) => {
   let dbOk = true;
@@ -494,12 +507,13 @@ app.post('/api/auth/register', rateLimit({ windowMs: 10 * 60_000, max: 30, key: 
   const exists = db.prepare('SELECT id FROM users WHERE nickname=?').get(nickname);
   if (exists) return bad(res, '该昵称已被注册，请换一个或直接登录');
   const age_group = getAgeGroup(ageNum);
-  const info = db.prepare(`INSERT INTO users(name,nickname,password_hash,age,age_group,user_type,study_years,level)
-    VALUES (?,?,?,?,?,?,?,?)`).run(name, nickname, hashPassword(password), ageNum, age_group, user_type, study_years, level);
+  const info = db.prepare(`INSERT INTO users(name,nickname,password_hash,age,age_group,user_type,study_years,level,activated,activated_at,activated_by,activation_note)
+    VALUES (?,?,?,?,?,?,?,?,0,'','','')`).run(name, nickname, hashPassword(password), ageNum, age_group, user_type, study_years, level);
+  const sid = rotateUserSession(info.lastInsertRowid);
   const user = getUserById(info.lastInsertRowid);
-  const token = signToken({ id: user.id, nickname: user.nickname, role: 'user' });
+  const token = signToken({ id: user.id, nickname: user.nickname, role: 'user', sid });
   issueImgSession(req, res, { id: user.id, role: 'user' });
-  audit({ user: { id: user.id, role: 'user', nickname: user.nickname } }, 'user.register', `user:${user.id}`, { nickname });
+  audit({ user: { id: user.id, role: 'user', nickname: user.nickname } }, 'user.register', `user:${user.id}`, { nickname, activated: false });
   ok(res, { token, user });
 });
 
@@ -507,17 +521,18 @@ app.post('/api/auth/login', rateLimit({ windowMs: 10 * 60_000, max: 60, key: 'lo
   const nickname = cleanStr(req.body?.nickname, 30);
   const password = String(req.body?.password ?? '');
   if (!nickname || !password) return bad(res, '请输入昵称和密码');
-  const row = db.prepare('SELECT id,password_hash,disabled FROM users WHERE nickname=?').get(nickname);
+  const row = db.prepare(`SELECT id,password_hash,disabled,COALESCE(activated,0) as activated FROM users WHERE nickname=?`).get(nickname);
   if (!row || !verifyPassword(password, row.password_hash)) return bad(res, '昵称或密码错误');
   if (row.disabled) return bad(res, '该账号已被停用，请联系管理员', 403);
   db.prepare("UPDATE users SET last_login_at=datetime('now') WHERE id=?").run(row.id);
+  const sid = rotateUserSession(row.id); // 单点登录：最后登录有效
   const user = getUserById(row.id);
-  const token = signToken({ id: user.id, nickname: user.nickname, role: 'user' });
+  const token = signToken({ id: user.id, nickname: user.nickname, role: 'user', sid });
   issueImgSession(req, res, { id: user.id, role: 'user' });
   const ip = clientIp(req);
   const geo = await lookupGeo(ip);
   insertLoginLog({ actor_role: 'user', user_id: user.id, username: user.nickname, ip, reported_ip: '', country: geo?.country, region: geo?.region, city: geo?.city, lat: geo?.lat, lon: geo?.lon, user_agent: req.headers['user-agent'] || '', event: 'login' });
-  audit(req, 'user.login', `user:${user.id}`, { ip, country: geo?.country, region: geo?.region, city: geo?.city });
+  audit(req, 'user.login', `user:${user.id}`, { ip, country: geo?.country, region: geo?.region, city: geo?.city, activated: !!row.activated });
   ok(res, { token, user });
 });
 
@@ -660,7 +675,7 @@ app.get('/api/task/chars', authRequired, (req, res) => {
 // --- user repair library (read-only) ---
 // 仅供普通登录用户按汉字检索“修复库”图片（已生成矢量修复版的条目），用于桌面端预览/选取。
 // 不暴露管理字段与管理操作；图片仍通过签名 /api/img 链路出图（修复版优先）。
-app.get('/api/repair-library', authRequired, riskGuard('api'), (req, res) => {
+app.get('/api/repair-library', authRequired, requireActivatedUser, riskGuard('api'), (req, res) => {
   const char = cleanStr(req.query.char, 10);
   const style = cleanStr(req.query.style, 20);
   const page = asInt(req.query.page, 1, 1, 100000);
@@ -737,10 +752,10 @@ function handleUserImgSession(req, res) {
   issueImgSession(req, res, { id: req.user.id, role: 'user' });
   ok(res, { ok: true, user: { id: req.user.id } });
 }
-app.post('/api/auth/img-session', authRequired, handleUserImgSession);
-app.post('/api/img-session', authRequired, handleUserImgSession);
+app.post('/api/auth/img-session', authRequired, requireActivatedUser, handleUserImgSession);
+app.post('/api/img-session', authRequired, requireActivatedUser, handleUserImgSession);
 
-// 退出登录（无状态 JWT）：清理图片会话 cookie，客户端再丢弃 token 即完成退出。
+// 退出登录：清理图片会话 cookie，并轮换/失效服务端会话（单点登录 token 立即失效）。
 app.post('/api/auth/logout', authRequired, (req, res) => {
   const ck = parseCookies(req);
   const names = ['pick_s', 'pick_as'];
@@ -753,12 +768,16 @@ app.post('/api/auth/logout', authRequired, (req, res) => {
     dels.push(attrs.join('; '));
   }
   if (dels.length) res.setHeader('Set-Cookie', dels);
+  if (req.user?.role === 'user') {
+    db.prepare("UPDATE users SET current_session_id='', session_updated_at=datetime('now') WHERE id=?").run(req.user.id);
+    revokeUserImgSessions(req.user.id);
+  }
   ok(res, { ok: true });
 });
 
 // 普通用户按图片ID获取“修复库”图片文件（Bearer 鉴权，不依赖图片会话 cookie）。
 // 便于桌面端直接预览/调取，避免跨域 cookie 限制；仅允许已修复矢量图。
-app.get('/api/repair-library/:id/file', authRequired, rateLimit({ windowMs: 60_000, max: 240, key: 'repair-file' }), (req, res) => {
+app.get('/api/repair-library/:id/file', authRequired, requireActivatedUser, rateLimit({ windowMs: 60_000, max: 240, key: 'repair-file' }), (req, res) => {
   const id = asInt(req.params.id, 0, 1);
   const row = db.prepare('SELECT id,char,enabled,file_name,repair_file_name,repair_vector_name FROM images WHERE id=?').get(id);
   if (!row || !row.enabled) return bad(res, '图片不存在', 404);
@@ -910,7 +929,7 @@ app.get('/api/client/presence', authRequired, (req, res) => {
 // 用户“好字入库”（专用触发）：可一次入库多张修复库图片。
 // 与现有 selections/好字库模型一致（按 image_id 记录），采用“增量入库”（不删除该字已有选中）。
 // 会同步更新 progress（selected_count/status），与现有好字库统计口径兼容。
-app.post('/api/good-library', authRequired, rateLimit({ windowMs: 60_000, max: 60, key: 'good-library' }), (req, res) => {
+app.post('/api/good-library', authRequired, requireActivatedUser, rateLimit({ windowMs: 60_000, max: 60, key: 'good-library' }), (req, res) => {
   const rawIds = Array.isArray(req.body?.imageIds) ? req.body.imageIds : [];
   const ids = [...new Set(rawIds.map(n => asInt(n, 0, 1)))].filter(n => n > 0);
   if (ids.length === 0) return bad(res, '请提供要入库的图片 imageIds');
@@ -960,7 +979,7 @@ app.post('/api/good-library', authRequired, rateLimit({ windowMs: 60_000, max: 6
 });
 
 // 用户查看自己的好字库（按图片粒度，与 selections 一致），支持按字/书体筛选。
-app.get('/api/good-library', authRequired, (req, res) => {
+app.get('/api/good-library', authRequired, requireActivatedUser, (req, res) => {
   const char = cleanStr(req.query.char, 10);
   const style = cleanStr(req.query.style, 20);
   const page = asInt(req.query.page, 1, 1, 100000);
@@ -1344,6 +1363,7 @@ app.get('/api/admin/client-map', adminRequired, (req, res) => {
 app.get('/api/admin/overview', adminRequired, (_req, res) => {
   markStaleClientsOffline();
   const users = db.prepare('SELECT COUNT(*) c FROM users').get().c;
+  const pendingUsers = db.prepare('SELECT COUNT(*) c FROM users WHERE COALESCE(activated,0)=0').get().c;
   const chars = db.prepare('SELECT COUNT(*) c FROM characters WHERE enabled=1').get().c;
   const images = db.prepare('SELECT COUNT(*) c FROM images WHERE enabled=1').get().c;
   const selections = db.prepare('SELECT COUNT(*) c FROM selections').get().c;
@@ -1357,7 +1377,7 @@ app.get('/api/admin/overview', adminRequired, (_req, res) => {
   const byAge = db.prepare(`SELECT age_group, COUNT(*) c FROM users GROUP BY age_group ORDER BY age_group`).all();
   const clientsTotal = db.prepare("SELECT COUNT(*) c FROM client_presence").get().c;
   const clientsOnline = db.prepare("SELECT COUNT(*) c FROM client_presence WHERE status='online'").get().c;
-  ok(res, { users, chars, images, selections, repairedImages, goodImages, doneProgress: done, pickedDone, skippedNone, byType, byAge, clientsTotal, clientsOnline });
+  ok(res, { users, pendingUsers, chars, images, selections, repairedImages, goodImages, doneProgress: done, pickedDone, skippedNone, byType, byAge, clientsTotal, clientsOnline });
 });
 
 app.get('/api/admin/users', adminRequired, (req, res) => {
@@ -1366,15 +1386,19 @@ app.get('/api/admin/users', adminRequired, (req, res) => {
   const q = cleanStr(req.query.q, 60);
   const userType = cleanStr(req.query.user_type, 30);
   const status = cleanStr(req.query.status, 10);
+  const activation = cleanStr(req.query.activation, 20);
   const where = ['1=1']; const args = [];
   if (q) { where.push('(u.nickname LIKE ? OR u.name LIKE ? OR u.user_type LIKE ? OR u.age_group LIKE ?)'); const like = `%${q}%`; args.push(like, like, like, like); }
   if (userType) { where.push('u.user_type=?'); args.push(userType); }
   if (status === 'on') where.push('COALESCE(u.disabled,0)=0');
   if (status === 'off') where.push('COALESCE(u.disabled,0)=1');
+  if (activation === 'pending') where.push('COALESCE(u.activated,0)=0');
+  if (activation === 'activated') where.push('COALESCE(u.activated,0)=1');
   const whereSql = where.join(' AND ');
   const total = db.prepare(`SELECT COUNT(*) c FROM users u WHERE ${whereSql}`).get(...args).c;
   const items = db.prepare(`
     SELECT u.id,u.name,u.nickname,u.age,u.age_group,u.user_type,u.study_years,u.level,u.created_at,u.last_login_at,u.disabled,
+      COALESCE(u.activated,0) as activated, COALESCE(u.activated_at,'') as activated_at, COALESCE(u.activated_by,'') as activated_by,
       (SELECT COUNT(*) FROM selections s WHERE s.user_id=u.id) as pick_count,
       (SELECT COUNT(*) FROM progress p WHERE p.user_id=u.id AND p.status IN ('done','skipped_none')) as done_chars
     FROM users u WHERE ${whereSql} ORDER BY u.id DESC LIMIT ? OFFSET ?`).all(...args, pageSize, (page - 1) * pageSize);
@@ -1398,8 +1422,25 @@ app.post('/api/admin/users/:id/toggle-disabled', adminRequired, (req, res) => {
   if (!row) return bad(res, '用户不存在', 404);
   const disabled = row.disabled ? 0 : 1;
   db.prepare('UPDATE users SET disabled=? WHERE id=?').run(disabled, id);
+  if (disabled) {
+    // 停用时同时失效当前会话，确保立即下线。
+    db.prepare("UPDATE users SET current_session_id='', session_updated_at=datetime('now') WHERE id=?").run(id);
+    revokeUserImgSessions(id);
+  }
   audit(req, disabled ? 'admin.disable_user' : 'admin.enable_user', `user:${id}`, { nickname: row.nickname });
   ok(res, { ok: true, disabled: !!disabled });
+});
+
+app.post('/api/admin/users/:id/activate', adminRequired, (req, res) => {
+  const id = asInt(req.params.id, 0, 1);
+  const row = db.prepare(`SELECT id,nickname,COALESCE(activated,0) as activated FROM users WHERE id=?`).get(id);
+  if (!row) return bad(res, '用户不存在', 404);
+  if (row.activated) return ok(res, { ok: true, activated: true, already: true });
+  const note = cleanStr(req.body?.note, 200);
+  const adminName = cleanStr(req.user?.username || req.user?.nickname || `admin:${req.user?.id || ''}`, 80);
+  db.prepare(`UPDATE users SET activated=1, activated_at=datetime('now'), activated_by=?, activation_note=? WHERE id=?`).run(adminName, note, id);
+  audit(req, 'admin.activate_user', `user:${id}`, { nickname: row.nickname, before: { activated: 0 }, after: { activated: 1 }, note });
+  ok(res, { ok: true, activated: true });
 });
 
 app.delete('/api/admin/users/:id', adminRequired, (req, res) => {

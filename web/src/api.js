@@ -9,6 +9,19 @@ export function getAdminToken() { return localStorage.getItem(ADMIN_TOKEN_KEY); 
 export function setAdminToken(t) { if (t) localStorage.setItem(ADMIN_TOKEN_KEY, t); else localStorage.removeItem(ADMIN_TOKEN_KEY); }
 export function clearAdminToken() { localStorage.removeItem(ADMIN_TOKEN_KEY); }
 
+function handleSessionReplaced(admin, data) {
+  const code = data?.code || '';
+  if (code !== 'SESSION_REPLACED') return;
+  if (admin) {
+    clearAdminToken();
+    if (location.pathname.startsWith('/admin')) location.reload();
+  } else {
+    clearToken();
+    try { localStorage.removeItem('pick_user'); } catch {}
+    if (location.pathname !== '/login') location.assign('/login');
+  }
+}
+
 async function request(path, { method='GET', body, admin=false, headers:extra } = {}) {
   const token = admin ? getAdminToken() : getToken();
   const headers = { ...(extra||{}) };
@@ -17,8 +30,10 @@ async function request(path, { method='GET', body, admin=false, headers:extra } 
   const res = await fetch(path, { method, headers, body, cache: 'no-store' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    handleSessionReplaced(admin, data);
     const err = new Error(data.error || `请求失败(${res.status})`);
     err.response = { status: res.status, data };
+    err.code = data?.code;
     throw err;
   }
   return data;
@@ -124,6 +139,7 @@ export const adminApi = {
   users: (q='') => request('/api/admin/users' + (q?`?${q}`:''), { admin:true }),
   resetUserPassword: (id, d) => request(`/api/admin/users/${id}/reset-password`, { method:'POST', body: JSON.stringify(d), admin:true }),
   toggleUserDisabled: (id) => request(`/api/admin/users/${id}/toggle-disabled`, { method:'POST', admin:true }),
+  activateUser: (id, d={}) => request(`/api/admin/users/${id}/activate`, { method:'POST', body: JSON.stringify(d), admin:true }),
   deleteUser: (id) => request(`/api/admin/users/${id}`, { method:'DELETE', admin:true }),
   selections: (q='') => request('/api/admin/selections' + (q?`?${q}`:''), { admin:true }),
   stats: () => request('/api/admin/stats', { admin:true }),

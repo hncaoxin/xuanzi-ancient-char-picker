@@ -147,7 +147,8 @@ export function initDb() {
   // lightweight migrations for existing DBs
   const ensureColumn = (table, col, defSql) => {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(r => r.name);
-    if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${defSql}`);
+    if (!cols.includes(col)) { db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${defSql}`); return true; }
+    return false;
   };
   for (const [table, col, defSql] of [
     ['client_presence', 'country', "TEXT NOT NULL DEFAULT ''"],
@@ -177,6 +178,17 @@ export function initDb() {
   ]) {
     try { db.exec(sql); } catch { /* column/table may already exist */ }
   }
+
+  // 手动激活（一期）：账号级 activated，默认待激活。按产品确认：存量用户也置为待激活（新增列默认0即满足）。
+  for (const [col, defSql] of [
+    ['activated', 'INTEGER NOT NULL DEFAULT 0'],
+    ['activated_at', "TEXT NOT NULL DEFAULT ''"],
+    ['activated_by', "TEXT NOT NULL DEFAULT ''"],
+    ['activation_note', "TEXT NOT NULL DEFAULT ''"],
+    // 单点登录：同账号仅最后登录有效（所有用户端）
+    ['current_session_id', "TEXT NOT NULL DEFAULT ''"],
+    ['session_updated_at', "TEXT NOT NULL DEFAULT ''"],
+  ]) ensureColumn('users', col, defSql);
 }
 
 export function getAgeGroup(age) {

@@ -30,6 +30,7 @@ const ACTION_LABELS = {
   'admin.reset_user_password': '重置用户密码',
   'admin.disable_user': '禁用用户',
   'admin.enable_user': '启用用户',
+  'admin.activate_user': '激活用户',
   'admin.delete_user': '删除用户',
   'admin.export_csv': '导出CSV',
   'admin.image_repair': '修复图片',
@@ -82,7 +83,7 @@ const analyticsLoading = ref(false)
 const recent = ref([])
 const filterOptions = ref({ styles: [], chars: [], userTypes: [], ageGroups: [] })
 
-const users = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', userType: '', status: '' })
+const users = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', userType: '', status: '', activation: '' })
 const sels = ref({ items: [], total: 0, page: 1, pageSize: 25, q: '', char: '', style: '', user_type: '', age_group: '', user_id: 0, user_label: '' })
 const audits = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', action: '' })
 const loginLogPages = computed(() => Math.max(1, Math.ceil((loginLogs.value.total || 0) / (loginLogs.value.pageSize || 1))))
@@ -873,6 +874,7 @@ function usersQuery() {
   if (users.value.q) p.set('q', users.value.q)
   if (users.value.userType) p.set('user_type', users.value.userType)
   if (users.value.status) p.set('status', users.value.status)
+  if (users.value.activation) p.set('activation', users.value.activation)
   return p.toString()
 }
 async function loadUsers(p) {
@@ -1057,11 +1059,32 @@ async function toggleUser(u) {
     u.disabled = r.disabled ? 1 : 0
     if (activeUser.value?.id === u.id) activeUser.value.disabled = u.disabled
     toast('已' + act)
-    if (users.value.status) await loadUsers(users.value.page)
+    if (users.value.status || users.value.activation) await loadUsers(users.value.page)
     loadOverview()
   } catch (e) {
     if (handleUnauthorized(e)) return
     toast(act + '失败：' + e.message)
+  }
+}
+
+async function activateUser(u) {
+  if (!u || u.activated) return
+  const ok = await askConfirm({ title: '激活账号', text: `确认激活用户「${displayName(u)}」？激活后该账号可使用桌面端功能。`, okLabel: '激活' })
+  if (!ok) return
+  try {
+    await adminApi.activateUser(u.id)
+    u.activated = 1
+    u.activated_at = new Date().toISOString().slice(0, 19).replace('T', ' ')
+    if (activeUser.value?.id === u.id) {
+      activeUser.value.activated = 1
+      activeUser.value.activated_at = u.activated_at
+    }
+    toast('已激活')
+    await loadUsers(users.value.page)
+    loadOverview()
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    toast('激活失败：' + e.message)
   }
 }
 async function resetUserPassword(u) {
@@ -4598,68 +4621,65 @@ onUnmounted(() => {
           <div class="content">
             <!-- overview -->
             <section v-show="page === 'overview'" class="view ov" aria-label="数据总览">
-              <div class="ov-hero">
-                <div class="ov-hero-top">
-                  <div class="ov-hero-title-wrap">
-                    <div class="ov-eyebrow"><span class="ov-live-dot" :class="{on: (overview?.clientsOnline||0) > 0}"></span>实时监控 · 每 15 秒刷新</div>
-                    <h2 class="ov-hero-title">客户端在线状态</h2>
-                  </div>
-                  <div class="ov-hero-meta">
-                    <span class="ov-meta-pill"><span class="ov-meta-dot on"></span>在线 <b>{{ overview ? fmt(overview.clientsOnline) : '—' }}</b></span>
-                    <span class="ov-meta-pill muted">累计 <b>{{ overview ? fmt(overview.clientsTotal) : '—' }}</b></span>
-                    <span class="ov-meta-pill muted">已定位 <b>{{ fmt(clientMap.mapped || 0) }}</b> / {{ fmt(clientMap.total || 0) }}</span>
-                  </div>
+              <header class="ov-head">
+                <div>
+                  <h2 class="ov-title">数据总览</h2>
+                  <p class="ov-desc">字库、选票与客户端运行的实时观测</p>
                 </div>
-                <div class="ov-status-strip">
-                  <div class="ov-status-main">
-                    <span class="ov-status-label">当前在线客户端</span>
-                    <div class="ov-status-value">
-                      <b>{{ overview ? fmt(overview.clientsOnline) : '—' }}</b>
-                      <small>/ {{ overview ? fmt(overview.clientsTotal) : '—' }} 台</small>
-                    </div>
-                    <div class="ov-status-bar" aria-hidden="true">
-                      <i :style="{ width: ((overview?.clientsTotal ? (overview.clientsOnline / overview.clientsTotal) * 100 : 0)) + '%' }"></i>
-                    </div>
-                  </div>
-                  <div class="ov-kpi-grid">
-                    <div class="ov-kpi"><span class="ov-kpi-label">注册用户</span><b class="ov-kpi-num">{{ overview ? fmt(overview.users) : '—' }}</b></div>
-                    <div class="ov-kpi"><span class="ov-kpi-label">有效选票</span><b class="ov-kpi-num">{{ overview ? fmt(overview.selections) : '—' }}</b></div>
-                    <div class="ov-kpi"><span class="ov-kpi-label">字迹图片</span><b class="ov-kpi-num">{{ overview ? fmt(overview.images) : '—' }}</b></div>
-                    <div class="ov-kpi"><span class="ov-kpi-label">字库</span><b class="ov-kpi-num">{{ overview ? fmt(overview.chars) : '—' }}</b></div>
-                  </div>
+                <div class="ov-head-actions">
+                  <span class="ov-sync" :class="{ live: (overview?.clientsOnline || 0) > 0 }"><i aria-hidden="true"></i>每 15 秒自动刷新</span>
+                  <button class="ov-refresh" type="button" @click="refreshPage">刷新</button>
                 </div>
-              </div>
+              </header>
 
-              <section class="card ov-map-card" aria-labelledby="h-map">
-                <div class="card-head ov-map-head">
-                  <div>
-                    <h2 id="h-map">客户端位置分布</h2>
-                    <div class="ov-map-sub">中文地图 · 按来源/上报 IP 城市级定位 · 点击点位查看详情</div>
-                  </div>
-                  <div class="ov-map-actions">
-                    <div class="ov-mode">
-                      <button type="button" class="ov-mode-btn" :class="{on: clientMapMode==='all'}" @click="loadClientMap('all')">全部</button>
-                      <button type="button" class="ov-mode-btn" :class="{on: clientMapMode==='online'}" @click="loadClientMap('online')">仅在线</button>
+              <section class="ov-desk" aria-label="客户端在线状态与位置分布">
+                <div class="ov-stele">
+                  <div class="ov-stele-top">
+                    <span class="ov-stele-label">当前在线客户端</span>
+                    <div class="ov-stele-value">
+                      <b>{{ overview ? fmt(overview.clientsOnline) : '—' }}</b>
+                      <span>/ {{ overview ? fmt(overview.clientsTotal) : '—' }} 台</span>
+                    </div>
+                    <div class="ov-gauge" role="img" :aria-label="'在线率 ' + (overview?.clientsTotal ? Math.round((overview.clientsOnline / overview.clientsTotal) * 100) : 0) + '%'">
+                      <i :style="{ width: (overview?.clientsTotal ? (overview.clientsOnline / overview.clientsTotal) * 100 : 0) + '%' }"></i>
+                      <span aria-hidden="true"></span>
+                    </div>
+                    <div class="ov-gauge-meta">
+                      <span>在线率 {{ overview?.clientsTotal ? Math.round((overview.clientsOnline / overview.clientsTotal) * 100) : 0 }}%</span>
+                      <span>累计接入 {{ overview ? fmt(overview.clientsTotal) : '—' }}</span>
                     </div>
                   </div>
+                  <dl class="ov-ledger">
+                    <div><dt>注册用户</dt><dd>{{ overview ? fmt(overview.users) : '—' }}</dd></div>
+                    <div><dt>有效选票</dt><dd>{{ overview ? fmt(overview.selections) : '—' }}</dd></div>
+                    <div><dt>字迹图片</dt><dd>{{ overview ? fmt(overview.images) : '—' }}</dd></div>
+                    <div><dt>字库字数</dt><dd>{{ overview ? fmt(overview.chars) : '—' }}</dd></div>
+                  </dl>
+                  <p class="ov-stele-foot">已定位 {{ fmt(clientMap.mapped || 0) }} / {{ fmt(clientMap.total || 0) }} · IP 城市级参考</p>
                 </div>
-                <WorldMap
-                  :points="clientMap.points || []"
-                  :total="clientMap.total || 0"
-                  :mapped="clientMap.mapped || 0"
-                  :model-value="clientMapMode"
-                  @update:model-value="loadClientMap($event)"
-                />
+                <div class="ov-field">
+                  <div class="ov-field-head">
+                    <h3 id="h-map">客户端位置分布</h3>
+                    <span>按来源与上报 IP 定位，点击点位查看详情</span>
+                  </div>
+                  <WorldMap
+                    :points="clientMap.points || []"
+                    :total="clientMap.total || 0"
+                    :mapped="clientMap.mapped || 0"
+                    :model-value="clientMapMode"
+                    @update:model-value="loadClientMap($event)"
+                  />
+                </div>
               </section>
 
-              <div class="ov-bottom">
-                <section class="card" aria-labelledby="h-loginlog">
+              <div class="ov-lower">
+                <section class="card ov-log" aria-labelledby="h-loginlog">
                   <div class="card-head">
-                    <h2 id="h-loginlog">登录日志</h2>
-                    <span class="card-note">每 15 秒自动刷新 · 共 {{ fmt(loginLogs.total) }} 条</span>
+                    <h2 id="h-loginlog">登录与上线流水</h2>
+                    <span class="card-note">共 {{ fmt(loginLogs.total) }} 条</span>
                   </div>
                   <div class="table-wrap">
-                    <table class="table">
+                    <table class="table ov-table">
                       <thead><tr><th>时间</th><th>角色</th><th>用户/账号</th><th>客户端</th><th>版本</th><th>来源 IP</th><th>地理位置</th><th>事件</th></tr></thead>
                       <tbody>
                         <tr v-for="r in loginLogs.items" :key="r.id">
@@ -4678,24 +4698,26 @@ onUnmounted(() => {
                   </div>
                 </section>
 
-                <section class="card" aria-labelledby="h-recent">
-                  <div class="card-head"><h2 id="h-recent">最近选票</h2><button class="text-link" type="button" @click="goPage('selections')">查看全部</button></div>
+                <section class="card ov-recent" aria-labelledby="h-recent">
+                  <div class="card-head"><h2 id="h-recent">最近入选字迹</h2><button class="text-link" type="button" @click="goPage('selections')">选票明细</button></div>
                   <div class="recent">
-                    <button v-for="r in recent" :key="r.id" class="recent-row" type="button" @click="openImage(r, recent)">
-                      <span class="rr-thumb"><img v-if="imgSrc(r)" :src="imgSrc(r)" alt="" loading="lazy"></span>
-                      <span class="rr-main"><b>{{ r.char }}</b><span>{{ r.style || '—' }} · {{ r.author || '佚名' }}{{ r.dynasty ? ' · ' + r.dynasty : '' }}</span></span>
-                      <span class="rr-user">{{ r.nickname || '—' }}</span>
-                      <span class="rr-time">{{ relTime(r.created_at) }}</span>
+                    <button v-for="r in recent" :key="r.id" class="rr-row" type="button" @click="openImage(r, recent)">
+                      <span class="rr-spec"><img v-if="imgSrc(r)" :src="imgSrc(r)" alt="" loading="lazy"><span v-else class="rr-fallback">{{ r.char }}</span></span>
+                      <span class="rr-body">
+                        <span class="rr-line"><b>{{ r.char }}</b><span>{{ r.style || '—' }} · {{ r.author || '佚名' }}{{ r.dynasty ? ' · ' + r.dynasty : '' }}</span></span>
+                        <span class="rr-sub">{{ r.nickname || '—' }} 入选</span>
+                      </span>
+                      <time class="rr-time">{{ relTime(r.created_at) }}</time>
                     </button>
                     <div v-if="!recent.length" class="empty">暂无选票</div>
                   </div>
-                  <p class="card-foot">展示最近 {{ recent.length }} 条记录，按提交时间倒序</p>
+                  <p class="card-foot">按提交时间倒序 · 点击字迹查看大图与出处</p>
                 </section>
               </div>
 
               <details class="ov-more">
                 <summary class="ov-more-summary">更多运营数据（热门字迹 / 书体 / 朝代）</summary>
-                <div class="grid-main" style="margin-top:14px;">
+                <div class="grid-main">
                   <section class="card" aria-labelledby="h-hot">
                     <div class="card-head"><h2 id="h-hot">热门字迹</h2><span class="card-note">按选票数</span></div>
                     <div class="hot">
@@ -5312,6 +5334,9 @@ onUnmounted(() => {
                 <select v-model="users.status" class="select" aria-label="账号状态" @change="applyUserFilter">
                   <option value="">全部状态</option><option value="on">正常</option><option value="off">已停用</option>
                 </select>
+                <select v-model="users.activation" class="select" aria-label="激活状态" @change="applyUserFilter">
+                  <option value="">全部激活状态</option><option value="pending">待激活</option><option value="activated">已激活</option>
+                </select>
                 <span class="tool-count">共 {{ fmt(users.total) }} 位</span>
                 <span class="size">每页<select v-model.number="users.pageSize" class="select" aria-label="每页条数" @change="changePageSize('users')"><option :value="10">10</option><option :value="20">20</option><option :value="50">50</option></select></span>
               </div>
@@ -5319,7 +5344,7 @@ onUnmounted(() => {
                 <div class="table-wrap">
                   <table class="table">
                     <thead><tr>
-                      <th scope="col">用户</th><th scope="col">类型</th><th scope="col">年龄段</th><th scope="col" class="num">选票数</th><th scope="col" class="num">完成字</th><th scope="col">最近登录</th><th scope="col">状态</th><th scope="col" class="col-act"><span class="sr-only">操作</span></th>
+                      <th scope="col">用户</th><th scope="col">类型</th><th scope="col">年龄段</th><th scope="col" class="num">选票数</th><th scope="col" class="num">完成字</th><th scope="col">最近登录</th><th scope="col">激活</th><th scope="col">状态</th><th scope="col" class="col-act"><span class="sr-only">操作</span></th>
                     </tr></thead>
                     <tbody>
                       <tr v-for="u in users.items" :key="u.id" @click="openUser(u)">
@@ -5334,15 +5359,19 @@ onUnmounted(() => {
                         <td class="num">{{ fmt(u.pick_count) }}</td>
                         <td class="num">{{ fmt(u.done_chars) }}</td>
                         <td class="muted">{{ u.last_login_at ? fullTime(u.last_login_at) : '—' }}</td>
+                        <td>
+                          <span class="status" :class="u.activated ? 'ok' : 'warn'"><i></i>{{ u.activated ? '已激活' : '待激活' }}</span>
+                        </td>
                         <td><span class="status" :class="u.disabled ? 'off' : 'ok'"><i></i>{{ u.disabled ? '已停用' : '正常' }}</span></td>
                         <td>
                           <div class="row-actions">
+                            <button v-if="!u.activated" class="btn btn-ghost btn-sm" type="button" @click.stop="activateUser(u)">激活</button>
                             <button class="btn btn-ghost btn-sm" type="button" @click.stop="openUser(u)">详情</button>
                             <button class="btn btn-ghost btn-sm" type="button" @click.stop="toggleUser(u)">{{ u.disabled ? '启用' : '禁用' }}</button>
                           </div>
                         </td>
                       </tr>
-                      <tr v-if="!users.items.length"><td colspan="8" class="empty">暂无用户数据</td></tr>
+                      <tr v-if="!users.items.length"><td colspan="9" class="empty">暂无用户数据</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -5352,8 +5381,9 @@ onUnmounted(() => {
                       <span class="avatar" :class="avatarTone(displayName(u))">{{ initials(displayName(u)) }}</span>
                       <span class="m-name">{{ displayName(u) }}<span class="tag">{{ u.user_type || '—' }}</span></span>
                     </div>
-                    <div class="m-meta"><span>选票 <b>{{ fmt(u.pick_count) }}</b></span><span>完成字 <b>{{ fmt(u.done_chars) }}</b></span><span>{{ u.age_group || '—' }}</span><span>{{ u.disabled ? '已停用' : '正常' }}</span></div>
+                    <div class="m-meta"><span>选票 <b>{{ fmt(u.pick_count) }}</b></span><span>完成字 <b>{{ fmt(u.done_chars) }}</b></span><span>{{ u.age_group || '—' }}</span><span>{{ u.activated ? '已激活' : '待激活' }}</span><span>{{ u.disabled ? '已停用' : '正常' }}</span></div>
                     <div class="row-actions">
+                      <button v-if="!u.activated" class="btn btn-ghost btn-sm" type="button" @click.stop="activateUser(u)">激活</button>
                       <button class="btn btn-ghost btn-sm" type="button" @click.stop="toggleUser(u)">{{ u.disabled ? '启用' : '禁用' }}</button>
                       <button class="btn btn-ghost btn-sm" type="button" @click.stop="resetUserPassword(u)">重置密码</button>
                     </div>
@@ -5763,51 +5793,4 @@ onUnmounted(() => {
   </div>
 </template>
 
-<style scoped src="./admin.css">
-/* ---- overview redesign ---- */
-.ov{display:flex;flex-direction:column;gap:16px}
-.ov-hero{background:#fbf8f2;border:1px solid #e3ddd1;border-radius:20px;padding:20px 22px;box-shadow:0 6px 20px rgba(60,40,10,.04)}
-.ov-hero-top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:18px}
-.ov-eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:700;letter-spacing:.06em;color:#6a766f;margin-bottom:6px}
-.ov-live-dot{width:8px;height:8px;border-radius:50%;background:#b8b1a5;box-shadow:0 0 0 4px rgba(184,177,165,.18);flex:0 0 auto}
-.ov-live-dot.on{background:#1f9a73;box-shadow:0 0 0 4px rgba(31,154,115,.14);animation:ovpulse 2s infinite}
-@keyframes ovpulse{0%{box-shadow:0 0 0 4px rgba(31,154,115,.14)}70%{box-shadow:0 0 0 8px rgba(31,154,115,0)}100%{box-shadow:0 0 0 4px rgba(31,154,115,0)}}
-.ov-hero-title{margin:0;font-size:30px;line-height:1.15;color:#2b2a26;font-weight:800;letter-spacing:-.01em}
-.ov-hero-meta{display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end}
-.ov-meta-pill{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:999px;background:#eef6f3;border:1px solid #d7e8e1;color:#3f6a5f;font-size:12px}
-.ov-meta-pill.muted{background:#f6f2ea;border-color:#e6dfd2;color:#6d685f}
-.ov-meta-pill b{font-size:14px;color:#2f5f55;font-variant-numeric:tabular-nums}
-.ov-meta-pill.muted b{color:#3a3833}
-.ov-meta-dot{width:7px;height:7px;border-radius:50%;background:#b8b1a5}
-.ov-meta-dot.on{background:#1f9a73}
-.ov-status-strip{display:grid;grid-template-columns:minmax(260px,420px) minmax(0,1fr);gap:18px;align-items:stretch}
-.ov-status-main{background:linear-gradient(135deg,#1f6f63,#2a7f72);color:#fff;border-radius:16px;padding:18px 20px;box-shadow:0 10px 22px rgba(31,111,99,.18)}
-.ov-status-label{display:block;font-size:12px;color:rgba(255,255,255,.82);margin-bottom:8px}
-.ov-status-value{display:flex;align-items:flex-end;gap:8px}
-.ov-status-value b{font-size:44px;line-height:1;font-weight:800;font-variant-numeric:tabular-nums}
-.ov-status-value small{font-size:14px;color:rgba(255,255,255,.86);padding-bottom:6px}
-.ov-status-bar{margin-top:14px;height:6px;background:rgba(255,255,255,.22);border-radius:999px;overflow:hidden}
-.ov-status-bar i{display:block;height:100%;min-width:0;background:#d8f0e7;border-radius:999px}
-.ov-kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
-.ov-kpi{background:#fff;border:1px solid #e6dfd2;border-radius:14px;padding:14px 16px;min-width:0}
-.ov-kpi-label{display:block;font-size:12px;color:#746e66;margin-bottom:8px}
-.ov-kpi-num{display:block;font-size:30px;line-height:1;color:#2f2d2a;font-weight:800;font-variant-numeric:tabular-nums}
-.ov-mode{display:flex;gap:8px}
-.ov-mode-btn{border:1px solid #d6cfc2;background:#fff;color:#5a544b;border-radius:999px;padding:7px 14px;font-size:12px;cursor:pointer}
-.ov-mode-btn.on{background:#2f6f67;color:#fff;border-color:#2f6f67}
-.ov-map-card{padding:16px 16px 12px}
-.ov-map-head{margin-bottom:12px;align-items:flex-start}
-.ov-map-sub{margin-top:4px;font-size:12px;color:#7a746c;font-weight:400}
-.ov-map-actions{display:flex;align-items:center;gap:12px}
-.ov-bottom{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:16px}
-.ov-evt{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#f3efe8;color:#6a655d}
-.ov-evt.client_online{background:#e7f5ef;color:#1f7a5c}
-.ov-evt.login{background:#eef3f8;color:#4f6d8a}
-.ov-more{border:1px solid #e3ddd1;border-radius:16px;background:#fbf9f5;padding:0 16px}
-.ov-more-summary{cursor:pointer;padding:14px 0;color:#5f5a52;font-size:13px;font-weight:700;user-select:none}
-.ov-more[open]{padding-bottom:16px}
-.ov-more[open] .ov-more-summary{border-bottom:1px solid #e8e2d8;margin-bottom:0}
-@media (max-width:1200px){.ov-status-strip{grid-template-columns:1fr}.ov-kpi-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
-@media (max-width:900px){.ov-hero-top{flex-direction:column;align-items:flex-start}.ov-hero-meta{justify-content:flex-start}.ov-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-bottom{grid-template-columns:1fr}.ov-hero-title{font-size:26px}}
-@media (max-width:640px){.ov-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-status-value b{font-size:38px}.ov-kpi-num{font-size:26px}.ov-map-head{flex-direction:column;align-items:flex-start}}
-</style>
+<style scoped src="./admin.css"></style>
