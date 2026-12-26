@@ -23,9 +23,12 @@ export const useAuth = defineStore('auth', {
       this.token = data.token; this.user = data.user; setToken(data.token)
       clientPresence.start()
     },
-    logout() {
-      // best-effort offline report (keepalive)
-      clientPresence.offline().catch(() => {})
+    async logout() {
+      // best-effort: invalidate server-side session (single-login) + report offline.
+      try {
+        if (this.token) await api.post('/api/auth/logout')
+      } catch { /* ignore - local logout still proceeds */ }
+      try { await clientPresence.offline() } catch {}
       this.user = null; this.token = null; setToken(null)
     }
   }

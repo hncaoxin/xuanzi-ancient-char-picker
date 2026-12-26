@@ -231,4 +231,10 @@ export const adminApi = {
   },
   deleteImage: (id) => request(`/api/admin/images/${id}`, { method:'DELETE', admin:true }),
   enableImage: (id) => request(`/api/admin/images/${id}/enable`, { method:'POST', admin:true }),
+  logout: () => request('/api/admin/logout', { method:'POST', admin:true }),
+  clientReleases: (q='') => request('/api/admin/client-releases' + (q?`?${q}`:''), { admin:true }),
+  createClientRelease: (d) => request('/api/admin/client-releases', { method:'POST', body: JSON.stringify(d), admin:true }),
+  toggleClientRelease: (id) => request(`/api/admin/client-releases/${id}/toggle`, { method:'POST', admin:true }),
+  clientFeedback: (q='') => request('/api/admin/client-feedback' + (q?`?${q}`:''), { admin:true }),
+  updateClientFeedbackStatus: (id, d) => request(`/api/admin/client-feedback/${id}/status`, { method:'POST', body: JSON.stringify(d), admin:true }),
 };

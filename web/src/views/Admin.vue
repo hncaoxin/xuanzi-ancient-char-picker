@@ -27,6 +27,7 @@ const PAGE_META = {
 const ACTION_LABELS = {
   'admin.login': '管理员登录',
   'admin.change_password': '修改管理员密码',
+  'admin.logout': '管理员退出',
   'admin.reset_user_password': '重置用户密码',
   'admin.disable_user': '禁用用户',
   'admin.enable_user': '启用用户',
@@ -35,6 +36,11 @@ const ACTION_LABELS = {
   'admin.export_csv': '导出CSV',
   'admin.image_repair': '修复图片',
   'admin.image_restore': '还原图片',
+  'admin.client_release_create': '发布客户端版本',
+  'admin.client_release_enable': '启用客户端版本',
+  'admin.client_release_disable': '停用客户端版本',
+  'admin.client_feedback_status': '处理客户端反馈',
+  'client.feedback': '客户端反馈',
   'user.register': '用户注册',
   'user.change_password': '用户修改密码',
 }
@@ -79,6 +85,11 @@ const clientMap = ref({ mode: 'all', total: 0, mapped: 0, points: [] })
 const clientMapMode = ref('all')
 const loginLogs = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '' })
 let loginLogTimer = null
+const releases = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '' })
+const feedbacks = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', status: '' })
+const releaseForm = ref({ app_name:'XuanziDesktop', platform:'all', version:'', download_url:'', sha256:'', notes:'', force_update:false, enabled:true })
+const releaseSaving = ref(false)
+const feedbackSavingId = ref(0)
 const analyticsLoading = ref(false)
 const recent = ref([])
 const filterOptions = ref({ styles: [], chars: [], userTypes: [], ageGroups: [] })
@@ -503,6 +514,21 @@ function fmtSec(ms) {
   if (s >= 60) return (s / 60).toFixed(1) + ' 分'
   return s + ' 秒'
 }
+function fmtDurationMs(ms) {
+  const n = Number(ms)
+  if (!Number.isFinite(n) || n < 0) return '—'
+  const sec = Math.floor(n / 1000)
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const s2 = sec % 60
+  if (h > 0) return `${h}小时${m}分`
+  if (m > 0) return `${m}分${s2}秒`
+  return `${s2}秒`
+}
+function eventLabel(ev) {
+  const m = { client_online: '上线', client_offline: '下线', login: '登录', logout: '退出' }
+  return m[ev] || ev || '—'
+}
 function heatBg(v, max) {
   const ratio = v ? Math.min(1, v / Math.max(1, max)) : 0
   return `rgba(163,58,38,${(0.05 + ratio * 0.5).toFixed(2)})`
@@ -779,6 +805,7 @@ async function afterAuth() {
 async function logout() {
   const ok = await askConfirm({ title: '退出登录', text: '确认退出管理后台？', okLabel: '退出登录' })
   if (!ok) return
+  try { await adminApi.logout() } catch {}
   clearAdminToken()
   authed.value = false
   me.value = null
@@ -820,6 +847,37 @@ async function loadLoginLogs(p = loginLogs.value.page) {
   } catch (e) {
     console.warn('loadLoginLogs failed', e)
   }
+}
+
+async function loadReleases(p = releases.value.page) {
+  releases.value.page = p
+  const q = new URLSearchParams({ page: String(p), pageSize: String(releases.value.pageSize), q: releases.value.q || '' }).toString()
+  try { const d = await adminApi.clientReleases(q); releases.value = { ...releases.value, ...d } } catch (e) { if (!handleUnauthorized(e)) toast('加载版本失败：' + e.message) }
+}
+async function saveRelease() {
+  if (!releaseForm.value.version.trim() || !releaseForm.value.download_url.trim()) { toast('请填写版本号和下载地址'); return }
+  releaseSaving.value = true
+  try {
+    await adminApi.createClientRelease({ ...releaseForm.value })
+    toast('版本已发布')
+    releaseForm.value = { ...releaseForm.value, version:'', download_url:'', sha256:'', notes:'', force_update:false, enabled:true }
+    await loadReleases(1)
+  } catch (e) { if (!handleUnauthorized(e)) toast('发布失败：' + e.message) }
+  finally { releaseSaving.value = false }
+}
+async function toggleRelease(r) {
+  try { await adminApi.toggleClientRelease(r.id); toast(r.enabled ? '已停用版本' : '已启用版本'); await loadReleases(releases.value.page) } catch (e) { if (!handleUnauthorized(e)) toast('操作失败：' + e.message) }
+}
+async function loadFeedbacks(p = feedbacks.value.page) {
+  feedbacks.value.page = p
+  const params = new URLSearchParams({ page: String(p), pageSize: String(feedbacks.value.pageSize), q: feedbacks.value.q || '' })
+  if (feedbacks.value.status) params.set('status', feedbacks.value.status)
+  try { const d = await adminApi.clientFeedback(params.toString()); feedbacks.value = { ...feedbacks.value, ...d } } catch (e) { if (!handleUnauthorized(e)) toast('加载反馈失败：' + e.message) }
+}
+async function setFeedbackStatus(row, status) {
+  feedbackSavingId.value = row.id
+  try { await adminApi.updateClientFeedbackStatus(row.id, { status, admin_note: row.admin_note || '' }); row.status = status; toast('状态已更新') } catch (e) { if (!handleUnauthorized(e)) toast('更新失败：' + e.message) }
+  finally { feedbackSavingId.value = 0 }
 }
 function startLoginLogPolling() {
   stopLoginLogPolling()
@@ -998,7 +1056,7 @@ function goPage(p) {
   else if (p === 'users') loadUsers(1)
   else if (p === 'selections') loadSelections(1)
   else if (p === 'audits') loadAudits(1)
-  else if (p === 'settings') ensureOverview()
+  else if (p === 'settings') { ensureOverview(); loadReleases(1); loadFeedbacks(1); }
 }
 function refreshPage() {
   if (page.value === 'overview') loadOverview()
@@ -4638,14 +4696,14 @@ onUnmounted(() => {
                     <span class="ov-stele-label">当前在线客户端</span>
                     <div class="ov-stele-value">
                       <b>{{ overview ? fmt(overview.clientsOnline) : '—' }}</b>
-                      <span>/ {{ overview ? fmt(overview.clientsTotal) : '—' }} 台</span>
+                      <span>/ {{ overview ? fmt(overview.clientsActive ?? overview.clientsTotal) : '—' }} 台活跃</span>
                     </div>
-                    <div class="ov-gauge" role="img" :aria-label="'在线率 ' + (overview?.clientsTotal ? Math.round((overview.clientsOnline / overview.clientsTotal) * 100) : 0) + '%'">
-                      <i :style="{ width: (overview?.clientsTotal ? (overview.clientsOnline / overview.clientsTotal) * 100 : 0) + '%' }"></i>
+                    <div class="ov-gauge" role="img" :aria-label="'在线率 ' + (overview?.clientsActive ? Math.round((overview.clientsOnline / overview.clientsActive) * 100) : 0) + '%'">
+                      <i :style="{ width: (overview?.clientsActive ? (overview.clientsOnline / overview.clientsActive) * 100 : 0) + '%' }"></i>
                       <span aria-hidden="true"></span>
                     </div>
                     <div class="ov-gauge-meta">
-                      <span>在线率 {{ overview?.clientsTotal ? Math.round((overview.clientsOnline / overview.clientsTotal) * 100) : 0 }}%</span>
+                      <span>在线率 {{ overview?.clientsActive ? Math.round((overview.clientsOnline / overview.clientsActive) * 100) : 0 }}%（近 7 天活跃设备）</span>
                       <span>累计接入 {{ overview ? fmt(overview.clientsTotal) : '—' }}</span>
                     </div>
                   </div>
@@ -4680,7 +4738,7 @@ onUnmounted(() => {
                   </div>
                   <div class="table-wrap">
                     <table class="table ov-table">
-                      <thead><tr><th>时间</th><th>角色</th><th>用户/账号</th><th>客户端</th><th>版本</th><th>来源 IP</th><th>地理位置</th><th>事件</th></tr></thead>
+                      <thead><tr><th>时间</th><th>角色</th><th>用户/账号</th><th>客户端</th><th>版本</th><th>来源 IP</th><th>地理位置</th><th>事件</th><th>运行时间</th><th>登录次数</th></tr></thead>
                       <tbody>
                         <tr v-for="r in loginLogs.items" :key="r.id">
                           <td class="mono">{{ r.created_at || '—' }}</td>
@@ -4690,9 +4748,11 @@ onUnmounted(() => {
                           <td>{{ r.app_version || '—' }}</td>
                           <td class="mono">{{ r.ip || r.reported_ip || '—' }}</td>
                           <td>{{ [r.country,r.region,r.city].filter(Boolean).join(' / ') || '—' }}</td>
-                          <td><span class="ov-evt" :class="r.event">{{ r.event === 'client_online' ? '客户端上线' : (r.event === 'login' ? '登录' : (r.event || '—')) }}</span></td>
+                          <td><span class="ov-evt" :class="r.event">{{ eventLabel(r.event) }}</span></td>
+                          <td>{{ fmtDurationMs(r.duration_ms) }}</td>
+                          <td class="num">{{ r.login_count == null ? '—' : fmt(r.login_count) }}</td>
                         </tr>
-                        <tr v-if="!loginLogs.items.length"><td colspan="8" class="empty">暂无登录日志</td></tr>
+                        <tr v-if="!loginLogs.items.length"><td colspan="10" class="empty">暂无登录日志</td></tr>
                       </tbody>
                     </table>
                   </div>
@@ -5631,6 +5691,69 @@ onUnmounted(() => {
                     </div>
                   </div>
                   <p class="card-foot">导出范围跟随「选票明细」页当前筛选条件。</p>
+                </section>
+
+                <section class="card" aria-labelledby="h-release">
+                  <div class="card-head"><h2 id="h-release">客户端版本更新</h2><span class="card-note">桌面端 / 客户端</span></div>
+                  <form class="release-form" novalidate @submit.prevent="saveRelease">
+                    <label class="field"><span>应用名</span><input v-model="releaseForm.app_name" type="text" placeholder="XuanziDesktop"></label>
+                    <label class="field"><span>平台</span>
+                      <select v-model="releaseForm.platform" class="select">
+                        <option value="all">all</option><option value="win32">win32</option><option value="darwin">darwin</option><option value="linux">linux</option>
+                      </select>
+                    </label>
+                    <label class="field"><span>版本号</span><input v-model="releaseForm.version" type="text" placeholder="如 1.2.0"></label>
+                    <label class="field"><span>下载地址</span><input v-model="releaseForm.download_url" type="url" placeholder="https://..."></label>
+                    <label class="field" style="grid-column:1/-1"><span>更新说明</span><input v-model="releaseForm.notes" type="text" placeholder="可选"></label>
+                    <div class="form-actions" style="justify-content:flex-start;gap:12px;align-items:center">
+                      <label style="font-size:12px;color:#666;display:flex;gap:6px;align-items:center"><input v-model="releaseForm.force_update" type="checkbox"> 强制更新</label>
+                      <button class="btn btn-primary btn-sm" type="submit" :disabled="releaseSaving">{{ releaseSaving ? '发布中…' : '发布版本' }}</button>
+                    </div>
+                  </form>
+                  <div class="table-wrap" style="margin-top:10px">
+                    <table class="table">
+                      <thead><tr><th>版本</th><th>平台</th><th>状态</th><th>时间</th><th>操作</th></tr></thead>
+                      <tbody>
+                        <tr v-for="r in releases.items" :key="r.id">
+                          <td><b>{{ r.version }}</b><div class="muted" style="font-size:11px">{{ r.app_name }}</div></td>
+                          <td>{{ r.platform }}</td>
+                          <td><span class="status" :class="r.enabled ? 'ok' : 'off'"><i></i>{{ r.enabled ? '启用' : '停用' }}</span></td>
+                          <td class="muted">{{ fullTime(r.created_at) }}</td>
+                          <td><button class="btn btn-ghost btn-sm" type="button" @click="toggleRelease(r)">{{ r.enabled ? '停用' : '启用' }}</button></td>
+                        </tr>
+                        <tr v-if="!releases.items.length"><td colspan="5" class="empty">暂无版本记录</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <section class="card" aria-labelledby="h-feedback">
+                  <div class="card-head">
+                    <h2 id="h-feedback">客户端反馈</h2>
+                    <div style="display:flex;gap:8px;align-items:center">
+                      <select v-model="feedbacks.status" class="select" @change="loadFeedbacks(1)"><option value="">全部状态</option><option value="open">待处理</option><option value="in_progress">处理中</option><option value="resolved">已解决</option><option value="closed">已关闭</option></select>
+                      <span class="card-note">共 {{ fmt(feedbacks.total) }} 条</span>
+                    </div>
+                  </div>
+                  <div class="table-wrap">
+                    <table class="table">
+                      <thead><tr><th>时间</th><th>用户/客户端</th><th>反馈</th><th>状态</th><th>操作</th></tr></thead>
+                      <tbody>
+                        <tr v-for="f in feedbacks.items" :key="f.id">
+                          <td class="muted">{{ fullTime(f.created_at) }}</td>
+                          <td><div>{{ f.nickname || f.user_name || ('用户#'+f.user_id) }}</div><div class="muted" style="font-size:11px">{{ f.app_name || '—' }} {{ f.app_version || '' }}</div></td>
+                          <td><div><b>{{ f.title || (f.type||'反馈') }}</b></div><div style="white-space:pre-wrap;font-size:12px;color:#555;max-width:360px">{{ f.content }}</div></td>
+                          <td>
+                            <select class="select" :value="f.status" :disabled="feedbackSavingId===f.id" @change="setFeedbackStatus(f, $event.target.value)">
+                              <option value="open">待处理</option><option value="in_progress">处理中</option><option value="resolved">已解决</option><option value="closed">已关闭</option>
+                            </select>
+                          </td>
+                          <td class="muted" style="font-size:11px">{{ f.contact || '—' }}</td>
+                        </tr>
+                        <tr v-if="!feedbacks.items.length"><td colspan="5" class="empty">暂无反馈</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
                 </section>
 
                 <section class="card" aria-labelledby="h-note">

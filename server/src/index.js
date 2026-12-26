@@ -66,8 +66,8 @@ app.disable('x-powered-by');
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 const corsOrigins = CORS_ORIGIN === '*' ? '*' : CORS_ORIGIN.split(',').map(s => s.trim()).filter(Boolean);
 const corsMw = cors({ origin: corsOrigins.length === 1 ? corsOrigins[0] : corsOrigins });
-// 图片接口按设计不开放跨站读取（否则第三方页面可用 canvas 抓像素），单独跳过 CORS。
-app.use((req, res, next) => (req.path.startsWith('/api/img/') ? next() : corsMw(req, res, next)));
+// 图片接口按设计不开放跨站读取（否则第三方页面可用 canvas 抓像素），仅对 /api/img/:id 跳过 CORS。
+app.use((req, res, next) => (/^\/api\/img\/[^/]+\/?$/.test(req.path) ? next() : corsMw(req, res, next)));
 
 app.use(express.json({ limit: '1mb' }));
 // basic hardening + no-store for API (survey data must be fresh)
@@ -198,11 +198,47 @@ const CLIENT_PRESENCE_OFFLINE_MS = Math.max(60_000, Number(process.env.CLIENT_PR
 function markStaleClientsOffline() {
   try {
     const before = new Date(Date.now() - CLIENT_PRESENCE_OFFLINE_MS).toISOString().slice(0, 19).replace('T', ' ');
-    db.prepare(`
-      UPDATE client_presence
-      SET status='offline', offline_at=COALESCE(offline_at, last_seen_at), updated_at=datetime('now')
+    const stale = db.prepare(`
+      SELECT id,user_id,client_id,app_name,app_version,platform,ip,reported_ip,country,region,city,lat,lon,user_agent,online_at,last_seen_at
+      FROM client_presence
       WHERE status IN ('online','heartbeat') AND last_seen_at < ?
-    `).run(before);
+    `).all(before);
+    if (!stale.length) return;
+    const nowMs = Date.now();
+    db.exec('BEGIN');
+    try {
+      const changed = db.prepare(`
+        UPDATE client_presence
+        SET status='offline', offline_at=COALESCE(offline_at, last_seen_at), updated_at=datetime('now')
+        WHERE status IN ('online','heartbeat') AND last_seen_at < ?
+      `).run(before);
+      if (changed.changes) {
+        const userStmt = db.prepare('SELECT nickname,name FROM users WHERE id=?');
+        for (const r of stale) {
+          const u = r.user_id ? userStmt.get(r.user_id) : null;
+          const durationMs = r.online_at ? Math.max(0, nowMs - Date.parse(String(r.online_at).replace(' ', 'T') + 'Z')) : null;
+          insertLoginLog({
+            actor_role: 'user',
+            user_id: r.user_id,
+            username: u?.nickname || u?.name || '',
+            client_id: r.client_id,
+            app_name: r.app_name,
+            app_version: r.app_version,
+            platform: r.platform,
+            ip: r.ip,
+            reported_ip: r.reported_ip,
+            country: r.country, region: r.region, city: r.city, lat: r.lat, lon: r.lon,
+            user_agent: r.user_agent,
+            event: 'client_offline',
+            duration_ms: durationMs,
+          });
+        }
+      }
+      db.exec('COMMIT');
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw e;
+    }
   } catch (e) { console.warn('[presence] stale-mark failed', e.message); }
 }
 setInterval(markStaleClientsOffline, 60_000).unref();
@@ -255,8 +291,8 @@ async function resolveGeoForRequest(req, body) {
 function insertLoginLog(entry) {
   try {
     db.prepare(`
-      INSERT INTO login_logs(actor_role,user_id,username,client_id,app_name,app_version,platform,ip,reported_ip,country,region,city,lat,lon,user_agent,event,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))
+      INSERT INTO login_logs(actor_role,user_id,username,client_id,app_name,app_version,platform,ip,reported_ip,country,region,city,lat,lon,user_agent,event,duration_ms,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))
     `).run(
       entry.actor_role || 'user',
       entry.user_id || null,
@@ -274,6 +310,7 @@ function insertLoginLog(entry) {
       Number.isFinite(Number(entry.lon)) ? Number(entry.lon) : null,
       cleanStr(entry.user_agent, 300),
       cleanStr(entry.event || 'login', 40),
+      Number.isFinite(Number(entry.duration_ms)) ? Math.max(0, Math.round(Number(entry.duration_ms))) : null,
     );
   } catch (e) { console.warn('[login_log] insert failed', e.message); }
 }
@@ -752,8 +789,8 @@ function handleUserImgSession(req, res) {
   issueImgSession(req, res, { id: req.user.id, role: 'user' });
   ok(res, { ok: true, user: { id: req.user.id } });
 }
-app.post('/api/auth/img-session', authRequired, requireActivatedUser, handleUserImgSession);
-app.post('/api/img-session', authRequired, requireActivatedUser, handleUserImgSession);
+app.post('/api/auth/img-session', authRequired, requireActivatedUser, rateLimit({ windowMs: 60_000, max: 60, key: 'user-img-session' }), handleUserImgSession);
+app.post('/api/img-session', authRequired, requireActivatedUser, rateLimit({ windowMs: 60_000, max: 60, key: 'user-img-session' }), handleUserImgSession);
 
 // 退出登录：清理图片会话 cookie，并轮换/失效服务端会话（单点登录 token 立即失效）。
 app.post('/api/auth/logout', authRequired, (req, res) => {
@@ -846,7 +883,8 @@ async function upsertClientPresence(req, event) {
         WHERE id=?
       `).run(finalName, finalVersion, finalPlatform, ip, finalReportedIp, ua, finalDetail, gCountry, gRegion, gCity, gLat, gLon, gLat, existing.id);
     } else {
-      const onlineAtExpr = existing.online_at ? 'online_at' : nowExpr;
+      // 真正上线重置本次会话起点；心跳保留原 online_at，避免时长被心跳刷新。
+      const onlineAtExpr = event === 'online' || !existing.online_at ? nowExpr : 'online_at';
       db.prepare(`
         UPDATE client_presence
         SET app_name=?, app_version=?, platform=?, status='online', ip=?, reported_ip=?, user_agent=?, detail=?, country=?, region=?, city=?, lat=?, lon=?, geo_updated_at=CASE WHEN ? IS NOT NULL THEN ${nowExpr} ELSE geo_updated_at END, online_at=${onlineAtExpr}, offline_at=NULL, last_seen_at=${nowExpr}, updated_at=${nowExpr}
@@ -876,9 +914,14 @@ async function upsertClientPresence(req, event) {
     event,
   });
 
-  // 登录日志：客户端上线时记录一条（心跳不刷屏）
-  if (event === 'online') {
+  // 登录日志：上线/下线记录；心跳仅更新 presence，不刷屏。
+  // 只有从在线状态转为离线时才记一次下线（避免重复 offline 或超时后补报产生重复流水）。
+  const shouldLogOffline = event === 'offline' && existing && existing.status !== 'offline';
+  if (event === 'online' || shouldLogOffline) {
     const u = db.prepare('SELECT nickname,name FROM users WHERE id=?').get(req.user.id);
+    const durationMs = (shouldLogOffline && existing.online_at)
+      ? Math.max(0, Date.now() - Date.parse(String(existing.online_at).replace(' ', 'T') + 'Z'))
+      : null;
     insertLoginLog({
       actor_role: 'user',
       user_id: req.user.id,
@@ -891,7 +934,8 @@ async function upsertClientPresence(req, event) {
       reported_ip: finalReportedIp,
       country: gCountry, region: gRegion, city: gCity, lat: gLat, lon: gLon,
       user_agent: ua,
-      event: 'client_online',
+      event: event === 'online' ? 'client_online' : 'client_offline',
+      duration_ms: durationMs,
     });
   }
   return { ok: true, event, presence: row };
@@ -1034,8 +1078,19 @@ app.post('/api/admin/login', rateLimit({ windowMs: 10 * 60_000, max: 30, key: 'a
 
 // 管理员图片会话自愈：服务重启后内存会话表会清空，已登录后台可凭 Bearer token 补发 cookie，
 // 否则旧 cookie 仍在浏览器里但服务端已不认，所有签名缩略图都会 403。
-app.post('/api/admin/img-session', adminRequired, (req, res) => {
+app.post('/api/admin/img-session', adminRequired, rateLimit({ windowMs: 60_000, max: 60, key: 'admin-img-session' }), (req, res) => {
   issueImgSession(req, res, { id: req.user.id, role: 'admin' });
+  ok(res, { ok: true });
+});
+
+// 管理端登出：撤销图片会话 cookie（管理员 JWT 不纳入单点登录，仅本地清除）。
+app.post('/api/admin/logout', adminRequired, (req, res) => {
+  const sid = parseCookies(req).pick_as;
+  if (sid) imgSessions.delete(sid);
+  const attrs = ['pick_as=', 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
+  if (wantSecureCookie(req)) attrs.push('Secure');
+  res.setHeader('Set-Cookie', attrs.join('; '));
+  audit(req, 'admin.logout', `admin:${req.user.id}`);
   ok(res, { ok: true });
 });
 
@@ -1377,7 +1432,10 @@ app.get('/api/admin/overview', adminRequired, (_req, res) => {
   const byAge = db.prepare(`SELECT age_group, COUNT(*) c FROM users GROUP BY age_group ORDER BY age_group`).all();
   const clientsTotal = db.prepare("SELECT COUNT(*) c FROM client_presence").get().c;
   const clientsOnline = db.prepare("SELECT COUNT(*) c FROM client_presence WHERE status='online'").get().c;
-  ok(res, { users, pendingUsers, chars, images, selections, repairedImages, goodImages, doneProgress: done, pickedDone, skippedNone, byType, byAge, clientsTotal, clientsOnline });
+  // 在线率分母取近 7 天活跃设备，避免历史设备堆积导致在线率被稀释。
+  const activeSince = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+  const clientsActive = db.prepare("SELECT COUNT(*) c FROM client_presence WHERE status='online' OR last_seen_at >= ?").get(activeSince).c;
+  ok(res, { users, pendingUsers, chars, images, selections, repairedImages, goodImages, doneProgress: done, pickedDone, skippedNone, byType, byAge, clientsTotal, clientsActive, clientsOnline });
 });
 
 app.get('/api/admin/users', adminRequired, (req, res) => {
@@ -1816,6 +1874,86 @@ app.get('/api/admin/export.csv', adminRequired, (req, res) => {
   res.send('\uFEFF' + csv);
 });
 
+
+function normalizePlatform(v) {
+  const p = cleanStr(v, 30).toLowerCase();
+  if (!p) return 'all';
+  if (['all','win32','windows','darwin','macos','linux','android','ios','web'].includes(p)) return p;
+  return p.replace(/[^a-z0-9._-]/g,'').slice(0,30) || 'all';
+}
+function cmpVersion(a,b){
+  const pa = String(a||'').trim().split(/[.+-]/).map(x=>/^\d+$/.test(x)?Number(x):x);
+  const pb = String(b||'').trim().split(/[.+-]/).map(x=>/^\d+$/.test(x)?Number(x):x);
+  const n=Math.max(pa.length,pb.length);
+  for(let i=0;i<n;i++){
+    const va=pa[i]??0, vb=pb[i]??0;
+    if(typeof va==='number' && typeof vb==='number'){ if(va!==vb) return va>vb?1:-1; continue; }
+    const sa=String(va), sb=String(vb); if(sa!==sb) return sa>sb?1:-1;
+  }
+  return 0;
+}
+function pickLatestRelease(appName, platform){
+  const plats=[normalizePlatform(platform),'all'].filter((v,i,a)=>a.indexOf(v)===i);
+  const rows = db.prepare(`SELECT * FROM client_releases WHERE enabled=1 AND app_name=? AND platform IN (${plats.map(()=>'?').join(',')}) ORDER BY id DESC LIMIT 100`).all(cleanStr(appName,80), ...plats);
+  if (!rows.length) return null;
+  rows.sort((x,y)=> cmpVersion(y.version,x.version) || (y.id-x.id));
+  return rows[0];
+}
+
+// --- client version update (desktop/client) ---
+app.get('/api/client/version/latest', authRequired, (req, res) => {
+  const appName = cleanStr(req.query.app_name || req.query.appName || 'XuanziDesktop', 80);
+  const platform = normalizePlatform(req.query.platform || req.query.os || 'all');
+  const current = cleanStr(req.query.current || req.query.version || req.query.app_version || '', 40);
+  const latest = pickLatestRelease(appName, platform);
+  if (!latest) return ok(res, { ok:true, updateAvailable:false, current, latest:null });
+  const updateAvailable = current ? cmpVersion(latest.version, current) > 0 : true;
+  ok(res, {
+    ok:true,
+    updateAvailable,
+    current,
+    latest: {
+      id: latest.id,
+      app_name: latest.app_name,
+      platform: latest.platform,
+      version: latest.version,
+      download_url: latest.download_url,
+      sha256: latest.sha256,
+      notes: latest.notes,
+      force_update: !!latest.force_update,
+      created_at: latest.created_at,
+    }
+  });
+});
+
+// --- client feedback (desktop/client) ---
+app.post('/api/client/feedback', authRequired, rateLimit({ windowMs: 60_000, max: 20, key: 'client-feedback' }), (req, res) => {
+  const body = req.body || {};
+  const content = cleanStr(body.content || body.message || body.detailText || '', 4000);
+  if (!content) return bad(res, '请填写反馈内容');
+  const title = cleanStr(body.title || '', 120);
+  const type = cleanStr(body.type || 'feedback', 30) || 'feedback';
+  const contact = cleanStr(body.contact || '', 120);
+  const clientId = cleanClientId(body.client_id || body.clientId || '');
+  const appName = cleanStr(body.app_name || body.appName || '', 80);
+  const appVersion = cleanStr(body.app_version || body.appVersion || body.version || '', 40);
+  const platform = cleanStr(body.platform || '', 40);
+  const info = db.prepare(`
+    INSERT INTO client_feedback(user_id,client_id,app_name,app_version,platform,type,title,content,contact,status,admin_note,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,'open','',datetime('now'),datetime('now'))
+  `).run(req.user.id, clientId, appName, appVersion, platform, type, title, content, contact);
+  const row = db.prepare('SELECT * FROM client_feedback WHERE id=?').get(info.lastInsertRowid);
+  audit(req, 'client.feedback', `feedback:${info.lastInsertRowid}`, { app_name: appName, app_version: appVersion, type });
+  ok(res, { ok:true, item: row });
+});
+
+app.get('/api/client/feedback', authRequired, (req, res) => {
+  const page = asInt(req.query.page, 1, 1, 100000);
+  const pageSize = asInt(req.query.pageSize, 20, 1, 100);
+  const total = db.prepare('SELECT COUNT(*) c FROM client_feedback WHERE user_id=?').get(req.user.id).c;
+  const items = db.prepare(`SELECT id,client_id,app_name,app_version,platform,type,title,content,contact,status,admin_note,created_at,updated_at FROM client_feedback WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?`).all(req.user.id, pageSize, (page-1)*pageSize);
+  ok(res, { items, total, page, pageSize });
+});
 app.get('/api/admin/login-logs', adminRequired, (req, res) => {
   const page = asInt(req.query.page, 1, 1, 100000);
   const pageSize = asInt(req.query.pageSize, 50, 1, 200);
@@ -1829,13 +1967,106 @@ app.get('/api/admin/login-logs', adminRequired, (req, res) => {
   if (role) { where.push('actor_role=?'); args.push(role); }
   const whereSql = where.join(' AND ');
   const total = db.prepare(`SELECT COUNT(*) c FROM login_logs WHERE ${whereSql}`).get(...args).c;
+  const whereSqlL = whereSql
+    .replace(/\b(actor_role|user_id|username|client_id|app_name|app_version|platform|ip|reported_ip|country|region|city|lat|lon|user_agent|event|created_at)\b/g, 'l.$1');
   const items = db.prepare(`
-    SELECT id,actor_role,user_id,username,client_id,app_name,app_version,platform,ip,reported_ip,country,region,city,lat,lon,user_agent,event,created_at
-    FROM login_logs WHERE ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?
+    SELECT l.id,l.actor_role,l.user_id,l.username,l.client_id,l.app_name,l.app_version,l.platform,l.ip,l.reported_ip,l.country,l.region,l.city,l.lat,l.lon,l.user_agent,l.event,l.duration_ms,l.created_at,
+      CASE WHEN l.actor_role='user' AND l.user_id IS NOT NULL THEN (SELECT COUNT(*) FROM login_logs x WHERE x.user_id=l.user_id AND x.actor_role='user' AND x.event='login') ELSE NULL END AS login_count
+    FROM login_logs l WHERE ${whereSqlL}
+    ORDER BY l.id DESC LIMIT ? OFFSET ?
   `).all(...args, pageSize, (page - 1) * pageSize);
   ok(res, { items, total, page, pageSize });
 });
 
+
+// --- client releases / version management ---
+app.get('/api/admin/client-releases', adminRequired, (req, res) => {
+  const page = asInt(req.query.page, 1, 1, 100000);
+  const pageSize = asInt(req.query.pageSize, 50, 1, 200);
+  const q = cleanStr(req.query.q, 100);
+  const appName = cleanStr(req.query.app_name || req.query.appName, 80);
+  const platform = cleanStr(req.query.platform, 30);
+  const where = ['1=1']; const args = [];
+  if (q) { where.push('(app_name LIKE ? OR version LIKE ? OR notes LIKE ? OR download_url LIKE ?)'); const like=`%${q}%`; args.push(like,like,like,like); }
+  if (appName) { where.push('app_name=?'); args.push(appName); }
+  if (platform) { where.push('platform=?'); args.push(platform); }
+  const whereSql = where.join(' AND ');
+  const total = db.prepare(`SELECT COUNT(*) c FROM client_releases WHERE ${whereSql}`).get(...args).c;
+  const items = db.prepare(`SELECT * FROM client_releases WHERE ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`).all(...args, pageSize, (page-1)*pageSize);
+  ok(res, { items, total, page, pageSize });
+});
+
+app.post('/api/admin/client-releases', adminRequired, (req, res) => {
+  const body = req.body || {};
+  const appName = cleanStr(body.app_name || body.appName || 'XuanziDesktop', 80);
+  const platform = normalizePlatform(body.platform || 'all');
+  const version = cleanStr(body.version, 40);
+  const downloadUrl = cleanStr(body.download_url || body.downloadUrl || body.url || '', 1000);
+  const sha256 = cleanStr(body.sha256 || '', 128).toLowerCase();
+  const notes = cleanStr(body.notes || body.note || '', 4000);
+  const forceUpdate = body.force_update || body.forceUpdate ? 1 : 0;
+  const enabled = body.enabled === false || body.enabled === 0 ? 0 : 1;
+  if (!version) return bad(res, '请填写版本号');
+  if (!downloadUrl) return bad(res, '请填写下载地址');
+  let parsedUrl;
+  try { parsedUrl = new URL(downloadUrl); } catch { return bad(res, '下载地址格式无效，请使用 https:// 开头的完整链接'); }
+  if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) return bad(res, '下载地址仅支持不含账号密码的 https:// 链接');
+  if (sha256 && !/^[a-f0-9]{64}$/.test(sha256)) return bad(res, 'SHA256 需为 64 位十六进制字符串');
+  const safeDownloadUrl = parsedUrl.toString().slice(0, 1000);
+  const adminName = cleanStr(req.user?.username || req.user?.nickname || `admin:${req.user?.id||''}`, 80);
+  const info = db.prepare(`
+    INSERT INTO client_releases(app_name,platform,version,download_url,sha256,notes,force_update,enabled,created_by,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))
+  `).run(appName, platform, version, safeDownloadUrl, sha256, notes, forceUpdate, enabled, adminName);
+  const row = db.prepare('SELECT * FROM client_releases WHERE id=?').get(info.lastInsertRowid);
+  audit(req, 'admin.client_release_create', `client_release:${row.id}`, { app_name: appName, platform, version, enabled, force_update: !!forceUpdate });
+  ok(res, { ok:true, item: row });
+});
+
+app.post('/api/admin/client-releases/:id/toggle', adminRequired, (req, res) => {
+  const id = asInt(req.params.id, 0, 1);
+  const row = db.prepare('SELECT * FROM client_releases WHERE id=?').get(id);
+  if (!row) return bad(res, '版本记录不存在', 404);
+  const enabled = row.enabled ? 0 : 1;
+  db.prepare("UPDATE client_releases SET enabled=?, updated_at=datetime('now') WHERE id=?").run(enabled, id);
+  audit(req, enabled ? 'admin.client_release_enable' : 'admin.client_release_disable', `client_release:${id}`, { app_name: row.app_name, version: row.version });
+  ok(res, { ok:true, enabled: !!enabled });
+});
+
+// --- client feedback admin ---
+app.get('/api/admin/client-feedback', adminRequired, (req, res) => {
+  const page = asInt(req.query.page, 1, 1, 100000);
+  const pageSize = asInt(req.query.pageSize, 50, 1, 200);
+  const q = cleanStr(req.query.q, 100);
+  const status = cleanStr(req.query.status, 20);
+  const type = cleanStr(req.query.type, 30);
+  const where = ['1=1']; const args = [];
+  if (q) { where.push('(u.nickname LIKE ? OR u.name LIKE ? OR f.client_id LIKE ? OR f.app_name LIKE ? OR f.app_version LIKE ? OR f.title LIKE ? OR f.content LIKE ? OR f.contact LIKE ?)'); const like=`%${q}%`; args.push(like,like,like,like,like,like,like,like); }
+  if (status) { where.push('f.status=?'); args.push(status); }
+  if (type) { where.push('f.type=?'); args.push(type); }
+  const whereSql = where.join(' AND ');
+  const total = db.prepare(`SELECT COUNT(*) c FROM client_feedback f LEFT JOIN users u ON u.id=f.user_id WHERE ${whereSql}`).get(...args).c;
+  const items = db.prepare(`
+    SELECT f.*, u.nickname, u.name as user_name
+    FROM client_feedback f LEFT JOIN users u ON u.id=f.user_id
+    WHERE ${whereSql}
+    ORDER BY f.id DESC LIMIT ? OFFSET ?
+  `).all(...args, pageSize, (page-1)*pageSize);
+  ok(res, { items, total, page, pageSize });
+});
+
+app.post('/api/admin/client-feedback/:id/status', adminRequired, (req, res) => {
+  const id = asInt(req.params.id, 0, 1);
+  const row = db.prepare('SELECT * FROM client_feedback WHERE id=?').get(id);
+  if (!row) return bad(res, '反馈不存在', 404);
+  const status = cleanStr(req.body?.status || 'open', 20);
+  if (!['open','in_progress','resolved','closed'].includes(status)) return bad(res, '无效状态');
+  const adminNote = cleanStr(req.body?.admin_note ?? req.body?.adminNote ?? row.admin_note, 1000);
+  db.prepare("UPDATE client_feedback SET status=?, admin_note=?, updated_at=datetime('now') WHERE id=?").run(status, adminNote, id);
+  const fresh = db.prepare('SELECT * FROM client_feedback WHERE id=?').get(id);
+  audit(req, 'admin.client_feedback_status', `feedback:${id}`, { before: row.status, after: status });
+  ok(res, { ok:true, item: fresh });
+});
 app.get('/api/admin/audits', adminRequired, (req, res) => {
   const page = asInt(req.query.page, 1, 1, 100000);
   const pageSize = asInt(req.query.pageSize, 50, 1, 200);

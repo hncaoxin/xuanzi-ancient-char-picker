@@ -142,6 +142,42 @@ export function initDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_login_logs_created ON login_logs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_login_logs_user ON login_logs(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS client_releases (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      app_name TEXT NOT NULL DEFAULT '',
+      platform TEXT NOT NULL DEFAULT 'all',
+      version TEXT NOT NULL,
+      download_url TEXT NOT NULL DEFAULT '',
+      sha256 TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      force_update INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_client_releases_lookup ON client_releases(app_name, platform, enabled, id DESC);
+
+    CREATE TABLE IF NOT EXISTS client_feedback (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER,
+      client_id TEXT NOT NULL DEFAULT '',
+      app_name TEXT NOT NULL DEFAULT '',
+      app_version TEXT NOT NULL DEFAULT '',
+      platform TEXT NOT NULL DEFAULT '',
+      type TEXT NOT NULL DEFAULT 'feedback',
+      title TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL DEFAULT '',
+      contact TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open',
+      admin_note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY(user_id) REFERENCES users(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_client_feedback_created ON client_feedback(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_client_feedback_user ON client_feedback(user_id, created_at DESC);
   `);
 
   // lightweight migrations for existing DBs
@@ -157,6 +193,7 @@ export function initDb() {
     ['client_presence', 'lat', 'REAL'],
     ['client_presence', 'lon', 'REAL'],
     ['client_presence', 'geo_updated_at', "TEXT NOT NULL DEFAULT ''"],
+    ['login_logs', 'duration_ms', 'INTEGER'],
   ]) ensureColumn(table, col, defSql);
 
   for (const sql of [
