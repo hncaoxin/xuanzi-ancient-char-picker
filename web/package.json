@@ -23,7 +23,7 @@
     "vue-router": "^5.6.1"
   },
   "devDependencies": {
-    "@capacitor/android": "^9.1.1",
+    "@capacitor/android": "^9.2.1",
     "@capacitor/cli": "^9.1.1",
     "@capacitor/core": "^9.1.1",
     "@vitejs/plugin-vue": "^6.1.1",
