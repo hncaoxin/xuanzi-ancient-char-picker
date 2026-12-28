@@ -1,9 +1,10 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuth } from './store'
-import Login from './views/Login.vue'
-import Pick from './views/Pick.vue'
-import Admin from './views/Admin.vue'
-import Terms from './views/Terms.vue'
+
+const Login = () => import('./views/Login.vue')
+const Pick = () => import('./views/Pick.vue')
+const Admin = () => import('./views/Admin.vue')
+const Terms = () => import('./views/Terms.vue')
 
 const router = createRouter({
   history: createWebHistory(),

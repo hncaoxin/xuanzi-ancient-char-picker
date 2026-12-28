@@ -7,7 +7,15 @@ import { runRepairPipeline, runRepairStep } from './imageRepair.js'
  */
 export function toImageData(value, Ctor = globalThis.ImageData) {
   if (!value || !Ctor || value instanceof Ctor) return value
+  // Some runtimes expect (data,width,height), others (data,width,height,{})
   return new Ctor(value.data, value.width, value.height)
+}
+
+function collectTransfer(result) {
+  const t = []
+  const d = result?.imageData?.data
+  if (d && (d.buffer instanceof ArrayBuffer) && d.byteLength > 0) t.push(d.buffer)
+  return t
 }
 
 /** 一键修复消息处理：回传每一步进度，最后回传结果或错误。 */
@@ -17,7 +25,7 @@ export function handleRepairRequest({ id, image, options }, post) {
       ...options,
       onStep: name => post({ id, type: 'step', name }),
     })
-    post({ id, type: 'done', result })
+    post({ id, type: 'done', result }, collectTransfer(result))
   } catch (e) {
     post({ id, type: 'error', message: e && e.message ? e.message : String(e) })
   }
@@ -27,7 +35,7 @@ export function handleRepairRequest({ id, image, options }, post) {
 export function handleStepRequest({ id, step, image, options }, post) {
   try {
     const result = runRepairStep(image, step, options || {})
-    post({ id, type: 'done', result })
+    post({ id, type: 'done', result }, collectTransfer(result))
   } catch (e) {
     post({ id, type: 'error', message: e && e.message ? e.message : String(e) })
   }

@@ -9,5 +9,18 @@ export default defineConfig({
       '/api': 'http://localhost:3000'
     }
   },
-  build: { outDir: 'dist' }
+  build: {
+    outDir: 'dist',
+    chunkSizeWarningLimit: 900,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-vue', test: /node_modules\/(vue|vue-router|pinia)\// },
+            { name: 'vendor-leaflet', test: /node_modules\/leaflet\// },
+          ]
+        }
+      }
+    }
+  }
 })

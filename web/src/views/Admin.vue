@@ -497,6 +497,7 @@ const discardState = ref(null)
 const imageList = ref([])
 const imageIndex = ref(0)
 
+const appVersionLabel = (import.meta.env.VITE_APP_VERSION || window.__PICK_APP_VERSION__ || 'web').toString().slice(0, 40)
 const toasts = ref([])
 let toastSeq = 0
 let userTimer = null
@@ -3636,6 +3637,26 @@ const REPAIR_STEP_LABELS = {
   curve: '生成曲线', fill: '补笔', erase: '擦除',
 }
 const REPAIR_STEP_ORDER = ['grayscale', 'invert', 'background', 'upscale', 'curve', 'fill', 'erase']
+let activeRepairJob = null // {id, reject, cleanup, timer}
+function cancelRepairCompute(reason = '已取消本次修复计算') {
+  const job = activeRepairJob
+  if (!job) {
+    if (repair.value.runningAuto || repair.value.runningStep) {
+      repair.value.runningAuto = false
+      repair.value.runningStep = ''
+      repair.value.status = reason
+    }
+    return
+  }
+  activeRepairJob = null
+  try { job.cleanup?.() } catch {}
+  try { repairWorker?.terminate() } catch {}
+  repairWorker = null
+  repair.value.runningAuto = false
+  repair.value.runningStep = ''
+  repair.value.status = reason
+  try { job.reject?.(new Error(reason)) } catch {}
+}
 function ensureRepairWorker() {
   if (repairWorker) return repairWorker
   try {
@@ -3654,41 +3675,50 @@ function runRepairJobAsync(payload) {
   if (!worker) return Promise.resolve(syncRun())
   const id = ++repairWorkerSeq
   return new Promise((resolve, reject) => {
+    let settled = false
+    const finish = (fn, val) => { if (settled) return; settled = true; if (activeRepairJob?.id === id) activeRepairJob = null; fn(val) }
     const timer = setTimeout(() => {
       cleanup()
-      worker.terminate()
+      try { worker.terminate() } catch {}
       repairWorker = null
-      reject(new Error('修复计算超时，请缩小倍数或重试'))
+      finish(reject, new Error('修复计算超时，请缩小倍数或重试'))
     }, 120000)
     const onMessage = e => {
       const msg = e.data
       if (!msg || msg.id !== id) return
       if (msg.type === 'step') { payload.options?.onStep?.(msg.name); return }
       cleanup()
-      if (msg.type === 'done') resolve(msg.result)
-      else if (msg.type === 'error') reject(new Error(msg.message || '修复计算失败'))
+      if (msg.type === 'done') finish(resolve, msg.result)
+      else if (msg.type === 'error') finish(reject, new Error(msg.message || '修复计算失败'))
     }
     const onError = e => {
       cleanup()
-      worker.terminate()
+      try { worker.terminate() } catch {}
       repairWorker = null
-      reject(new Error(e.message || '修复线程异常'))
+      finish(reject, new Error(e.message || '修复线程异常'))
     }
     function cleanup() {
       clearTimeout(timer)
       worker.removeEventListener('message', onMessage)
       worker.removeEventListener('error', onError)
     }
+    activeRepairJob = { id, reject: (e) => finish(reject, e), cleanup, timer }
     worker.addEventListener('message', onMessage)
     worker.addEventListener('error', onError)
     try {
       // onStep 是函数，无法结构化克隆；由 Worker 通过消息回传进度。
       const { onStep, ...options } = payload.options || {}
       const { step, image } = payload
-      worker.postMessage({ id, ...(step ? { step } : {}), image: { data: image.data, width: image.width, height: image.height }, options })
+      const data = image.data instanceof Uint8ClampedArray ? image.data : new Uint8ClampedArray(image.data)
+      // 复制一份像素缓冲发给 Worker，可 transfer 零拷贝；主线程保留自己的 src 不受影响。
+      const buf = data.buffer.slice(0)
+      const msgImage = { data: new Uint8ClampedArray(buf), width: image.width, height: image.height }
+      worker.postMessage({ id, ...(step ? { step } : {}), image: msgImage, options }, [buf])
     } catch (e) {
       cleanup()
-      reject(e)
+      activeRepairJob = null
+      // postMessage/transfer 失败时回退同步执行，避免功能不可用
+      try { finish(resolve, syncRun()) } catch (err) { finish(reject, err) }
     }
   })
 }
@@ -3904,7 +3934,11 @@ async function runRepairStepManual(step) {
     repair.value.status = msg + (step === 'upscale' ? '' : '，可继续下一步或手动微调')
     toast(msg)
   } catch (e) {
-    toast(`${REPAIR_STEP_LABELS[step]}失败：${e.message}`)
+    if (String(e?.message || e) === '已取消本次修复计算') {
+      repair.value.status = '已取消本次修复计算'
+    } else {
+      toast(`${REPAIR_STEP_LABELS[step]}失败：${e.message}`)
+    }
   } finally {
     repair.value.runningStep = ''
   }
@@ -4545,7 +4579,7 @@ onUnmounted(() => {
         </label>
         <p v-if="loginErr" class="form-err" role="alert">{{ loginErr }}</p>
         <button class="btn btn-primary btn-block" type="submit" style="margin-top:18px" :disabled="loginLoading">{{ loginLoading ? '登录中…' : '登录' }}</button>
-        <div class="login-foot"><a href="/">← 返回选字端</a><span>v1.4.2</span></div>
+        <div class="login-foot"><a href="/">← 返回选字端</a><span>{{ appVersionLabel }}</span></div>
       </form>
     </div>
 
@@ -5355,6 +5389,7 @@ onUnmounted(() => {
                       <div class="rtp-foot">
                         <button class="rtp-btn" type="button" :disabled="!repairCanvas" @click.stop="resetRepairImage">{{ repair.vectorMode === 'vector' ? '重置' : '重置图片' }}</button>
                         <button v-if="repair.vectorMode !== 'vector'" class="rtp-btn primary" type="button" :disabled="!!repair.runningStep || repair.runningAuto || floatPreview.running" @click.stop="runFloatStepExecute(activeToolPane)">{{ floatPreview.running ? '执行中…' : (floatPreview.applied && floatPreview.step === activeToolPane ? '应用本步' : '执行本步') }}</button>
+                        <button v-if="repair.runningAuto || repair.runningStep" class="rtp-btn" type="button" @click.stop="cancelRepairCompute('已取消本次修复计算')">取消计算</button>
                         <span v-if="repair.vectorMode !== 'vector' && floatPreview.applied && floatPreview.step === activeToolPane" class="rtp-state">已应用</span>
                       </div>
                     </div>
@@ -5662,7 +5697,7 @@ onUnmounted(() => {
                   <div class="meta-grid">
                     <div><span>书体</span><b>{{ styleDist.length }} 类</b></div>
                     <div><span>每字均图</span><b>{{ avgPerChar }} 张</b></div>
-                    <div><span>系统版本</span><b>v1.4.2</b></div>
+                    <div><span>系统版本</span><b>{{ appVersionLabel }}</b></div>
                   </div>
                 </section>
 

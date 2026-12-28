@@ -2,5 +2,5 @@
 import { handleRepairMessage } from './repairWorkerCore.js'
 
 self.onmessage = (e) => {
-  handleRepairMessage(e.data, msg => self.postMessage(msg))
+  handleRepairMessage(e.data, (msg, transfer) => self.postMessage(msg, transfer))
 }

@@ -54,7 +54,13 @@ function makeClient(admin=false) {
 export const api = makeClient(false);
 export const adminClient = makeClient(true);
 
-const CLIENT_APP = { name: 'XuanziWeb', version: '1.0.0' };
+const _appVersion = (() => {
+  try { return (import.meta && import.meta.env && import.meta.env.VITE_APP_VERSION) || (typeof window !== 'undefined' && window.__PICK_APP_VERSION__) || 'web' } catch { return (typeof window !== 'undefined' && window.__PICK_APP_VERSION__) || 'web' }
+})()
+const CLIENT_APP = {
+  name: 'XuanziWeb',
+  version: String(_appVersion).slice(0, 40),
+};
 function getOrCreateClientId() {
   const k = 'pick_client_id';
   let v = '';
