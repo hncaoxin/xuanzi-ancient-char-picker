@@ -45,7 +45,7 @@ async function startServer() {
   };
   fs.mkdirSync(env.IMG_DIR, { recursive: true });
   const child = spawn(process.execPath, ['src/index.js'], {
-    cwd: path.resolve('server'),
+    cwd: path.resolve(import.meta.dirname, '..'),
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
