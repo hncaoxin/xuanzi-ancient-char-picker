@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { DatabaseSync, backup } from 'node:sqlite';
 
 const root = path.resolve(process.cwd());
 const dbPath = path.resolve(process.env.DB_PATH || path.join(root, 'data', 'app.db'));
@@ -11,26 +11,39 @@ if (!fs.existsSync(dbPath)) {
   console.error('[backup] DB not found:', dbPath);
   process.exit(1);
 }
-fs.mkdirSync(outDir, { recursive: true });
+fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
 const ts = new Date().toISOString().replace(/[:.]/g, '-');
 const out = path.join(outDir, `app-${ts}.db`);
+const tmp = `${out}.partial`;
 
-// Prefer sqlite3 .backup when available; fallback to file copy (safe when WAL checkpointed/not busy).
-const sqlite3 = process.platform === 'win32' ? 'sqlite3.exe' : 'sqlite3';
-const r = spawnSync(sqlite3, [dbPath, `.backup '${out.replace(/'/g, "''")}'`], { stdio: 'pipe', encoding: 'utf-8' });
-if (r.status !== 0 || !fs.existsSync(out)) {
-  fs.copyFileSync(dbPath, out);
-  console.log('[backup] copied', out);
-} else {
-  console.log('[backup] sqlite3 backup', out);
+let src;
+try {
+  src = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
+  await backup(src, tmp);
+} finally {
+  try { src?.close(); } catch { /* ignore */ }
 }
 
-const files = fs.readdirSync(outDir)
-  .filter(f => /^app-.*\.db$/.test(f))
-  .map(f => ({ f, p: path.join(outDir, f), m: fs.statSync(path.join(outDir, f)).mtimeMs }))
-  .sort((a,b) => b.m - a.m);
-for (const old of files.slice(keep)) {
-  fs.unlinkSync(old.p);
-  console.log('[backup] pruned', old.f);
+let snap;
+try {
+  snap = new DatabaseSync(tmp, { readOnly: true, timeout: 5000 });
+  const row = snap.prepare('PRAGMA integrity_check').get();
+  const ok = row && (row.integrity_check === 'ok' || Object.values(row)[0] === 'ok');
+  if (!ok) throw new Error(`integrity_check failed: ${JSON.stringify(row)}`);
+} finally {
+  try { snap?.close(); } catch { /* ignore */ }
 }
-console.log('[backup] done. kept=', Math.min(files.length, keep));
+
+try { fs.chmodSync(tmp, 0o600); } catch { /* best effort */ }
+fs.renameSync(tmp, out);
+// node:sqlite may leave sidecar files for the temp snapshot name.
+for (const sidecar of [`${tmp}-wal`, `${tmp}-shm`]) {
+  try { if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar); } catch { /* ignore */ }
+}
+
+const files = fs.readdirSync(outDir).filter(f => /^app-.*\.db$/.test(f)).sort().reverse();
+for (const f of files.slice(keep)) {
+  try { fs.unlinkSync(path.join(outDir, f)); } catch { /* ignore */ }
+}
+
+console.log('[backup] ok ->', out);

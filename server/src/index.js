@@ -10,6 +10,7 @@ import { parseImageInfo, parsePngInfo, validateRepairUpload } from './repairUplo
 import { validateRepairVector } from './repairVector.js';
 import { selectServingFile } from './imageVariant.js';
 import { signToken, hashPassword, verifyPassword, authRequired, adminRequired, getUserById, INSECURE_JWT_SECRET, newSessionId, requireActivatedUser } from './auth.js';
+import { cmpVersion as cmpVersionSemver, normalizeVersion, isPrerelease } from './versionCompare.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -62,6 +63,8 @@ function charVariants(ch) {
 }
 const app = express();
 app.disable('x-powered-by');
+// Nginx terminates TLS on the same host and forwards to 127.0.0.1:3001.
+app.set('trust proxy', 'loopback');
 
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 const corsOrigins = CORS_ORIGIN === '*' ? '*' : CORS_ORIGIN.split(',').map(s => s.trim()).filter(Boolean);
@@ -69,6 +72,7 @@ const corsMw = cors({ origin: corsOrigins.length === 1 ? corsOrigins[0] : corsOr
 // 图片接口按设计不开放跨站读取（否则第三方页面可用 canvas 抓像素），仅对 /api/img/:id 跳过 CORS。
 app.use((req, res, next) => (/^\/api\/img\/[^/]+\/?$/.test(req.path) ? next() : corsMw(req, res, next)));
 
+app.use('/api/security/csp-report', express.json({ type: ['application/csp-report', 'application/reports+json', 'application/json'], limit: '64kb' }));
 app.use(express.json({ limit: '1mb' }));
 // basic hardening + no-store for API (survey data must be fresh)
 app.use((req, res, next) => {
@@ -98,7 +102,9 @@ function rateLimit({ windowMs, max, key = 'global' }) {
     next();
   };
 }
-setInterval(() => { const now = Date.now(); for (const [k, v] of buckets) if (now > v.resetAt) buckets.delete(k); }, 60_000).unref();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  setInterval(() => { const now = Date.now(); for (const [k, v] of buckets) if (now > v.resetAt) buckets.delete(k); }, 60_000).unref();
+}
 
 const PORT = Number(process.env.PORT || 3000);
 const IMG_DIR = path.resolve(process.env.IMG_DIR || path.resolve(__dirname, '../../../app/cache/img'));
@@ -154,7 +160,9 @@ const RISK_BAN_MS = 10 * 60_000;
 const IMG_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp' };
 
 
-initDb();
+if (process.env.PICK_SKIP_INIT_DB !== '1') {
+  initDb();
+}
 ensureAdmin();
 normalizeLegacyProgress();
 
@@ -197,14 +205,14 @@ function normalizePresenceStatus(v) {
 const CLIENT_PRESENCE_OFFLINE_MS = Math.max(60_000, Number(process.env.CLIENT_PRESENCE_OFFLINE_MS || 120_000));
 function markStaleClientsOffline() {
   try {
-    const before = new Date(Date.now() - CLIENT_PRESENCE_OFFLINE_MS).toISOString().slice(0, 19).replace('T', ' ');
+    const cutoffMs = Date.now() - CLIENT_PRESENCE_OFFLINE_MS;
+    const before = new Date(cutoffMs).toISOString().slice(0, 19).replace('T', ' ');
     const stale = db.prepare(`
       SELECT id,user_id,client_id,app_name,app_version,platform,ip,reported_ip,country,region,city,lat,lon,user_agent,online_at,last_seen_at
       FROM client_presence
       WHERE status IN ('online','heartbeat') AND last_seen_at < ?
     `).all(before);
     if (!stale.length) return;
-    const nowMs = Date.now();
     db.exec('BEGIN');
     try {
       const changed = db.prepare(`
@@ -216,7 +224,10 @@ function markStaleClientsOffline() {
         const userStmt = db.prepare('SELECT nickname,name FROM users WHERE id=?');
         for (const r of stale) {
           const u = r.user_id ? userStmt.get(r.user_id) : null;
-          const durationMs = r.online_at ? Math.max(0, nowMs - Date.parse(String(r.online_at).replace(' ', 'T') + 'Z')) : null;
+          const onlineAtMs = r.online_at ? Date.parse(String(r.online_at).replace(' ', 'T') + 'Z') : NaN;
+          // 用 last_seen_at 作为离线时刻，避免扫表延迟把时长算长。
+          const endMs = r.last_seen_at ? Date.parse(String(r.last_seen_at).replace(' ', 'T') + 'Z') : NaN;
+          const durationMs = (Number.isFinite(onlineAtMs) && Number.isFinite(endMs)) ? Math.max(0, endMs - onlineAtMs) : null;
           insertLoginLog({
             actor_role: 'user',
             user_id: r.user_id,
@@ -241,7 +252,24 @@ function markStaleClientsOffline() {
     }
   } catch (e) { console.warn('[presence] stale-mark failed', e.message); }
 }
-setInterval(markStaleClientsOffline, 60_000).unref();
+
+const LOG_RETENTION_DAYS = Math.max(7, Number(process.env.LOG_RETENTION_DAYS || 90));
+const PRESENCE_RETENTION_DAYS = Math.max(7, Number(process.env.PRESENCE_RETENTION_DAYS || 30));
+function cleanupOldLogs() {
+  try {
+    const logCutoff = `-${LOG_RETENTION_DAYS} days`;
+    const presenceCutoff = `-${PRESENCE_RETENTION_DAYS} days`;
+    const delAudit = db.prepare("DELETE FROM audit_logs WHERE created_at < datetime('now', ?)").run(logCutoff).changes;
+    const delLogin = db.prepare("DELETE FROM login_logs WHERE created_at < datetime('now', ?)").run(logCutoff).changes;
+    const delPresence = db.prepare("DELETE FROM client_presence WHERE status='offline' AND updated_at < datetime('now', ?)").run(presenceCutoff).changes;
+    if (delAudit || delLogin || delPresence) console.log('[retention] cleaned', { audit: delAudit, login: delLogin, presence: delPresence });
+  } catch (e) { console.warn('[retention] cleanup failed', e.message); }
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  setInterval(markStaleClientsOffline, 30_000).unref();
+  setInterval(cleanupOldLogs, 6 * 60 * 60_000).unref();
+  setTimeout(() => { try { cleanupOldLogs(); } catch {} }, 60_000).unref();
+}
 
 // --- geo lookup (best-effort, cached; no external dep) ---
 const geoCache = new Map(); // ip -> {country,region,city,lat,lon,ts}
@@ -314,7 +342,11 @@ function insertLoginLog(entry) {
     );
   } catch (e) { console.warn('[login_log] insert failed', e.message); }
 }
-function clientIp(req) { return (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').toString().split(',')[0].trim().slice(0, 80); }
+function clientIp(req) {
+  // With trust proxy=loopback, Express resolves req.ip from X-Forwarded-For safely.
+  const ip = (req.ip || req.socket?.remoteAddress || '').toString().trim();
+  return ip.slice(0, 80) || 'unknown';
+}
 function audit(req, action, target = '', meta = '') {
   try {
     // 外网IP：优先取真实HTTP请求的客户端IP；若传入的是精简user对象（无headers），则回退到meta里的ip
@@ -352,28 +384,54 @@ function wantSecureCookie(req) {
   if (raw === '0') return false;
   return isHttpsReq(req);
 }
+function imgCookieCandidates(role) {
+  const base = role === 'admin' ? 'pick_as' : 'pick_s';
+  return [`__Host-${base}`, base];
+}
+function appendSetCookie(res, value) {
+  const prev = res.getHeader('Set-Cookie');
+  res.setHeader('Set-Cookie', prev ? [].concat(prev, value) : value);
+}
 function issueImgSession(req, res, user) {
   if (!user || !user.id) return '';
   const role = user.role === 'admin' ? 'admin' : 'user';
-  const name = role === 'admin' ? 'pick_as' : 'pick_s';
+  const secure = wantSecureCookie(req);
+  const name = secure ? (role === 'admin' ? '__Host-pick_as' : '__Host-pick_s') : (role === 'admin' ? 'pick_as' : 'pick_s');
   const now = Date.now();
-  const cur = imgSessions.get(parseCookies(req)[name] || '');
+  const ck = parseCookies(req);
+  const curSid = imgCookieCandidates(role).map((n) => ck[n]).find(Boolean) || '';
+  const cur = imgSessions.get(curSid);
   if (cur && cur.uid === user.id && cur.role === role && cur.exp > now) return '';
   const sid = crypto.randomBytes(18).toString('base64url');
   imgSessions.set(sid, { uid: user.id, role, exp: now + IMG_SESS_TTL_MS });
-  const attrs = [`${name}=${sid}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${Math.floor(IMG_SESS_TTL_MS / 1000)}`];
-  if (wantSecureCookie(req)) attrs.push('Secure');
-  const prev = res.getHeader('Set-Cookie');
-  res.setHeader('Set-Cookie', prev ? [].concat(prev, attrs.join('; ')) : attrs.join('; '));
+  // __Host- cookie requires Secure + Path=/ and no Domain (OWASP session guidance).
+  const attrs = [`${name}=${sid}`, 'Path=/', 'HttpOnly', 'SameSite=Strict', `Max-Age=${Math.floor(IMG_SESS_TTL_MS / 1000)}`];
+  if (secure) attrs.push('Secure');
+  appendSetCookie(res, attrs.join('; '));
   return sid;
 }
 function imgSessionFor(req, uid) {
   const ck = parseCookies(req);
-  for (const sid of [ck.pick_s, ck.pick_as]) {
+  for (const sid of [ck['__Host-pick_s'], ck.pick_s, ck['__Host-pick_as'], ck.pick_as]) {
     const s = sid ? imgSessions.get(sid) : null;
     if (s && s.uid === uid && s.exp > Date.now()) return s;
   }
   return null;
+}
+function clearImgSessionsForUser(uid) {
+  for (const [sid, s] of imgSessions.entries()) {
+    if (s.uid === uid) imgSessions.delete(sid);
+  }
+}
+function clearImgSessionCookie(req, res) {
+  const ck = parseCookies(req);
+  const secure = wantSecureCookie(req);
+  for (const name of ['__Host-pick_s', 'pick_s', '__Host-pick_as', 'pick_as']) {
+    if (!ck[name]) continue;
+    const attrs = [`${name}=`, 'Path=/', 'HttpOnly', 'SameSite=Strict', 'Max-Age=0', 'Expires=Thu, 01 Jan 1970 00:00:00 GMT'];
+    if (secure || name.startsWith('__Host-')) attrs.push('Secure');
+    appendSetCookie(res, attrs.join('; '));
+  }
 }
 function imgSig(id, exp, uid) {
   return crypto.createHmac('sha256', IMG_SIGN_KEY).update(`${id}.${exp}.${uid}`).digest('base64url').slice(0, 32);
@@ -480,14 +538,16 @@ app.get('/api/img/:id', (req, res) => {
 });
 
 // 定期清理过期图片会话与闲置风控状态，避免内存堆积
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, v] of imgSessions) if (v.exp < now) imgSessions.delete(k);
-  for (const [k, v] of riskState) {
-    const idle = (!v.hits.length || v.hits[v.hits.length - 1] < now - 30 * 60_000) && v.blockedUntil < now;
-    if (idle) riskState.delete(k);
-  }
-}, 5 * 60_000).unref();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of imgSessions) if (v.exp < now) imgSessions.delete(k);
+    for (const [k, v] of riskState) {
+      const idle = (!v.hits.length || v.hits[v.hits.length - 1] < now - 30 * 60_000) && v.blockedUntil < now;
+      if (idle) riskState.delete(k);
+    }
+  }, 5 * 60_000).unref();
+}
 
 if (fs.existsSync(IMG_DIR)) {
   console.log('[img] protected route ready, dir =', IMG_DIR, '| accel =', IMG_ACCEL ? 'on' : 'off');
@@ -514,10 +574,41 @@ function rotateUserSession(userId) {
 }
 
 // --- health/meta ---
+// CSP report-only sink (no auth; body is browser-generated). Keep short + non-sensitive.
+const cspReportBuckets = new Map();
+app.post('/api/security/csp-report', (req, res) => {
+  try {
+    const ip = clientIp(req);
+    const now = Date.now();
+    const b = cspReportBuckets.get(ip) || { n: 0, resetAt: now + 60_000 };
+    if (now > b.resetAt) { b.n = 0; b.resetAt = now + 60_000; }
+    b.n += 1; cspReportBuckets.set(ip, b);
+    if (b.n <= 20) {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const report = body['csp-report'] || body;
+      const violated = cleanStr(report?.['violated-directive'] || report?.violatedDirective || report?.effectiveDirective || '', 120);
+      const blocked = cleanStr(report?.['blocked-uri'] || report?.blockedURL || report?.blockedURI || '', 300);
+      const doc = cleanStr(report?.['document-uri'] || report?.documentURL || '', 300);
+      console.warn('[csp-report]', JSON.stringify({ ip, violated, blocked, doc: doc.slice(0, 200) }));
+    }
+  } catch {}
+  res.status(204).end();
+});
+
 app.get('/api/health', (_req, res) => {
   let dbOk = true;
   try { db.prepare('SELECT 1').get(); } catch { dbOk = false; }
   res.status(dbOk ? 200 : 503).json({ ok: dbOk, status: dbOk ? 'ok' : 'degraded', now: new Date().toISOString() });
+});
+app.get('/api/ready', (_req, res) => {
+  const checks = { db: false, backupDir: false };
+  try { db.prepare('SELECT 1').get(); checks.db = true; } catch {}
+  try {
+    const d = process.env.BACKUP_DIR || path.resolve(process.cwd(), 'backups');
+    if (fs.existsSync(d)) { fs.accessSync(d, fs.constants.W_OK); checks.backupDir = true; }
+  } catch { checks.backupDir = false; }
+  const okReady = checks.db; // backup dir is best-effort (managed by timer)
+  res.status(okReady ? 200 : 503).json({ ok: okReady, status: okReady ? 'ready' : 'not_ready', checks, now: new Date().toISOString() });
 });
 app.get('/api/meta', (_req, res) => {
   const chars = db.prepare('SELECT COUNT(*) c FROM characters WHERE enabled=1').get().c;
@@ -580,6 +671,13 @@ app.get('/api/auth/me', authRequired, (req, res) => {
   ok(res, { user });
 });
 
+function revokeImgSessionsForUser(userId, role) {
+  const uid = Number(userId);
+  for (const [sid, sess] of imgSessions.entries()) {
+    if (sess?.uid === uid && sess?.role === role) imgSessions.delete(sid);
+  }
+}
+
 app.post('/api/auth/change-password', authRequired, (req, res) => {
   const oldPassword = String(req.body?.oldPassword ?? '');
   const newPassword = String(req.body?.newPassword ?? '');
@@ -587,7 +685,9 @@ app.post('/api/auth/change-password', authRequired, (req, res) => {
   if (newPassword.length < 6 || newPassword.length > 72) return bad(res, '新密码长度需为 6-72 位');
   const row = db.prepare('SELECT id, password_hash FROM users WHERE id=?').get(req.user.id);
   if (!row || !verifyPassword(oldPassword, row.password_hash)) return bad(res, '旧密码错误');
-  db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPassword(newPassword), req.user.id);
+  const nextSid = newSessionId();
+  db.prepare("UPDATE users SET password_hash=?, current_session_id=?, session_updated_at=datetime('now') WHERE id=?").run(hashPassword(newPassword), nextSid, req.user.id);
+  revokeImgSessionsForUser(req.user.id, 'user');
   audit(req, 'user.change_password', `user:${req.user.id}`);
   ok(res, { ok: true });
 });
@@ -794,20 +894,12 @@ app.post('/api/img-session', authRequired, requireActivatedUser, rateLimit({ win
 
 // 退出登录：清理图片会话 cookie，并轮换/失效服务端会话（单点登录 token 立即失效）。
 app.post('/api/auth/logout', authRequired, (req, res) => {
-  const ck = parseCookies(req);
-  const names = ['pick_s', 'pick_as'];
-  const dels = [];
-  for (const name of names) {
-    const sid = ck[name];
-    if (sid) imgSessions.delete(sid);
-    const attrs = [`${name}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
-    if (wantSecureCookie(req)) attrs.push('Secure');
-    dels.push(attrs.join('; '));
-  }
-  if (dels.length) res.setHeader('Set-Cookie', dels);
+  clearImgSessionCookie(req, res);
   if (req.user?.role === 'user') {
     db.prepare("UPDATE users SET current_session_id='', session_updated_at=datetime('now') WHERE id=?").run(req.user.id);
     revokeUserImgSessions(req.user.id);
+  } else if (req.user?.role === 'admin') {
+    revokeImgSessionsForUser(req.user.id, 'admin');
   }
   ok(res, { ok: true });
 });
@@ -875,16 +967,23 @@ async function upsertClientPresence(req, event) {
   const gLat = Number.isFinite(Number(geo?.lat)) ? Number(geo.lat) : null;
   const gLon = Number.isFinite(Number(geo?.lon)) ? Number(geo.lon) : null;
 
+  const prevStatus = existing?.status || null;
+  let transition = event;
   if (existing) {
     if (status === 'offline') {
+      // 重复 offline 幂等：保留首次 offline_at；不重复记离线日志。
       db.prepare(`
         UPDATE client_presence
-        SET app_name=?, app_version=?, platform=?, status='offline', ip=?, reported_ip=?, user_agent=?, detail=?, country=?, region=?, city=?, lat=?, lon=?, geo_updated_at=CASE WHEN ? IS NOT NULL THEN ${nowExpr} ELSE geo_updated_at END, offline_at=${nowExpr}, last_seen_at=${nowExpr}, updated_at=${nowExpr}
+        SET app_name=?, app_version=?, platform=?, status='offline', ip=?, reported_ip=?, user_agent=?, detail=?, country=?, region=?, city=?, lat=?, lon=?, geo_updated_at=CASE WHEN ? IS NOT NULL THEN ${nowExpr} ELSE geo_updated_at END, offline_at=COALESCE(offline_at, ${nowExpr}), last_seen_at=${nowExpr}, updated_at=${nowExpr}
         WHERE id=?
       `).run(finalName, finalVersion, finalPlatform, ip, finalReportedIp, ua, finalDetail, gCountry, gRegion, gCity, gLat, gLon, gLat, existing.id);
+      if (prevStatus === 'offline') transition = 'offline_repeat';
     } else {
-      // 真正上线重置本次会话起点；心跳保留原 online_at，避免时长被心跳刷新。
-      const onlineAtExpr = event === 'online' || !existing.online_at ? nowExpr : 'online_at';
+      // 真正上线重置本次会话起点；心跳保留原 online_at。
+      // 心跳把 stale/offline 行“复活”时视为新上线：重置 online_at 并记 client_online。
+      const revive = event === 'heartbeat' && prevStatus !== 'online';
+      const onlineAtExpr = (event === 'online' || revive || !existing.online_at) ? nowExpr : 'online_at';
+      if (revive) transition = 'online';
       db.prepare(`
         UPDATE client_presence
         SET app_name=?, app_version=?, platform=?, status='online', ip=?, reported_ip=?, user_agent=?, detail=?, country=?, region=?, city=?, lat=?, lon=?, geo_updated_at=CASE WHEN ? IS NOT NULL THEN ${nowExpr} ELSE geo_updated_at END, online_at=${onlineAtExpr}, offline_at=NULL, last_seen_at=${nowExpr}, updated_at=${nowExpr}
@@ -896,6 +995,7 @@ async function upsertClientPresence(req, event) {
       INSERT INTO client_presence(user_id,client_id,app_name,app_version,platform,status,ip,reported_ip,user_agent,detail,country,region,city,lat,lon,geo_updated_at,online_at,offline_at,last_seen_at,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ${gLat != null ? nowExpr : "''"}, ${status === 'offline' ? 'NULL' : nowExpr}, ${status === 'offline' ? nowExpr : 'NULL'}, ${nowExpr}, ${nowExpr}, ${nowExpr})
     `).run(req.user.id, clientId, finalName, finalVersion, finalPlatform, status, ip, finalReportedIp, ua, finalDetail, gCountry, gRegion, gCity, gLat, gLon);
+    transition = status === 'offline' ? 'offline' : 'online';
   }
 
   const row = db.prepare(`
@@ -903,23 +1003,29 @@ async function upsertClientPresence(req, event) {
     FROM client_presence WHERE user_id=? AND client_id=?
   `).get(req.user.id, clientId);
 
-  audit(req, event === 'offline' ? 'client.offline' : (event === 'heartbeat' ? 'client.heartbeat' : 'client.online'), `client:${clientId}`, {
-    client_id: clientId,
-    app_name: finalName,
-    app_version: finalVersion,
-    platform: finalPlatform,
-    ip,
-    reported_ip: finalReportedIp,
-    country: gCountry, region: gRegion, city: gCity,
-    event,
-  });
+  // 避免心跳刷屏审计日志：仅 online/offline 或状态转换（如 heartbeat 复活）记录。
+  const shouldAudit = event !== 'heartbeat' || transition === 'online';
+  if (shouldAudit) {
+    audit(req, transition === 'offline' || transition === 'offline_repeat' ? 'client.offline' : 'client.online', `client:${clientId}`, {
+      client_id: clientId,
+      app_name: finalName,
+      app_version: finalVersion,
+      platform: finalPlatform,
+      ip,
+      reported_ip: finalReportedIp,
+      country: gCountry, region: gRegion, city: gCity,
+      event,
+      transition,
+    });
+  }
 
   // 登录日志：上线/下线记录；心跳仅更新 presence，不刷屏。
-  // 只有从在线状态转为离线时才记一次下线（避免重复 offline 或超时后补报产生重复流水）。
-  const shouldLogOffline = event === 'offline' && existing && existing.status !== 'offline';
-  if (event === 'online' || shouldLogOffline) {
+  // heartbeat 复活离线/stale 会话时按 online 记一次（新会话）。
+  const shouldLogOnline = transition === 'online' && (event === 'online' || (event === 'heartbeat' && prevStatus !== 'online') || !existing);
+  const shouldLogOffline = transition === 'offline' && prevStatus !== 'offline';
+  if (shouldLogOnline || shouldLogOffline) {
     const u = db.prepare('SELECT nickname,name FROM users WHERE id=?').get(req.user.id);
-    const durationMs = (shouldLogOffline && existing.online_at)
+    const durationMs = (shouldLogOffline && existing?.online_at)
       ? Math.max(0, Date.now() - Date.parse(String(existing.online_at).replace(' ', 'T') + 'Z'))
       : null;
     insertLoginLog({
@@ -934,7 +1040,7 @@ async function upsertClientPresence(req, event) {
       reported_ip: finalReportedIp,
       country: gCountry, region: gRegion, city: gCity, lat: gLat, lon: gLon,
       user_agent: ua,
-      event: event === 'online' ? 'client_online' : 'client_offline',
+      event: shouldLogOffline ? 'client_offline' : 'client_online',
       duration_ms: durationMs,
     });
   }
@@ -1102,6 +1208,7 @@ app.post('/api/admin/change-password', adminRequired, (req, res) => {
   const row = db.prepare('SELECT * FROM admins WHERE id=?').get(req.user.id);
   if (!row || !verifyPassword(oldPassword, row.password_hash)) return bad(res, '旧密码错误');
   db.prepare('UPDATE admins SET password_hash=? WHERE id=?').run(hashPassword(newPassword), req.user.id);
+  revokeImgSessionsForUser(req.user.id, 'admin');
   audit(req, 'admin.change_password', `admin:${req.user.id}`);
   ok(res, { ok: true });
 });
@@ -1863,7 +1970,12 @@ app.get('/api/admin/export.csv', adminRequired, (req, res) => {
   const header = isFull
     ? ['id','created_at','duration_ms','user_id','name','nickname','age','age_group','user_type','char','style','author','dynasty','source_title','file_name']
     : ['id','created_at','duration_ms','user_id','nickname_masked','age_group','user_type','char','style','author','dynasty','source_title','file_name'];
-  const esc = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  // 防 CSV/Excel 公式注入：首字符为 = + - @ \t \r 时加前缀单引号
+  const safeCell = (v) => {
+    const s = String(v ?? '');
+    return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+  };
+  const esc = v => '"' + safeCell(v).replace(/"/g, '""') + '"';
   const line = (r) => isFull
     ? [r.id,r.created_at,r.duration_ms,r.user_id,r.name,r.nickname,r.age,r.age_group,r.user_type,r.char,r.style,r.author,r.dynasty,r.source_title,r.file_name]
     : [r.id,r.created_at,r.duration_ms,r.user_id,mask(r.nickname),r.age_group,r.user_type,r.char,r.style,r.author,r.dynasty,r.source_title,r.file_name];
@@ -1881,23 +1993,16 @@ function normalizePlatform(v) {
   if (['all','win32','windows','darwin','macos','linux','android','ios','web'].includes(p)) return p;
   return p.replace(/[^a-z0-9._-]/g,'').slice(0,30) || 'all';
 }
-function cmpVersion(a,b){
-  const pa = String(a||'').trim().split(/[.+-]/).map(x=>/^\d+$/.test(x)?Number(x):x);
-  const pb = String(b||'').trim().split(/[.+-]/).map(x=>/^\d+$/.test(x)?Number(x):x);
-  const n=Math.max(pa.length,pb.length);
-  for(let i=0;i<n;i++){
-    const va=pa[i]??0, vb=pb[i]??0;
-    if(typeof va==='number' && typeof vb==='number'){ if(va!==vb) return va>vb?1:-1; continue; }
-    const sa=String(va), sb=String(vb); if(sa!==sb) return sa>sb?1:-1;
-  }
-  return 0;
-}
-function pickLatestRelease(appName, platform){
+function cmpVersion(a,b){ return cmpVersionSemver(a,b); }
+function pickLatestRelease(appName, platform, currentVersion=''){
   const plats=[normalizePlatform(platform),'all'].filter((v,i,a)=>a.indexOf(v)===i);
-  const rows = db.prepare(`SELECT * FROM client_releases WHERE enabled=1 AND app_name=? AND platform IN (${plats.map(()=>'?').join(',')}) ORDER BY id DESC LIMIT 100`).all(cleanStr(appName,80), ...plats);
+  const rows = db.prepare(`SELECT * FROM client_releases WHERE enabled=1 AND app_name=? AND platform IN (${plats.map(()=>'?').join(',')}) ORDER BY id DESC`).all(cleanStr(appName,80), ...plats);
   if (!rows.length) return null;
-  rows.sort((x,y)=> cmpVersion(y.version,x.version) || (y.id-x.id));
-  return rows[0];
+  const stableOnly = !isPrerelease(currentVersion);
+  const candidates = rows.filter((r) => !stableOnly || !isPrerelease(r.version));
+  const pool = candidates.length ? candidates : rows;
+  pool.sort((x,y)=> cmpVersion(x.version,y.version) || String(x.created_at||'').localeCompare(String(y.created_at||'')) || (x.id-y.id));
+  return pool[pool.length - 1] || null;
 }
 
 // --- client version update (desktop/client) ---
@@ -1905,7 +2010,7 @@ app.get('/api/client/version/latest', authRequired, (req, res) => {
   const appName = cleanStr(req.query.app_name || req.query.appName || 'XuanziDesktop', 80);
   const platform = normalizePlatform(req.query.platform || req.query.os || 'all');
   const current = cleanStr(req.query.current || req.query.version || req.query.app_version || '', 40);
-  const latest = pickLatestRelease(appName, platform);
+  const latest = pickLatestRelease(appName, platform, current);
   if (!latest) return ok(res, { ok:true, updateAvailable:false, current, latest:null });
   const updateAvailable = current ? cmpVersion(latest.version, current) > 0 : true;
   ok(res, {
@@ -1942,7 +2047,7 @@ app.post('/api/client/feedback', authRequired, rateLimit({ windowMs: 60_000, max
     INSERT INTO client_feedback(user_id,client_id,app_name,app_version,platform,type,title,content,contact,status,admin_note,created_at,updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,'open','',datetime('now'),datetime('now'))
   `).run(req.user.id, clientId, appName, appVersion, platform, type, title, content, contact);
-  const row = db.prepare('SELECT * FROM client_feedback WHERE id=?').get(info.lastInsertRowid);
+  const row = db.prepare('SELECT id,client_id,app_name,app_version,platform,type,title,content,contact,status,created_at,updated_at FROM client_feedback WHERE id=?').get(info.lastInsertRowid);
   audit(req, 'client.feedback', `feedback:${info.lastInsertRowid}`, { app_name: appName, app_version: appVersion, type });
   ok(res, { ok:true, item: row });
 });
@@ -1951,7 +2056,7 @@ app.get('/api/client/feedback', authRequired, (req, res) => {
   const page = asInt(req.query.page, 1, 1, 100000);
   const pageSize = asInt(req.query.pageSize, 20, 1, 100);
   const total = db.prepare('SELECT COUNT(*) c FROM client_feedback WHERE user_id=?').get(req.user.id).c;
-  const items = db.prepare(`SELECT id,client_id,app_name,app_version,platform,type,title,content,contact,status,admin_note,created_at,updated_at FROM client_feedback WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?`).all(req.user.id, pageSize, (page-1)*pageSize);
+  const items = db.prepare(`SELECT id,client_id,app_name,app_version,platform,type,title,content,contact,status,created_at,updated_at FROM client_feedback WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?`).all(req.user.id, pageSize, (page-1)*pageSize);
   ok(res, { items, total, page, pageSize });
 });
 app.get('/api/admin/login-logs', adminRequired, (req, res) => {
@@ -2007,6 +2112,7 @@ app.post('/api/admin/client-releases', adminRequired, (req, res) => {
   const forceUpdate = body.force_update || body.forceUpdate ? 1 : 0;
   const enabled = body.enabled === false || body.enabled === 0 ? 0 : 1;
   if (!version) return bad(res, '请填写版本号');
+  if (!normalizeVersion(version)) return bad(res, '版本号格式无效，请使用 SemVer（如 1.2.3 或 1.2.3-beta.1）');
   if (!downloadUrl) return bad(res, '请填写下载地址');
   let parsedUrl;
   try { parsedUrl = new URL(downloadUrl); } catch { return bad(res, '下载地址格式无效，请使用 https:// 开头的完整链接'); }
@@ -2118,7 +2224,11 @@ if (fs.existsSync(WEB_DIST)) {
   console.log('[web] serving dist from', WEB_DIST);
 }
 
-app.listen(PORT, () => {
-  console.log(`pick-platform server listening on http://localhost:${PORT}`);
-  console.log(`images: ${IMG_DIR}`);
-});
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+export function createServer() { return app; }
+if (isDirectRun) {
+  app.listen(PORT, () => {
+    console.log(`pick-platform server listening on http://localhost:${PORT}`);
+    console.log(`images: ${IMG_DIR}`);
+  });
+}

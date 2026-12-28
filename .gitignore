@@ -16,3 +16,15 @@ images/
 reference/
 *.log
 server/src/index_part1.txt
+# local backups / old build artifacts (do not commit)
+*.bak
+*.bak-*
+*.bak_*
+server/.env.bak*
+web/dist-old-*/
+web/dist.bak-*/
+server/src.bak-*/
+server/tests.bak-*/
+web/src.bak-*/
+web/tests.bak-*/
+server/backups/
