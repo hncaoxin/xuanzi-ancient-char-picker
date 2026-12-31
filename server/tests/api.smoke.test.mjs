@@ -6,6 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 function freePort() {
@@ -29,7 +30,7 @@ async function waitForHealth(base, child) {
   throw new Error('health timeout');
 }
 
-async function startServer() {
+async function startServer(opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pick-api-'));
   const dbPath = path.join(dir, 'app.db');
   const port = await freePort();
@@ -39,9 +40,12 @@ async function startServer() {
     DB_PATH: dbPath,
     IMG_DIR: path.join(dir, 'images'),
     JWT_SECRET: 'test-secret-1234567890',
+    IMG_SIGN_KEY: 'test-img-sign-key',
     ADMIN_NICKNAME: 'admin',
     ADMIN_PASSWORD: 'admin123456',
     WEB_DIST: path.join(dir, 'no-web'),
+    MAP_TILES_DIR: path.join(dir, 'map-tiles'),
+    ...opts.env,
   };
   fs.mkdirSync(env.IMG_DIR, { recursive: true });
   const child = spawn(process.execPath, ['src/index.js'], {
@@ -72,18 +76,23 @@ async function stopServer(s) {
   fs.rmSync(s.dir, { recursive: true, force: true });
 }
 
-async function json(method, url, body, token) {
+async function json(method, url, body, token, extraHeaders = {}) {
   const r = await fetch(url, {
     method,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...extraHeaders,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: 'manual',
   });
   const text = await r.text();
   let data; try { data = JSON.parse(text); } catch { data = text; }
-  return { status: r.status, data };
+  return { status: r.status, data, headers: r.headers };
+}
+function imgSig(id, exp, uid, key) {
+  return crypto.createHmac('sha256', key).update(`${id}.${exp}.${uid}`).digest('base64url').slice(0, 32);
 }
 
 test('API smoke: auth/session/version/feedback/presence hardening', async (t) => {
@@ -229,4 +238,103 @@ test('API smoke: auth/session/version/feedback/presence hardening', async (t) =>
   assert.match(csvText, /"'-author/);
   assert.match(csvText, /"'@dyn/);
   assert.match(csvText, /"'\tTitle/);
+});
+
+test('API smoke: activation gate, admin auth mutations, secure logout and tile 404', async (t) => {
+  const s = await startServer();
+  t.after(() => stopServer(s));
+  const https = { 'X-Forwarded-Proto': 'https' };
+
+  const reg = await json('POST', `${s.base}/api/auth/register`, {
+    name: '门禁用户', nickname: 'gate_user', password: 'pass123456', age: 20, user_type: '普通观众/无书法训练'
+  }, undefined, https);
+  assert.equal(reg.status, 200);
+  const userId = reg.data.user.id;
+  const token1 = reg.data.token;
+
+  // 1) 未激活用户：仅 5 类桌面端接口被门禁，任务与 presence 保持可用
+  const gated = [
+    ['GET', '/api/repair-library'],
+    ['GET', '/api/repair-library/1/file'],
+    ['GET', '/api/good-library'],
+    ['POST', '/api/good-library', { image_ids: [1] }],
+    ['POST', '/api/img-session'],
+    ['POST', '/api/auth/img-session'],
+  ];
+  for (const [method, url, body] of gated) {
+    const r = await json(method, `${s.base}${url}`, body, token1);
+    assert.equal(r.status, 403, `${method} ${url}`);
+    assert.equal(r.data.code, 'ACCOUNT_NOT_ACTIVATED', `${method} ${url}`);
+  }
+  assert.equal((await json('GET', `${s.base}/api/task/next`, undefined, token1)).status, 200);
+  assert.equal((await json('GET', `${s.base}/api/client/presence`, undefined, token1)).status, 200);
+  assert.equal((await json('POST', `${s.base}/api/client/online`, { client_id: 'gate-dev1', app_name: 'PickClient', app_version: '1.0.0' }, token1)).status, 200);
+
+  // 2) 管理端 HTTPS __Host-pick_as 会话：登出必须撤销服务端会话并清理 cookie
+  const adminLogin = await json('POST', `${s.base}/api/admin/login`, { username: 'admin', password: 'admin123456' }, undefined, https);
+  assert.equal(adminLogin.status, 200);
+  const adminToken = adminLogin.data.token;
+  const adminCookies = adminLogin.headers.getSetCookie();
+  const hostAdmin = adminCookies.find(c => c.startsWith('__Host-pick_as='));
+  assert.ok(hostAdmin, 'HTTPS admin login must issue __Host-pick_as');
+  assert.match(hostAdmin, /Secure/);
+  assert.match(hostAdmin, /SameSite=Strict/);
+  const adminSid = hostAdmin.split(';')[0].split('=')[1];
+  const exp = Math.floor(Date.now() / 1000) + 300;
+  const signedImg = `/api/img/1?exp=${exp}&u=1&s=${imgSig(1, exp, 1, 'test-img-sign-key')}`;
+  const beforeLogout = await fetch(`${s.base}${signedImg}`, { headers: { Cookie: `__Host-pick_as=${adminSid}` } });
+  assert.notEqual(beforeLogout.status, 403, 'valid admin img session should pass session check');
+  const adminLogout = await json('POST', `${s.base}/api/admin/logout`, undefined, adminToken, {
+    ...https, Cookie: `__Host-pick_as=${adminSid}`,
+  });
+  assert.equal(adminLogout.status, 200);
+  const cleared = adminLogout.headers.getSetCookie().find(c => c.startsWith('__Host-pick_as='));
+  assert.ok(cleared && /Max-Age=0/.test(cleared) && /Secure/.test(cleared) && /SameSite=Strict/.test(cleared));
+  const afterLogout = await fetch(`${s.base}${signedImg}`, { headers: { Cookie: `__Host-pick_as=${adminSid}` } });
+  assert.equal(afterLogout.status, 403, 'revoked admin img session must be rejected');
+
+  // 3) 管理端激活后桌面端接口放行，单点登录旧会话失效
+  const act = await json('POST', `${s.base}/api/admin/users/${userId}/activate`, { note: 'test' }, adminToken);
+  assert.equal(act.status, 200);
+  assert.equal(act.data.activated, true);
+  assert.equal((await json('GET', `${s.base}/api/good-library`, undefined, token1)).status, 200);
+  assert.equal((await json('POST', `${s.base}/api/img-session`, undefined, token1)).status, 200);
+
+  const login2 = await json('POST', `${s.base}/api/auth/login`, { nickname: 'gate_user', password: 'pass123456' });
+  assert.equal(login2.status, 200);
+  const token2 = login2.data.token;
+  const replaced = await json('GET', `${s.base}/api/auth/me`, undefined, token1);
+  assert.equal(replaced.status, 401);
+  assert.equal(replaced.data.code, 'SESSION_REPLACED');
+
+  // 4) disabled 优先于激活；管理端重置密码同时失效会话
+  const disabled = await json('POST', `${s.base}/api/admin/users/${userId}/toggle-disabled`, undefined, adminToken);
+  assert.equal(disabled.status, 200);
+  assert.equal(disabled.data.disabled, true);
+  const gatedDisabled = await json('GET', `${s.base}/api/good-library`, undefined, token2);
+  assert.equal(gatedDisabled.status, 403);
+  assert.equal(gatedDisabled.data.code, 'ACCOUNT_DISABLED');
+  assert.equal((await json('POST', `${s.base}/api/admin/users/${userId}/toggle-disabled`, undefined, adminToken)).data.disabled, false);
+
+  const reset = await json('POST', `${s.base}/api/admin/users/${userId}/reset-password`, { newPassword: 'newpass123' }, adminToken);
+  assert.equal(reset.status, 200);
+  const afterReset = await json('GET', `${s.base}/api/auth/me`, undefined, token2);
+  assert.equal(afterReset.status, 401);
+  assert.equal(afterReset.data.code, 'SESSION_REPLACED');
+
+  // 5) 存在 presence / feedback 外键关联的用户仍可删除
+  const db = new DatabaseSync(s.dbPath);
+  db.prepare("INSERT INTO client_feedback(user_id,type,title,content) VALUES (?,?,?,?)").run(userId, 'feedback', 't', 'c');
+  db.close();
+  const del = await json('DELETE', `${s.base}/api/admin/users/${userId}`, undefined, adminToken);
+  assert.equal(del.status, 200);
+
+});
+
+test('API smoke: missing map tiles return 404 instead of SPA fallback', async (t) => {
+  const s = await startServer();
+  t.after(() => stopServer(s));
+  const tile = await fetch(`${s.base}/map-tiles/amap/11/1685/776.png`, { redirect: 'manual' });
+  assert.equal(tile.status, 404);
+  assert.doesNotMatch(await tile.text(), /古字真迹审美调研平台/);
 });

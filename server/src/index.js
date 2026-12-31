@@ -89,7 +89,7 @@ app.use((req, res, next) => {
 const buckets = new Map();
 function rateLimit({ windowMs, max, key = 'global' }) {
   return (req, res, next) => {
-    const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').toString().split(',')[0].trim();
+    const ip = clientIp(req);
     const k = `${key}:${ip}`;
     const now = Date.now();
     let b = buckets.get(k);
@@ -412,6 +412,8 @@ function issueImgSession(req, res, user) {
 }
 function imgSessionFor(req, uid) {
   const ck = parseCookies(req);
+  // 签名 URL 只含 uid（不含 role），管理端预览也用 admin uid 签名，因此此处按 uid 校验；
+  // 跨角色混淆需在签名协议中引入 role 才能彻底消除（兼容性变更，留待后续）。
   for (const sid of [ck['__Host-pick_s'], ck.pick_s, ck['__Host-pick_as'], ck.pick_as]) {
     const s = sid ? imgSessions.get(sid) : null;
     if (s && s.uid === uid && s.exp > Date.now()) return s;
@@ -1191,11 +1193,8 @@ app.post('/api/admin/img-session', adminRequired, rateLimit({ windowMs: 60_000, 
 
 // 管理端登出：撤销图片会话 cookie（管理员 JWT 不纳入单点登录，仅本地清除）。
 app.post('/api/admin/logout', adminRequired, (req, res) => {
-  const sid = parseCookies(req).pick_as;
-  if (sid) imgSessions.delete(sid);
-  const attrs = ['pick_as=', 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
-  if (wantSecureCookie(req)) attrs.push('Secure');
-  res.setHeader('Set-Cookie', attrs.join('; '));
+  clearImgSessionCookie(req, res);
+  revokeImgSessionsForUser(req.user.id, 'admin');
   audit(req, 'admin.logout', `admin:${req.user.id}`);
   ok(res, { ok: true });
 });
@@ -1576,7 +1575,8 @@ app.post('/api/admin/users/:id/reset-password', adminRequired, (req, res) => {
   if (newPassword.length < 6 || newPassword.length > 72) return bad(res, '新密码长度需为 6-72 位');
   const row = db.prepare('SELECT id,nickname FROM users WHERE id=?').get(id);
   if (!row) return bad(res, '用户不存在', 404);
-  db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPassword(newPassword), id);
+  db.prepare("UPDATE users SET password_hash=?, current_session_id='', session_updated_at=datetime('now') WHERE id=?").run(hashPassword(newPassword), id);
+  revokeUserImgSessions(id);
   audit(req, 'admin.reset_user_password', `user:${id}`, { nickname: row.nickname });
   ok(res, { ok: true });
 });
@@ -1616,9 +1616,12 @@ app.delete('/api/admin/users/:id', adminRequired, (req, res) => {
   try {
     db.prepare('DELETE FROM selections WHERE user_id=?').run(id);
     db.prepare('DELETE FROM progress WHERE user_id=?').run(id);
+    db.prepare('DELETE FROM client_presence WHERE user_id=?').run(id);
+    db.prepare('DELETE FROM client_feedback WHERE user_id=?').run(id);
     db.prepare('DELETE FROM users WHERE id=?').run(id);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
+  revokeUserImgSessions(id);
   audit(req, 'admin.delete_user', `user:${id}`, { nickname: row.nickname });
   ok(res, { ok: true });
 });
@@ -2216,8 +2219,9 @@ if (fs.existsSync(WEB_DIST)) {
     }
   }));
   app.get('/{*splat}', (req, res, next) => {
-    // /images/* 已下线，保留 next() 让历史链接得到 404（而不是回落成 index.html 的 200）
-    if (req.path.startsWith('/api') || req.path.startsWith('/images')) return next();
+    // /images/* 已下线，/map-tiles/* 与 /assets/* 是资源路径：保留 next() 让缺失资源返回 404
+    //（而不是回落成 index.html 的 200，避免损坏瓦片被缓存成 HTML）
+    if (['/api', '/images', '/map-tiles', '/assets'].some(p => req.path.startsWith(p))) return next();
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.sendFile(path.join(WEB_DIST, 'index.html'));
   });

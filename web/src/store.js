@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { api, setToken, loadToken, clientPresence } from './api'
+import { api, setToken, loadToken, clientPresence } from './api.js'
 
 export const useAuth = defineStore('auth', {
   state: () => ({ user: null, token: loadToken(), ready: false }),
@@ -24,11 +24,11 @@ export const useAuth = defineStore('auth', {
       clientPresence.start()
     },
     async logout() {
-      // best-effort: invalidate server-side session (single-login) + report offline.
+      // best-effort: report offline BEFORE invalidating the session (otherwise the old token is rejected).
+      try { await clientPresence.offline() } catch {}
       try {
         if (this.token) await api.post('/api/auth/logout')
       } catch { /* ignore - local logout still proceeds */ }
-      try { await clientPresence.offline() } catch {}
       this.user = null; this.token = null; setToken(null)
     }
   }

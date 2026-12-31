@@ -493,7 +493,7 @@ function closeLogout() {
 async function confirmLogout() {
   await flushSave()
   closeLogout()
-  auth.logout()
+  await auth.logout()
   router.push('/login')
 }
 

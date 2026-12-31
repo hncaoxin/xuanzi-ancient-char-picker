@@ -37,6 +37,7 @@ services:
     volumes:
       - ../web/dist:/usr/share/nginx/html:ro
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./security-headers.conf:/etc/nginx/conf.d/pick-security-headers.conf:ro
       - ../../app/cache/img:/usr/share/nginx/html/images:ro
     depends_on:
       - api
