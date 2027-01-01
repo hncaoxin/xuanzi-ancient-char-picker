@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>设计稿 · 总览一屏统览</title>
+<style>
+  :root{
+    --bg:#F6F5F2; --surface:#FFFFFF; --surface-2:#FAF9F6; --surface-3:#F2EFE8;
+    --ink:#1D1B18; --ink-2:#6B665D; --ink-3:#756E62;
+    --line:#E5E0D7; --line-strong:#CEC7BA;
+    --accent:#A33A26; --accent-deep:#8C2F1D; --accent-soft:#F4E8E3;
+    --ok:#3E6B4F; --ok-soft:#EDF3EE;
+    --ov-paper:#FDFDFB; --ov-ink:#1A211F; --ov-ink-2:#56605C; --ov-ink-3:#848E89;
+    --ov-line:#DDE1DC; --ov-seal:#A83628; --ov-online:#197A62; --ov-warn:#B07A1F;
+    --serif:"Noto Serif SC","Songti SC","SimSun",serif;
+    --sans:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{height:100dvh;overflow:hidden;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+  h1,h2,h3,p,ul,dl,dd,dt{margin:0}
+  ul{padding:0;list-style:none}
+
+  /* ---------- shell ---------- */
+  .shell{display:grid;grid-template-columns:256px minmax(0,1fr);height:100dvh}
+  .rail{background:#FCFCFA;border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+  .rail-head{padding:16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}
+  .brand{display:flex;align-items:center;gap:10px}
+  .brand-mark{width:36px;height:36px;display:grid;place-items:center;background:var(--accent);color:#fff;font-family:var(--serif);font-size:18px;border-radius:8px}
+  .brand-name{display:block;font-family:var(--serif);font-size:15px;font-weight:600;letter-spacing:.04em;line-height:1.2}
+  .brand-sub{display:block;font-size:9.5px;letter-spacing:.18em;color:var(--ink-3)}
+  .rail-nav{flex:1;min-height:0;overflow:auto;padding:12px 8px}
+  .group-label{padding:8px 8px 6px;font-size:11px;letter-spacing:.08em;color:var(--ink-3);display:flex;justify-content:space-between;align-items:center}
+  .group-label i{font-style:normal;font-size:10px;opacity:.7}
+  .nav-item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:8px 10px;border-radius:8px;color:var(--ink-2);font-size:13px;position:relative}
+  .nav-item .ico{width:18px;height:18px;flex:none;display:grid;place-items:center;font-size:13px;opacity:.7}
+  .nav-item .count{margin-left:auto;font-size:10.5px;min-width:22px;text-align:center;padding:1px 5px;border-radius:999px;background:var(--surface-3);color:var(--ink-3);font-variant-numeric:tabular-nums}
+  .nav-item.sub{padding-left:30px;font-size:12.5px}
+  .nav-item.is-active{background:var(--accent-soft);color:var(--accent-deep);font-weight:600}
+  .nav-item.is-active::before{content:"";position:absolute;left:-8px;top:8px;bottom:8px;width:3px;border-radius:0 2px 2px 0;background:var(--accent)}
+  .nav-item.is-active .count{background:var(--accent-deep);color:#fff}
+  .rail-foot{border-top:1px solid var(--line);padding:12px;display:flex;align-items:center;gap:8px}
+  .avatar{width:30px;height:30px;border-radius:50%;background:var(--surface-3);display:grid;place-items:center;font-size:12px;color:var(--ink-2);font-weight:600}
+  .rail-foot b{display:block;font-size:12px;line-height:1.2}
+  .rail-foot span{display:block;font-size:10.5px;color:var(--ink-3)}
+
+  .main{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--bg)}
+  .content{width:100%;max-width:1440px;margin:0 auto;padding:14px 24px;flex:1;min-height:0;display:flex;flex-direction:column}
+
+  /* ---------- overview one-screen grid ---------- */
+  .ov{flex:1;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;gap:12px}
+  .ov-head{display:flex;align-items:center;justify-content:space-between;gap:16px;height:44px}
+  .ov-title{font-family:var(--serif);font-size:20px;font-weight:600;letter-spacing:.02em;line-height:1.2;color:var(--ink);display:flex;align-items:baseline;gap:12px}
+  .ov-desc{font-family:var(--sans);font-size:12px;font-weight:400;color:var(--ov-ink-3);letter-spacing:0}
+  .ov-head-actions{display:flex;align-items:center;gap:14px;font-size:12px;color:var(--ov-ink-3);flex:none}
+  .ov-sync{display:inline-flex;align-items:center;gap:7px}
+  .ov-sync i{display:block;width:7px;height:7px;border-radius:50%;background:var(--ov-online);box-shadow:0 0 0 3px rgba(25,122,98,.14)}
+  .ov-updated{font-variant-numeric:tabular-nums;color:var(--ink-2)}
+  .ov-btn-line{font-size:12px;color:var(--ink-2);padding:0 0 2px;border-bottom:1px solid var(--line-strong)}
+  .ov-btn-line:hover{color:var(--accent);border-bottom-color:var(--accent)}
+  .ov-btn-more{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border:1px solid var(--line-strong);border-radius:6px;color:var(--ink-2);font-size:12px;background:var(--surface)}
+  .ov-btn-more:hover{border-color:var(--accent);color:var(--accent)}
+
+  /* KPI band */
+  .ov-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+  .ov-kpis > li{min-width:0;display:flex}
+  .ov-kpi{background:var(--ov-paper);border:1px solid var(--ov-line);border-radius:10px;padding:11px 14px 10px;min-width:0;display:flex;flex-direction:column;gap:2px;text-align:left;height:96px;position:relative;overflow:hidden;width:100%}
+  .ov-kpi:hover{border-color:var(--line-strong)}
+  .ov-kpi .k-label{font-size:12px;color:var(--ov-ink-3);letter-spacing:.02em;display:flex;align-items:center;gap:6px}
+  .ov-kpi .k-value{font-family:var(--serif);font-size:clamp(24px,2.3vw,30px);font-weight:600;line-height:1.1;letter-spacing:-.01em;font-variant-numeric:tabular-nums;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ov-kpi .k-value small{font-family:var(--sans);font-size:12px;font-weight:400;color:var(--ov-ink-3);letter-spacing:0;margin-left:5px}
+  .ov-kpi .k-sub{font-size:11.5px;color:var(--ov-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:auto}
+  .ov-kpi .k-sub .warn{color:var(--ov-seal);font-weight:600}
+  .ov-kpi .k-sub .dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--ov-seal);vertical-align:middle;margin-right:4px}
+  .ov-kpi--dark{background:var(--ov-ink);border-color:var(--ov-ink);color:#F2F4F1}
+  .ov-kpi--dark .k-label{color:rgba(242,244,241,.66)}
+  .ov-kpi--dark .k-value{color:#F5F7F4}
+  .ov-kpi--dark .k-value small{color:rgba(242,244,241,.62)}
+  .ov-kpi--dark .k-sub{color:rgba(242,244,241,.62)}
+  .kbar{height:4px;background:rgba(255,255,255,.14);overflow:hidden;margin:4px 0 3px}
+  .kbar i{display:block;height:100%;width:60%;background:#3FB894}
+
+  /* main zone */
+  .ov-main{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(320px,1fr);gap:12px;min-height:0}
+  .card{background:var(--ov-paper);border:1px solid var(--ov-line);border-radius:10px;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+  .card-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:11px 14px 9px;flex:none}
+  .card-head h3{font-size:13.5px;font-weight:600;letter-spacing:.01em;color:var(--ink)}
+  .card-head .note{font-size:11.5px;color:var(--ov-ink-3)}
+  .card-head .link{font-size:12px;color:var(--ink-2)}
+  .card-head .link:hover{color:var(--accent)}
+
+  .ov-map{padding-bottom:8px}
+  .map-wrap{position:relative;flex:1;min-height:0;margin:0 14px;border:1px solid var(--ov-line);border-radius:6px;overflow:hidden;background:#EEF3F7}
+  .map-canvas{position:absolute;inset:0}
+  .map-canvas svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .map-tabs{position:absolute;top:10px;right:10px;display:flex;border:1px solid rgba(26,33,31,.16);background:rgba(253,253,251,.96);z-index:2}
+  .map-tabs button{border-right:1px solid rgba(26,33,31,.14);padding:6px 11px;font-size:11.5px;color:#56605C;white-space:nowrap}
+  .map-tabs button:last-child{border-right:0}
+  .map-tabs button b{font-weight:600;margin-left:4px;color:#1A211F;font-variant-numeric:tabular-nums}
+  .map-tabs button.on{background:#1A211F;color:#FDFDFB}
+  .map-tabs button.on b{color:#FDFDFB}
+  .mdot{position:absolute;width:12px;height:12px;border-radius:50%;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.25);transform:translate(-50%,-50%)}
+  .mdot.on{background:var(--ov-online)}
+  .mdot.off{background:#9A9384}
+  .map-legend{display:flex;align-items:center;gap:16px;margin:8px 14px 0;padding-top:8px;border-top:1px solid var(--ov-line);font-size:11.5px;color:var(--ov-ink-2);flex:none}
+  .map-legend .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:middle}
+  .map-legend .dot.on{background:var(--ov-online)}
+  .map-legend .dot.off{background:#9A9384}
+  .map-legend .meta{margin-left:auto;color:var(--ov-ink-3)}
+
+  /* login logs panel */
+  .ov-log .card-head{border-bottom:1px solid var(--ov-line)}
+  .log-list{flex:1;min-height:0;overflow:auto;padding:2px 14px}
+  .log-row{display:grid;gap:2px;padding:8px 0;border-bottom:1px solid #EDF0EC;width:100%;text-align:left}
+  .log-row:last-child{border-bottom:0}
+  .log-row:hover .lr-name{color:var(--accent)}
+  .lr-top{display:flex;align-items:center;gap:8px;font-size:12px;min-width:0}
+  .lr-time{font-family:var(--mono);font-size:11px;color:var(--ov-ink-3);font-variant-numeric:tabular-nums;flex:none}
+  .lr-evt{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--ov-ink-2);flex:none}
+  .lr-evt::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--ov-ink-3)}
+  .lr-evt.login{color:var(--ink)}
+  .lr-evt.login::before{background:var(--ov-seal)}
+  .lr-evt.online{color:var(--ov-online)}
+  .lr-evt.online::before{background:var(--ov-online)}
+  .lr-role{font-size:11px;color:var(--ov-ink-3);border:1px solid var(--ov-line);border-radius:3px;padding:0 4px;flex:none}
+  .lr-name{font-size:12px;color:var(--ink);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .lr-sub{font-size:11px;color:var(--ov-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .log-pager{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 14px;border-top:1px solid var(--ov-line);font-size:11.5px;color:var(--ov-ink-3)}
+  .pager-btns{display:inline-flex;align-items:center;gap:6px}
+  .pager-btns button{width:24px;height:24px;display:grid;place-items:center;border:1px solid var(--ov-line);border-radius:5px;color:var(--ink-2);background:var(--surface)}
+  .pager-btns span{font-variant-numeric:tabular-nums;color:var(--ink-2)}
+
+  /* ribbon */
+  .ov-ribbon{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,1fr);gap:12px;height:204px}
+  .ov-ribbon .card{overflow:hidden}
+  .rb-body{flex:1;min-height:0;overflow:auto;padding:0 14px 8px}
+  .rec-row{display:grid;grid-template-columns:32px minmax(0,1fr) auto;align-items:center;gap:9px;padding:3px 0;border-bottom:1px solid #EDF0EC;width:100%;text-align:left}
+  .rec-row:last-child{border-bottom:0}
+  .rec-row:hover .rec-char{color:var(--accent)}
+  .rec-thumb{width:32px;height:32px;border:1px solid var(--ov-line);border-radius:4px;background:#fff;display:grid;place-items:center;font-family:var(--serif);font-size:18px;color:var(--ink-2)}
+  .rec-main{min-width:0;display:flex;align-items:baseline;gap:7px}
+  .rec-char{font-family:var(--serif);font-size:16px;font-weight:600;color:var(--ink);line-height:1.1}
+  .rec-meta{font-size:11.5px;color:var(--ov-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .rec-time{font-size:11px;color:var(--ov-ink-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+
+  .dist-row{display:grid;grid-template-columns:24px minmax(0,1fr) 32px;align-items:center;gap:8px;padding:6px 0}
+  .dist-name{font-size:12px;color:var(--ink)}
+  .dist-bar{height:4px;border-radius:2px;background:#EFECE5;overflow:hidden}
+  .dist-bar i{display:block;height:100%;border-radius:2px;background:var(--accent)}
+  .ov-dynasty .dist-bar i{background:#B7AE9D}
+  .dist-val{font-size:11.5px;color:var(--ov-ink-2);text-align:right;font-variant-numeric:tabular-nums}
+
+  /* drawer */
+  .drawer-mask{position:fixed;inset:0;background:rgba(29,27,24,.32);opacity:0;pointer-events:none;transition:opacity .15s;z-index:40}
+  .ov-drawer{position:fixed;top:0;right:0;bottom:0;width:min(560px,92vw);background:var(--ov-paper);border-left:1px solid var(--ov-line);box-shadow:0 10px 28px rgba(29,27,24,.16);transform:translateX(102%);transition:transform .15s;z-index:50;display:flex;flex-direction:column}
+  body.more-open .drawer-mask{opacity:1;pointer-events:auto}
+  body.more-open .ov-drawer{transform:none}
+  .dr-head{flex:none;display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--ov-line)}
+  .dr-head h3{font-family:var(--serif);font-size:17px;font-weight:600}
+  .dr-close{width:28px;height:28px;display:grid;place-items:center;border:1px solid var(--ov-line);border-radius:6px;color:var(--ink-2);font-size:15px}
+  .dr-body{flex:1;min-height:0;overflow:auto;padding:14px 18px 24px;display:grid;gap:16px}
+  .dr-sec h4{margin:0 0 8px;font-size:12.5px;color:var(--ink-2);font-weight:600;letter-spacing:.02em}
+  .hot{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+  .hot-tile{border:1px solid var(--ov-line);border-radius:8px;background:var(--surface-2);padding:7px;display:grid;gap:4px}
+  .hot-tile .g{aspect-ratio:1/1;display:grid;place-items:center;font-family:var(--serif);font-size:28px;color:var(--ink-2);background:#fff;border:1px solid #EEF0EC;border-radius:4px}
+  .hot-foot{display:flex;justify-content:space-between;align-items:baseline}
+  .hot-foot b{font-family:var(--serif);font-size:14px}
+  .hot-foot span{font-size:10.5px;color:var(--ov-ink-3)}
+  .dr-list{display:grid;gap:6px}
+  .dr-dist-row{display:grid;grid-template-columns:44px minmax(0,1fr) 40px;gap:8px;align-items:center;font-size:12px}
+  .source-note{font-size:11px;color:var(--ov-ink-3);line-height:1.6}
+
+  .tag-draft{position:fixed;right:16px;bottom:8px;font-size:10px;color:#9AA39D;letter-spacing:.06em;z-index:5}
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- rail (simplified mock) -->
+  <aside class="rail" aria-label="后台导航">
+    <div class="rail-head">
+      <button class="brand" type="button">
+        <span class="brand-mark" aria-hidden="true">古</span>
+        <span>
+          <span class="brand-name">古字真迹</span>
+          <span class="brand-sub">ADMIN CONSOLE</span>
+        </span>
+      </button>
+    </div>
+    <nav class="rail-nav">
+      <div class="group-label">数据 <i>日常查看</i></div>
+      <button class="nav-item is-active"><span class="ico">▦</span>总览</button>
+      <button class="nav-item"><span class="ico">▤</span>统计分析</button>
+      <button class="nav-item"><span class="ico">▥</span>选票明细<span class="count">152</span></button>
+      <button class="nav-item"><span class="ico">◫</span>字库<span class="count">152</span></button>
+      <button class="nav-item sub">字库修复</button>
+      <button class="nav-item sub">好字库<span class="count">152</span></button>
+      <div class="group-label" style="margin-top:10px">管理</div>
+      <button class="nav-item"><span class="ico">⤓</span>导出选票</button>
+      <button class="nav-item"><span class="ico">◉</span>用户<span class="count">4</span></button>
+      <button class="nav-item"><span class="ico">▤</span>审计日志<span class="count">569</span></button>
+      <button class="nav-item"><span class="ico">⚙</span>设置</button>
+    </nav>
+    <div class="rail-foot">
+      <span class="avatar">ad</span>
+      <div><b>admin</b><span>系统管理员</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <section class="ov" aria-label="数据总览（设计稿）">
+
+        <!-- header -->
+        <header class="ov-head">
+          <h2 class="ov-title">数据总览 <span class="ov-desc">字库、选票与客户端运行的实时观测</span></h2>
+          <div class="ov-head-actions">
+            <span class="ov-sync"><i aria-hidden="true"></i>每 15 秒自动刷新</span>
+            <span class="ov-updated">· 上次更新 15:11:28</span>
+            <button class="ov-btn-line" type="button">刷新</button>
+            <button class="ov-btn-more" type="button" id="moreBtn">＋ 更多数据</button>
+          </div>
+        </header>
+
+        <!-- KPI band -->
+        <ul class="ov-kpis" aria-label="核心指标">
+          <li>
+            <button class="ov-kpi ov-kpi--dark" type="button" aria-label="在线客户端 3 台，近 7 天活跃 5 台，在线率 60%，累计接入 12 台">
+              <span class="k-label">在线客户端</span>
+              <span class="k-value">3<small>/ 5 台活跃</small></span>
+              <span class="kbar"><i></i></span>
+              <span class="k-sub">在线率 60% · 累计接入 12 台</span>
+            </button>
+          </li>
+          <li>
+            <button class="ov-kpi" type="button" aria-label="注册用户 4 人，待激活 1 人">
+              <span class="k-label">注册用户</span>
+              <span class="k-value">4</span>
+              <span class="k-sub"><span class="warn"><span class="dot"></span>待激活 1 人</span></span>
+            </button>
+          </li>
+          <li>
+            <button class="ov-kpi" type="button" aria-label="有效选票 152 票，近 7 天活跃用户 3 人">
+              <span class="k-label">有效选票</span>
+              <span class="k-value">152</span>
+              <span class="k-sub">近 7 天活跃 3 人</span>
+            </button>
+          </li>
+          <li>
+            <button class="ov-kpi" type="button" aria-label="字迹图片 568573 张，已修复 0 张，好字 152 张">
+              <span class="k-label">字迹图片</span>
+              <span class="k-value">568,573</span>
+              <span class="k-sub">已修复 0 · 好字 152</span>
+            </button>
+          </li>
+          <li>
+            <button class="ov-kpi" type="button" aria-label="字库字数 5542 字，字均 102.6 张">
+              <span class="k-label">字库字数</span>
+              <span class="k-value">5,542</span>
+              <span class="k-sub">字均 102.6 张</span>
+            </button>
+          </li>
+        </ul>
+
+        <!-- main zone -->
+        <div class="ov-main">
+          <section class="card ov-map" aria-labelledby="h-map">
+            <div class="card-head">
+              <h3 id="h-map">客户端位置分布</h3>
+              <span class="note">点击点位查看详情</span>
+            </div>
+            <div class="map-wrap">
+              <div class="map-canvas">
+                <svg viewBox="0 0 600 420" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                  <rect width="600" height="420" fill="#EEF3F7"/>
+                  <g opacity=".55" stroke="#DCE5EA" stroke-width="1">
+                    <path d="M0 70H600M0 140H600M0 210H600M0 280H600M0 350H600"/>
+                    <path d="M100 0V420M200 0V420M300 0V420M400 0V420M500 0V420"/>
+                  </g>
+                  <path d="M52 168 L90 122 L140 112 L176 84 L216 92 L232 68 L288 74 L306 48 L362 54 L398 72 L436 88 L448 110 L414 122 L400 146 L372 152 L362 170 L380 184 L372 206 L346 214 L326 236 L308 258 L280 270 L258 286 L244 306 L214 318 L186 304 L166 322 L138 312 L120 278 L100 250 L74 224 L60 196 Z"
+                        fill="#E3ECEF" stroke="#C6D6DD" stroke-width="1.5" stroke-linejoin="round"/>
+                  <path d="M326 236 L344 240 L338 254 L322 252 Z" fill="#D5E4E8" stroke="#C6D6DD" stroke-width="1"/>
+                </svg>
+                <!-- points: 3 online, 9 offline -->
+                <span class="mdot on"  style="left:65%;top:44%"></span>
+                <span class="mdot on"  style="left:71%;top:57%"></span>
+                <span class="mdot on"  style="left:57%;top:73%"></span>
+                <span class="mdot off" style="left:30%;top:36%"></span>
+                <span class="mdot off" style="left:47%;top:50%"></span>
+                <span class="mdot off" style="left:60%;top:61%"></span>
+                <span class="mdot off" style="left:39%;top:63%"></span>
+                <span class="mdot off" style="left:52%;top:33%"></span>
+                <span class="mdot off" style="left:66%;top:78%"></span>
+                <span class="mdot off" style="left:24%;top:52%"></span>
+                <span class="mdot off" style="left:56%;top:46%"></span>
+                <span class="mdot off" style="left:43%;top:72%"></span>
+              </div>
+              <div class="map-tabs" role="group" aria-label="地图筛选与视角">
+                <button class="on" type="button">全部 <b>12</b></button>
+                <button type="button">在线 <b>3</b></button>
+                <button type="button">中国全图</button>
+                <button type="button">定位点位</button>
+                <button type="button">0.1×</button>
+              </div>
+            </div>
+            <div class="map-legend">
+              <span><i class="dot on"></i>在线 3</span>
+              <span><i class="dot off"></i>离线 9</span>
+              <span class="meta">已定位 12 / 12 · 坐标由 IP 城市级参考</span>
+            </div>
+          </section>
+
+          <section class="card ov-log" aria-labelledby="h-log">
+            <div class="card-head">
+              <h3 id="h-log">登录与上线流水</h3>
+              <span class="note">共 37 条</span>
+            </div>
+            <div class="log-list" role="list">
+              <button class="log-row" type="button" role="listitem" title="运行时间 5 分钟 · 登录次数 3">
+                <span class="lr-top">
+                  <span class="lr-time">01-01 15:11</span>
+                  <span class="lr-evt login">登录</span>
+                  <span class="lr-role">管理员</span>
+                  <span class="lr-name">admin</span>
+                </span>
+                <span class="lr-sub">Web · Chromium 131 · 127.0.0.1</span>
+              </button>
+              <button class="log-row" type="button" role="listitem" title="运行时间 12 分钟 · 登录次数 2">
+                <span class="lr-top">
+                  <span class="lr-time">01-01 06:41</span>
+                  <span class="lr-evt login">登录</span>
+                  <span class="lr-role">用户</span>
+                  <span class="lr-name">hncaoxin</span>
+                </span>
+                <span class="lr-sub">Web · XuanziWeb 1.0.0 · 223.104.132.21 · 广东 深圳</span>
+              </button>
+              <button class="log-row" type="button" role="listitem" title="运行时间 2 小时 14 分 · 登录次数 1">
+                <span class="lr-top">
+                  <span class="lr-time">12-31 21:08</span>
+                  <span class="lr-evt online">上线</span>
+                  <span class="lr-role">用户</span>
+                  <span class="lr-name">caoxin</span>
+                </span>
+                <span class="lr-sub">桌面端 · XuanziDesktop 1.2.3 · 223.104.132.21 · 广东 深圳</span>
+              </button>
+              <button class="log-row" type="button" role="listitem" title="运行时间 2 小时 14 分">
+                <span class="lr-top">
+                  <span class="lr-time">12-31 20:55</span>
+                  <span class="lr-evt">下线</span>
+                  <span class="lr-role">用户</span>
+                  <span class="lr-name">caoxin</span>
+                </span>
+                <span class="lr-sub">桌面端 · XuanziDesktop 1.2.3 · 223.104.132.21 · 广东 深圳</span>
+              </button>
+              <button class="log-row" type="button" role="listitem" title="运行时间 30 分钟">
+                <span class="lr-top">
+                  <span class="lr-time">12-30 09:12</span>
+                  <span class="lr-evt login">登录</span>
+                  <span class="lr-role">用户</span>
+                  <span class="lr-name">caoxin</span>
+                </span>
+                <span class="lr-sub">Web · XuanziWeb 1.0.0 · 116.231.90.4 · 上海</span>
+              </button>
+              <button class="log-row" type="button" role="listitem" title="运行时间 8 分钟">
+                <span class="lr-top">
+                  <span class="lr-time">12-29 18:40</span>
+                  <span class="lr-evt login">登录</span>
+                  <span class="lr-role">用户</span>
+                  <span class="lr-name">测试账号</span>
+                </span>
+                <span class="lr-sub">Web · XuanziWeb 1.0.0 · 110.242.68.66 · 河北 石家庄</span>
+              </button>
+            </div>
+            <div class="log-pager">
+              <span>MM-DD HH:mm · 点击条目查看运行时间/登录次数</span>
+              <span class="pager-btns"><button type="button" aria-label="上一页">‹</button><span>1 / 2</span><button type="button" aria-label="下一页">›</button></span>
+            </div>
+          </section>
+        </div>
+
+        <!-- bottom ribbon -->
+        <div class="ov-ribbon">
+          <section class="card ov-recent" aria-labelledby="h-recent">
+            <div class="card-head">
+              <h3 id="h-recent">最近入选字迹</h3>
+              <button class="link" type="button">选票明细</button>
+            </div>
+            <div class="rb-body">
+              <button class="rec-row" type="button">
+                <span class="rec-thumb">丁</span>
+                <span class="rec-main"><span class="rec-char">丁</span><span class="rec-meta">行 · 苏轼</span></span>
+                <span class="rec-time">2 分钟前</span>
+              </button>
+              <button class="rec-row" type="button">
+                <span class="rec-thumb">丁</span>
+                <span class="rec-main"><span class="rec-char">丁</span><span class="rec-meta">行 · 智永</span></span>
+                <span class="rec-time">6 分钟前</span>
+              </button>
+              <button class="rec-row" type="button">
+                <span class="rec-thumb">丁</span>
+                <span class="rec-main"><span class="rec-char">丁</span><span class="rec-meta">楷 · 黄庭坚</span></span>
+                <span class="rec-time">12 分钟前</span>
+              </button>
+              <button class="rec-row" type="button">
+                <span class="rec-thumb">七</span>
+                <span class="rec-main"><span class="rec-char">七</span><span class="rec-meta">楷 · 俞和</span></span>
+                <span class="rec-time">1 小时前</span>
+              </button>
+            </div>
+          </section>
+
+          <section class="card ov-style" aria-labelledby="h-style">
+            <div class="card-head">
+              <h3 id="h-style">书体分布</h3>
+              <span class="note">选票总数 152</span>
+            </div>
+            <div class="rb-body">
+              <div class="dist-row"><span class="dist-name">行</span><span class="dist-bar"><i style="width:100%"></i></span><span class="dist-val">60</span></div>
+              <div class="dist-row"><span class="dist-name">楷</span><span class="dist-bar"><i style="width:90%"></i></span><span class="dist-val">54</span></div>
+              <div class="dist-row"><span class="dist-name">草</span><span class="dist-bar"><i style="width:63%"></i></span><span class="dist-val">38</span></div>
+              <div class="dist-row"><span class="dist-name">隶</span><span class="dist-bar"><i style="width:20%"></i></span><span class="dist-val">12</span></div>
+              <div class="dist-row"><span class="dist-name">篆</span><span class="dist-bar"><i style="width:7%"></i></span><span class="dist-val">4</span></div>
+            </div>
+          </section>
+
+          <section class="card ov-dynasty" aria-labelledby="h-dyn">
+            <div class="card-head">
+              <h3 id="h-dyn">朝代分布</h3>
+              <span class="note">TOP 5</span>
+            </div>
+            <div class="rb-body">
+              <div class="dist-row"><span class="dist-name">宋</span><span class="dist-bar"><i style="width:100%"></i></span><span class="dist-val">42</span></div>
+              <div class="dist-row"><span class="dist-name">唐</span><span class="dist-bar"><i style="width:74%"></i></span><span class="dist-val">31</span></div>
+              <div class="dist-row"><span class="dist-name">明</span><span class="dist-bar"><i style="width:43%"></i></span><span class="dist-val">18</span></div>
+              <div class="dist-row"><span class="dist-name">清</span><span class="dist-bar"><i style="width:29%"></i></span><span class="dist-val">12</span></div>
+              <div class="dist-row"><span class="dist-name">元</span><span class="dist-bar"><i style="width:19%"></i></span><span class="dist-val">8</span></div>
+            </div>
+          </section>
+        </div>
+
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- drawer: 更多运营数据 -->
+<div class="drawer-mask" id="mask"></div>
+<aside class="ov-drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+  <div class="dr-head">
+    <h3 id="drawer-title">更多运营数据</h3>
+    <button class="dr-close" type="button" id="closeBtn" aria-label="关闭">✕</button>
+  </div>
+  <div class="dr-body">
+    <section class="dr-sec">
+      <h4>热门字迹（按选票数）</h4>
+      <div class="hot">
+        <button class="hot-tile" type="button"><span class="g">一</span><span class="hot-foot"><b>一</b><span>12 票</span></span></button>
+        <button class="hot-tile" type="button"><span class="g">丁</span><span class="hot-foot"><b>丁</b><span>9 票</span></span></button>
+        <button class="hot-tile" type="button"><span class="g">七</span><span class="hot-foot"><b>七</b><span>8 票</span></span></button>
+        <button class="hot-tile" type="button"><span class="g">万</span><span class="hot-foot"><b>万</b><span>7 票</span></span></button>
+        <button class="hot-tile" type="button"><span class="g">三</span><span class="hot-foot"><b>三</b><span>6 票</span></span></button>
+        <button class="hot-tile" type="button"><span class="g">上</span><span class="hot-foot"><b>上</b><span>5 票</span></span></button>
+        <button class="hot-tile" type="button"><span class="g">不</span><span class="hot-foot"><b>不</b><span>4 票</span></span></button>
+        <button class="hot-tile" type="button"><span class="g">与</span><span class="hot-foot"><b>与</b><span>3 票</span></span></button>
+      </div>
+    </section>
+    <section class="dr-sec">
+      <h4>书体分布（全部）</h4>
+      <div class="dr-list">
+        <div class="dr-dist-row"><span>行</span><span class="dist-bar"><i style="width:100%"></i></span><span class="dist-val">60</span></div>
+        <div class="dr-dist-row"><span>楷</span><span class="dist-bar"><i style="width:90%"></i></span><span class="dist-val">54</span></div>
+        <div class="dr-dist-row"><span>草</span><span class="dist-bar"><i style="width:63%"></i></span><span class="dist-val">38</span></div>
+        <div class="dr-dist-row"><span>隶</span><span class="dist-bar"><i style="width:20%"></i></span><span class="dist-val">12</span></div>
+        <div class="dr-dist-row"><span>篆</span><span class="dist-bar"><i style="width:7%"></i></span><span class="dist-val">4</span></div>
+      </div>
+    </section>
+    <section class="dr-sec">
+      <h4>朝代分布（TOP 8）</h4>
+      <div class="dr-list">
+        <div class="dr-dist-row"><span>宋</span><span class="dist-bar"><i style="width:100%"></i></span><span class="dist-val">42</span></div>
+        <div class="dr-dist-row"><span>唐</span><span class="dist-bar"><i style="width:74%"></i></span><span class="dist-val">31</span></div>
+        <div class="dr-dist-row"><span>明</span><span class="dist-bar"><i style="width:43%"></i></span><span class="dist-val">18</span></div>
+        <div class="dr-dist-row"><span>清</span><span class="dist-bar"><i style="width:29%"></i></span><span class="dist-val">12</span></div>
+        <div class="dr-dist-row"><span>元</span><span class="dist-bar"><i style="width:19%"></i></span><span class="dist-val">8</span></div>
+      </div>
+    </section>
+    <p class="source-note">说明：字库规模、图片数量、选票与用户数据均取自服务器真实数据库，随页面刷新实时更新。设计稿数据为示例。</p>
+  </div>
+</aside>
+<div class="tag-draft">设计稿 · 2027-01-01 · 示例数据</div>
+
+<script>
+  (function () {
+    var open = function () { document.body.classList.add('more-open'); };
+    var close = function () { document.body.classList.remove('more-open'); };
+    document.getElementById('moreBtn').addEventListener('click', open);
+    document.getElementById('closeBtn').addEventListener('click', close);
+    document.getElementById('mask').addEventListener('click', close);
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+    if (location.hash === '#more') open();
+  })();
+</script>
+</body>
+</html>
