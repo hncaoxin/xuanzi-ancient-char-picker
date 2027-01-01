@@ -75,13 +75,13 @@
   .ov-kpi .k-sub{font-size:11.5px;color:var(--ov-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:auto}
   .ov-kpi .k-sub .warn{color:var(--ov-seal);font-weight:600}
   .ov-kpi .k-sub .dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--ov-seal);vertical-align:middle;margin-right:4px}
-  .ov-kpi--dark{background:var(--ov-ink);border-color:var(--ov-ink);color:#F2F4F1}
-  .ov-kpi--dark .k-label{color:rgba(242,244,241,.66)}
-  .ov-kpi--dark .k-value{color:#F5F7F4}
-  .ov-kpi--dark .k-value small{color:rgba(242,244,241,.62)}
-  .ov-kpi--dark .k-sub{color:rgba(242,244,241,.62)}
-  .kbar{height:4px;background:rgba(255,255,255,.14);overflow:hidden;margin:4px 0 3px}
-  .kbar i{display:block;height:100%;width:60%;background:#3FB894}
+  .kbar{height:4px;background:#EFECE5;overflow:hidden;margin:4px 0 3px;border-radius:2px}
+  .kbar i{display:block;height:100%;width:60%;background:var(--ov-online);border-radius:2px}
+  .ov-hot-mini{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding-top:2px}
+  .ov-hot-mini button{border:1px solid var(--ov-line);border-radius:6px;background:var(--surface-2);padding:5px 4px;display:grid;gap:2px;justify-items:center}
+  .ov-hot-mini .ch{font-family:var(--serif);font-size:20px;font-weight:600;line-height:1.15;color:var(--ink)}
+  .ov-hot-mini .v{font-size:10px;color:var(--ov-ink-3);font-variant-numeric:tabular-nums}
+  .ov-hot-mini button:hover{border-color:var(--accent)}
 
   /* main zone */
   .ov-main{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(320px,1fr);gap:12px;min-height:0}
@@ -227,7 +227,7 @@
         <!-- KPI band -->
         <ul class="ov-kpis" aria-label="核心指标">
           <li>
-            <button class="ov-kpi ov-kpi--dark" type="button" aria-label="在线客户端 3 台，近 7 天活跃 5 台，在线率 60%，累计接入 12 台">
+            <button class="ov-kpi" type="button" aria-label="在线客户端 3 台，近 7 天活跃 5 台，在线率 60%，累计接入 12 台">
               <span class="k-label">在线客户端</span>
               <span class="k-value">3<small>/ 5 台活跃</small></span>
               <span class="kbar"><i></i></span>
@@ -425,17 +425,22 @@
             </div>
           </section>
 
-          <section class="card ov-dynasty" aria-labelledby="h-dyn">
+          <section class="card ov-hot" aria-labelledby="h-hot">
             <div class="card-head">
-              <h3 id="h-dyn">朝代分布</h3>
-              <span class="note">TOP 5</span>
+              <h3 id="h-hot">热门字迹</h3>
+              <span class="note">按选票数</span>
             </div>
             <div class="rb-body">
-              <div class="dist-row"><span class="dist-name">宋</span><span class="dist-bar"><i style="width:100%"></i></span><span class="dist-val">42</span></div>
-              <div class="dist-row"><span class="dist-name">唐</span><span class="dist-bar"><i style="width:74%"></i></span><span class="dist-val">31</span></div>
-              <div class="dist-row"><span class="dist-name">明</span><span class="dist-bar"><i style="width:43%"></i></span><span class="dist-val">18</span></div>
-              <div class="dist-row"><span class="dist-name">清</span><span class="dist-bar"><i style="width:29%"></i></span><span class="dist-val">12</span></div>
-              <div class="dist-row"><span class="dist-name">元</span><span class="dist-bar"><i style="width:19%"></i></span><span class="dist-val">8</span></div>
+              <div class="ov-hot-mini">
+                <button type="button"><span class="ch">一</span><span class="v">12 票</span></button>
+                <button type="button"><span class="ch">丁</span><span class="v">9 票</span></button>
+                <button type="button"><span class="ch">七</span><span class="v">8 票</span></button>
+                <button type="button"><span class="ch">万</span><span class="v">7 票</span></button>
+                <button type="button"><span class="ch">三</span><span class="v">6 票</span></button>
+                <button type="button"><span class="ch">上</span><span class="v">5 票</span></button>
+                <button type="button"><span class="ch">不</span><span class="v">4 票</span></button>
+                <button type="button"><span class="ch">与</span><span class="v">3 票</span></button>
+              </div>
             </div>
           </section>
         </div>

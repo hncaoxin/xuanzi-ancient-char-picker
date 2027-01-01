@@ -994,10 +994,10 @@
                           "name": "指标 · 在线客户端",
                           "width": "fill_container",
                           "height": 96,
-                          "stroke": "$ovInk",
+                          "stroke": "$ovLine",
                           "strokeWidth": 1,
                           "strokeAlignment": "inner",
-                          "fill": "$ovInk",
+                          "fill": "$paper",
                           "cornerRadius": 10,
                           "layout": "vertical",
                           "padding": [
@@ -1013,6 +1013,8 @@
                               "id": "PdPIX",
                               "name": "上",
                               "width": "fill_container",
+                              "stroke": "$ovLine",
+                              "fill": "$paper",
                               "layout": "vertical",
                               "gap": 2,
                               "children": [
@@ -1020,7 +1022,7 @@
                                   "type": "text",
                                   "id": "JYRCQ",
                                   "name": "指标名",
-                                  "fill": "#F2F4F1A8",
+                                  "fill": "$ovInk3",
                                   "fontFamily": "$fontSans",
                                   "fontSize": 12,
                                   "fontWeight": "normal",
@@ -1030,6 +1032,8 @@
                                   "type": "frame",
                                   "id": "Gjd91",
                                   "name": "数值行",
+                                  "stroke": "$ovLine",
+                                  "fill": "$paper",
                                   "gap": 5,
                                   "alignItems": "center",
                                   "children": [
@@ -1037,7 +1041,7 @@
                                       "type": "text",
                                       "id": "neRjY",
                                       "name": "数值",
-                                      "fill": "#F5F7F4",
+                                      "fill": "$ink",
                                       "fontFamily": "$fontSerif",
                                       "fontSize": 30,
                                       "fontWeight": "600",
@@ -1048,7 +1052,7 @@
                                       "type": "text",
                                       "id": "OfBPp",
                                       "name": "单位",
-                                      "fill": "#F2F4F19E",
+                                      "fill": "$ovInk2",
                                       "fontFamily": "$fontSans",
                                       "fontSize": 12,
                                       "fontWeight": "normal",
@@ -1062,7 +1066,8 @@
                                   "name": "在线率条",
                                   "width": "fill_container",
                                   "height": 4,
-                                  "fill": "#FFFFFF24",
+                                  "stroke": "$ovLine",
+                                  "fill": "$track",
                                   "children": [
                                     {
                                       "type": "rectangle",
@@ -1070,7 +1075,8 @@
                                       "name": "在线率填充",
                                       "width": 114,
                                       "height": 4,
-                                      "fill": "$barGreen"
+                                      "stroke": "$ovLine",
+                                      "fill": "$online"
                                     }
                                   ]
                                 }
@@ -1080,7 +1086,7 @@
                               "type": "text",
                               "id": "LOSJM",
                               "name": "上下文",
-                              "fill": "#F2F4F19E",
+                              "fill": "$ovInk2",
                               "fontFamily": "$fontSans",
                               "fontSize": 11.5,
                               "fontWeight": "normal",
@@ -3918,8 +3924,8 @@
                         },
                         {
                           "type": "frame",
-                          "id": "hSHir",
-                          "name": "朝代分布卡",
+                          "id": "rERoe",
+                          "name": "热门字迹卡",
                           "width": "fill_container",
                           "height": "fill_container",
                           "stroke": "$ovLine",
@@ -3932,8 +3938,8 @@
                           "children": [
                             {
                               "type": "frame",
-                              "id": "rfwU6",
-                              "name": "朝代分布卡头",
+                              "id": "Tqh9K",
+                              "name": "热门字迹卡头",
                               "width": "fill_container",
                               "padding": [
                                 11,
@@ -3946,32 +3952,33 @@
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "e6Qaf",
-                                  "name": "朝代分布卡标题",
+                                  "id": "s3bg5L",
+                                  "name": "热门字迹卡标题",
                                   "fill": "$ink",
                                   "fontFamily": "$fontSans",
                                   "fontSize": 13.5,
                                   "fontWeight": "600",
-                                  "content": "朝代分布"
+                                  "content": "热门字迹"
                                 },
                                 {
                                   "type": "text",
-                                  "id": "PbrmP",
-                                  "name": "朝代分布卡注",
+                                  "id": "QiLMa",
+                                  "name": "热门字迹卡注",
                                   "fill": "$ovInk3",
                                   "fontFamily": "$fontSans",
                                   "fontSize": 11.5,
                                   "fontWeight": "normal",
-                                  "content": "TOP 5"
+                                  "content": "按选票数"
                                 }
                               ]
                             },
                             {
                               "type": "frame",
-                              "id": "R0FMa4",
-                              "name": "朝代分布卡列表",
+                              "id": "nEGZM",
+                              "name": "热门字迹卡列表",
                               "width": "fill_container",
                               "layout": "vertical",
+                              "gap": 6,
                               "padding": [
                                 0,
                                 14,
@@ -3981,59 +3988,168 @@
                               "children": [
                                 {
                                   "type": "frame",
-                                  "id": "gAYp3",
-                                  "name": "分布 · 宋",
+                                  "id": "N3mRaG",
+                                  "name": "热门行 1",
                                   "width": "fill_container",
-                                  "height": 27,
-                                  "gap": 8,
-                                  "alignItems": "center",
+                                  "gap": 6,
                                   "children": [
                                     {
-                                      "type": "text",
-                                      "id": "t4Kn1",
-                                      "name": "分布名",
-                                      "fill": "$ink",
-                                      "fontFamily": "$fontSans",
-                                      "fontSize": 12,
-                                      "fontWeight": "normal",
-                                      "content": "宋"
-                                    },
-                                    {
                                       "type": "frame",
-                                      "id": "B7Uo8",
-                                      "name": "分布轨",
+                                      "id": "Hohga",
+                                      "name": "热门格 · 一",
                                       "width": "fill_container",
-                                      "height": 4,
-                                      "fill": "$track",
-                                      "cornerRadius": 2,
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
                                       "children": [
                                         {
-                                          "type": "rectangle",
-                                          "id": "Q8RwQ",
-                                          "name": "分布条",
-                                          "width": 242,
-                                          "height": 4,
-                                          "fill": "$dynBar",
-                                          "cornerRadius": 2
+                                          "type": "text",
+                                          "id": "TPWlW",
+                                          "name": "热门字 · 一",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "一"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "OYGVm",
+                                          "name": "热门票 · 一",
+                                          "fill": "$ovInk3",
+                                          "fontFamily": "$fontSans",
+                                          "fontSize": 10,
+                                          "fontWeight": "normal",
+                                          "content": "12 票"
                                         }
                                       ]
                                     },
                                     {
                                       "type": "frame",
-                                      "id": "aaYFx",
-                                      "name": "分布值框",
-                                      "width": 30,
-                                      "justifyContent": "end",
+                                      "id": "LdwKS",
+                                      "name": "热门格 · 丁",
+                                      "width": "fill_container",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
                                       "children": [
                                         {
                                           "type": "text",
-                                          "id": "QV5Ea",
-                                          "name": "分布值",
-                                          "fill": "$ovInk2",
+                                          "id": "bxKpT",
+                                          "name": "热门字 · 丁",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "丁"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "c1tB5",
+                                          "name": "热门票 · 丁",
+                                          "fill": "$ovInk3",
                                           "fontFamily": "$fontSans",
-                                          "fontSize": 11.5,
+                                          "fontSize": 10,
                                           "fontWeight": "normal",
-                                          "content": "42"
+                                          "content": "9 票"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "iq2Hz",
+                                      "name": "热门格 · 七",
+                                      "width": "fill_container",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "v0Fpli",
+                                          "name": "热门字 · 七",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "七"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "avOkj",
+                                          "name": "热门票 · 七",
+                                          "fill": "$ovInk3",
+                                          "fontFamily": "$fontSans",
+                                          "fontSize": 10,
+                                          "fontWeight": "normal",
+                                          "content": "8 票"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "IL3uf",
+                                      "name": "热门格 · 万",
+                                      "width": "fill_container",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "wJNWy",
+                                          "name": "热门字 · 万",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "万"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "c3uX76",
+                                          "name": "热门票 · 万",
+                                          "fill": "$ovInk3",
+                                          "fontFamily": "$fontSans",
+                                          "fontSize": 10,
+                                          "fontWeight": "normal",
+                                          "content": "7 票"
                                         }
                                       ]
                                     }
@@ -4041,239 +4157,168 @@
                                 },
                                 {
                                   "type": "frame",
-                                  "id": "p4CeG3",
-                                  "name": "分布 · 唐",
+                                  "id": "XttAX",
+                                  "name": "热门行 2",
                                   "width": "fill_container",
-                                  "height": 27,
-                                  "gap": 8,
-                                  "alignItems": "center",
+                                  "gap": 6,
                                   "children": [
                                     {
-                                      "type": "text",
-                                      "id": "F24IJ",
-                                      "name": "分布名",
-                                      "fill": "$ink",
-                                      "fontFamily": "$fontSans",
-                                      "fontSize": 12,
-                                      "fontWeight": "normal",
-                                      "content": "唐"
-                                    },
-                                    {
                                       "type": "frame",
-                                      "id": "p72CEu",
-                                      "name": "分布轨",
+                                      "id": "nLWTy",
+                                      "name": "热门格 · 三",
                                       "width": "fill_container",
-                                      "height": 4,
-                                      "fill": "$track",
-                                      "cornerRadius": 2,
-                                      "children": [
-                                        {
-                                          "type": "rectangle",
-                                          "id": "SbeTX",
-                                          "name": "分布条",
-                                          "width": 179,
-                                          "height": 4,
-                                          "fill": "$dynBar",
-                                          "cornerRadius": 2
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "UViZX",
-                                      "name": "分布值框",
-                                      "width": 30,
-                                      "justifyContent": "end",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
                                       "children": [
                                         {
                                           "type": "text",
-                                          "id": "SIiue",
-                                          "name": "分布值",
-                                          "fill": "$ovInk2",
-                                          "fontFamily": "$fontSans",
-                                          "fontSize": 11.5,
-                                          "fontWeight": "normal",
-                                          "content": "31"
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "f0yWO",
-                                  "name": "分布 · 明",
-                                  "width": "fill_container",
-                                  "height": 27,
-                                  "gap": 8,
-                                  "alignItems": "center",
-                                  "children": [
-                                    {
-                                      "type": "text",
-                                      "id": "vxHtv",
-                                      "name": "分布名",
-                                      "fill": "$ink",
-                                      "fontFamily": "$fontSans",
-                                      "fontSize": 12,
-                                      "fontWeight": "normal",
-                                      "content": "明"
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "E68j1W",
-                                      "name": "分布轨",
-                                      "width": "fill_container",
-                                      "height": 4,
-                                      "fill": "$track",
-                                      "cornerRadius": 2,
-                                      "children": [
+                                          "id": "f1dAbH",
+                                          "name": "热门字 · 三",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "三"
+                                        },
                                         {
-                                          "type": "rectangle",
-                                          "id": "bmjzA",
-                                          "name": "分布条",
-                                          "width": 104,
-                                          "height": 4,
-                                          "fill": "$dynBar",
-                                          "cornerRadius": 2
+                                          "type": "text",
+                                          "id": "IE5EO",
+                                          "name": "热门票 · 三",
+                                          "fill": "$ovInk3",
+                                          "fontFamily": "$fontSans",
+                                          "fontSize": 10,
+                                          "fontWeight": "normal",
+                                          "content": "6 票"
                                         }
                                       ]
                                     },
                                     {
                                       "type": "frame",
-                                      "id": "sxFxy",
-                                      "name": "分布值框",
-                                      "width": 30,
-                                      "justifyContent": "end",
+                                      "id": "sMTN0",
+                                      "name": "热门格 · 上",
+                                      "width": "fill_container",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
                                       "children": [
                                         {
                                           "type": "text",
-                                          "id": "n20Li",
-                                          "name": "分布值",
-                                          "fill": "$ovInk2",
-                                          "fontFamily": "$fontSans",
-                                          "fontSize": 11.5,
-                                          "fontWeight": "normal",
-                                          "content": "18"
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "a4B2Wd",
-                                  "name": "分布 · 清",
-                                  "width": "fill_container",
-                                  "height": 27,
-                                  "gap": 8,
-                                  "alignItems": "center",
-                                  "children": [
-                                    {
-                                      "type": "text",
-                                      "id": "BBok2",
-                                      "name": "分布名",
-                                      "fill": "$ink",
-                                      "fontFamily": "$fontSans",
-                                      "fontSize": 12,
-                                      "fontWeight": "normal",
-                                      "content": "清"
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "s4bOjh",
-                                      "name": "分布轨",
-                                      "width": "fill_container",
-                                      "height": 4,
-                                      "fill": "$track",
-                                      "cornerRadius": 2,
-                                      "children": [
+                                          "id": "aWFLg",
+                                          "name": "热门字 · 上",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "上"
+                                        },
                                         {
-                                          "type": "rectangle",
-                                          "id": "N1M18f",
-                                          "name": "分布条",
-                                          "width": 70,
-                                          "height": 4,
-                                          "fill": "$dynBar",
-                                          "cornerRadius": 2
+                                          "type": "text",
+                                          "id": "iU4b5",
+                                          "name": "热门票 · 上",
+                                          "fill": "$ovInk3",
+                                          "fontFamily": "$fontSans",
+                                          "fontSize": 10,
+                                          "fontWeight": "normal",
+                                          "content": "5 票"
                                         }
                                       ]
                                     },
                                     {
                                       "type": "frame",
-                                      "id": "a83h2",
-                                      "name": "分布值框",
-                                      "width": 30,
-                                      "justifyContent": "end",
+                                      "id": "q2x9d",
+                                      "name": "热门格 · 不",
+                                      "width": "fill_container",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
                                       "children": [
                                         {
                                           "type": "text",
-                                          "id": "n141M",
-                                          "name": "分布值",
-                                          "fill": "$ovInk2",
-                                          "fontFamily": "$fontSans",
-                                          "fontSize": 11.5,
-                                          "fontWeight": "normal",
-                                          "content": "12"
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "HsbVF",
-                                  "name": "分布 · 元",
-                                  "width": "fill_container",
-                                  "height": 27,
-                                  "gap": 8,
-                                  "alignItems": "center",
-                                  "children": [
-                                    {
-                                      "type": "text",
-                                      "id": "gNzxw",
-                                      "name": "分布名",
-                                      "fill": "$ink",
-                                      "fontFamily": "$fontSans",
-                                      "fontSize": 12,
-                                      "fontWeight": "normal",
-                                      "content": "元"
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "g1tSS",
-                                      "name": "分布轨",
-                                      "width": "fill_container",
-                                      "height": 4,
-                                      "fill": "$track",
-                                      "cornerRadius": 2,
-                                      "children": [
+                                          "id": "z2CcW8",
+                                          "name": "热门字 · 不",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "不"
+                                        },
                                         {
-                                          "type": "rectangle",
-                                          "id": "Mk6ps",
-                                          "name": "分布条",
-                                          "width": 46,
-                                          "height": 4,
-                                          "fill": "$dynBar",
-                                          "cornerRadius": 2
+                                          "type": "text",
+                                          "id": "ZVQKi",
+                                          "name": "热门票 · 不",
+                                          "fill": "$ovInk3",
+                                          "fontFamily": "$fontSans",
+                                          "fontSize": 10,
+                                          "fontWeight": "normal",
+                                          "content": "4 票"
                                         }
                                       ]
                                     },
                                     {
                                       "type": "frame",
-                                      "id": "sWuZO",
-                                      "name": "分布值框",
-                                      "width": 30,
-                                      "justifyContent": "end",
+                                      "id": "vNpEd",
+                                      "name": "热门格 · 与",
+                                      "width": "fill_container",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
                                       "children": [
                                         {
                                           "type": "text",
-                                          "id": "uUpJO",
-                                          "name": "分布值",
-                                          "fill": "$ovInk2",
+                                          "id": "rYpPk",
+                                          "name": "热门字 · 与",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "与"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "wEdyf",
+                                          "name": "热门票 · 与",
+                                          "fill": "$ovInk3",
                                           "fontFamily": "$fontSans",
-                                          "fontSize": 11.5,
+                                          "fontSize": 10,
                                           "fontWeight": "normal",
-                                          "content": "8"
+                                          "content": "3 票"
                                         }
                                       ]
                                     }
@@ -5279,10 +5324,10 @@
                           "name": "指标 · 在线客户端",
                           "width": "fill_container",
                           "height": 96,
-                          "stroke": "$ovInk",
+                          "stroke": "$ovLine",
                           "strokeWidth": 1,
                           "strokeAlignment": "inner",
-                          "fill": "$ovInk",
+                          "fill": "$paper",
                           "cornerRadius": 10,
                           "layout": "vertical",
                           "padding": [
@@ -5305,7 +5350,7 @@
                                   "type": "text",
                                   "id": "tPb62",
                                   "name": "指标名",
-                                  "fill": "#F2F4F1A8",
+                                  "fill": "$ovInk3",
                                   "fontFamily": "$fontSans",
                                   "fontSize": 12,
                                   "fontWeight": "normal",
@@ -5322,7 +5367,7 @@
                                       "type": "text",
                                       "id": "Eh5Qc",
                                       "name": "数值",
-                                      "fill": "#F5F7F4",
+                                      "fill": "$ink",
                                       "fontFamily": "$fontSerif",
                                       "fontSize": 30,
                                       "fontWeight": "600",
@@ -5333,7 +5378,7 @@
                                       "type": "text",
                                       "id": "NSPZS",
                                       "name": "单位",
-                                      "fill": "#F2F4F19E",
+                                      "fill": "$ovInk2",
                                       "fontFamily": "$fontSans",
                                       "fontSize": 12,
                                       "fontWeight": "normal",
@@ -5347,7 +5392,7 @@
                                   "name": "在线率条",
                                   "width": "fill_container",
                                   "height": 4,
-                                  "fill": "#FFFFFF24",
+                                  "fill": "$track",
                                   "children": [
                                     {
                                       "type": "rectangle",
@@ -5355,7 +5400,7 @@
                                       "name": "在线率填充",
                                       "width": 114,
                                       "height": 4,
-                                      "fill": "$barGreen"
+                                      "fill": "$online"
                                     }
                                   ]
                                 }
@@ -5365,7 +5410,7 @@
                               "type": "text",
                               "id": "VJpqz",
                               "name": "上下文",
-                              "fill": "#F2F4F19E",
+                              "fill": "$ovInk2",
                               "fontFamily": "$fontSans",
                               "fontSize": 11.5,
                               "fontWeight": "normal",
@@ -8203,8 +8248,8 @@
                         },
                         {
                           "type": "frame",
-                          "id": "HyNC4",
-                          "name": "朝代分布卡",
+                          "id": "Uh8Wu",
+                          "name": "热门字迹卡",
                           "width": "fill_container",
                           "height": "fill_container",
                           "stroke": "$ovLine",
@@ -8217,8 +8262,8 @@
                           "children": [
                             {
                               "type": "frame",
-                              "id": "ar5a7",
-                              "name": "朝代分布卡头",
+                              "id": "FsHVx",
+                              "name": "热门字迹卡头",
                               "width": "fill_container",
                               "padding": [
                                 11,
@@ -8231,32 +8276,33 @@
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "MAN1s",
-                                  "name": "朝代分布卡标题",
+                                  "id": "OnEvH",
+                                  "name": "热门字迹卡标题",
                                   "fill": "$ink",
                                   "fontFamily": "$fontSans",
                                   "fontSize": 13.5,
                                   "fontWeight": "600",
-                                  "content": "朝代分布"
+                                  "content": "热门字迹"
                                 },
                                 {
                                   "type": "text",
-                                  "id": "anyOk",
-                                  "name": "朝代分布卡注",
+                                  "id": "s3x3Ri",
+                                  "name": "热门字迹卡注",
                                   "fill": "$ovInk3",
                                   "fontFamily": "$fontSans",
                                   "fontSize": 11.5,
                                   "fontWeight": "normal",
-                                  "content": "TOP 5"
+                                  "content": "按选票数"
                                 }
                               ]
                             },
                             {
                               "type": "frame",
-                              "id": "Gaaq1",
-                              "name": "朝代分布卡列表",
+                              "id": "Cu0tk",
+                              "name": "热门字迹卡列表",
                               "width": "fill_container",
                               "layout": "vertical",
+                              "gap": 6,
                               "padding": [
                                 0,
                                 14,
@@ -8266,59 +8312,168 @@
                               "children": [
                                 {
                                   "type": "frame",
-                                  "id": "vFV64",
-                                  "name": "分布 · 宋",
+                                  "id": "YXGuO",
+                                  "name": "热门行 1",
                                   "width": "fill_container",
-                                  "height": 27,
-                                  "gap": 8,
-                                  "alignItems": "center",
+                                  "gap": 6,
                                   "children": [
                                     {
-                                      "type": "text",
-                                      "id": "pVsxb",
-                                      "name": "分布名",
-                                      "fill": "$ink",
-                                      "fontFamily": "$fontSans",
-                                      "fontSize": 12,
-                                      "fontWeight": "normal",
-                                      "content": "宋"
-                                    },
-                                    {
                                       "type": "frame",
-                                      "id": "x07YX",
-                                      "name": "分布轨",
+                                      "id": "VRR26",
+                                      "name": "热门格 · 一",
                                       "width": "fill_container",
-                                      "height": 4,
-                                      "fill": "$track",
-                                      "cornerRadius": 2,
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
                                       "children": [
                                         {
-                                          "type": "rectangle",
-                                          "id": "tBLMr",
-                                          "name": "分布条",
-                                          "width": 242,
-                                          "height": 4,
-                                          "fill": "$dynBar",
-                                          "cornerRadius": 2
+                                          "type": "text",
+                                          "id": "yYkbh",
+                                          "name": "热门字 · 一",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "一"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "efPiR",
+                                          "name": "热门票 · 一",
+                                          "fill": "$ovInk3",
+                                          "fontFamily": "$fontSans",
+                                          "fontSize": 10,
+                                          "fontWeight": "normal",
+                                          "content": "12 票"
                                         }
                                       ]
                                     },
                                     {
                                       "type": "frame",
-                                      "id": "f3qLZ",
-                                      "name": "分布值框",
-                                      "width": 30,
-                                      "justifyContent": "end",
+                                      "id": "WgOMv",
+                                      "name": "热门格 · 丁",
+                                      "width": "fill_container",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
                                       "children": [
                                         {
                                           "type": "text",
-                                          "id": "Sdc0X",
-                                          "name": "分布值",
-                                          "fill": "$ovInk2",
+                                          "id": "Zk8As",
+                                          "name": "热门字 · 丁",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "丁"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "Z6U9Y",
+                                          "name": "热门票 · 丁",
+                                          "fill": "$ovInk3",
                                           "fontFamily": "$fontSans",
-                                          "fontSize": 11.5,
+                                          "fontSize": 10,
                                           "fontWeight": "normal",
-                                          "content": "42"
+                                          "content": "9 票"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "dBwTs",
+                                      "name": "热门格 · 七",
+                                      "width": "fill_container",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "aCVWH",
+                                          "name": "热门字 · 七",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "七"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "Em6lt",
+                                          "name": "热门票 · 七",
+                                          "fill": "$ovInk3",
+                                          "fontFamily": "$fontSans",
+                                          "fontSize": 10,
+                                          "fontWeight": "normal",
+                                          "content": "8 票"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "GZ6mr",
+                                      "name": "热门格 · 万",
+                                      "width": "fill_container",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "HAFuM",
+                                          "name": "热门字 · 万",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "万"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "f9xLa1",
+                                          "name": "热门票 · 万",
+                                          "fill": "$ovInk3",
+                                          "fontFamily": "$fontSans",
+                                          "fontSize": 10,
+                                          "fontWeight": "normal",
+                                          "content": "7 票"
                                         }
                                       ]
                                     }
@@ -8326,239 +8481,168 @@
                                 },
                                 {
                                   "type": "frame",
-                                  "id": "v7J0Gu",
-                                  "name": "分布 · 唐",
+                                  "id": "AbFe1",
+                                  "name": "热门行 2",
                                   "width": "fill_container",
-                                  "height": 27,
-                                  "gap": 8,
-                                  "alignItems": "center",
+                                  "gap": 6,
                                   "children": [
                                     {
-                                      "type": "text",
-                                      "id": "tjPrD",
-                                      "name": "分布名",
-                                      "fill": "$ink",
-                                      "fontFamily": "$fontSans",
-                                      "fontSize": 12,
-                                      "fontWeight": "normal",
-                                      "content": "唐"
-                                    },
-                                    {
                                       "type": "frame",
-                                      "id": "k9qMl",
-                                      "name": "分布轨",
+                                      "id": "mOaBy",
+                                      "name": "热门格 · 三",
                                       "width": "fill_container",
-                                      "height": 4,
-                                      "fill": "$track",
-                                      "cornerRadius": 2,
-                                      "children": [
-                                        {
-                                          "type": "rectangle",
-                                          "id": "tA38i",
-                                          "name": "分布条",
-                                          "width": 179,
-                                          "height": 4,
-                                          "fill": "$dynBar",
-                                          "cornerRadius": 2
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "s4P4qV",
-                                      "name": "分布值框",
-                                      "width": 30,
-                                      "justifyContent": "end",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
                                       "children": [
                                         {
                                           "type": "text",
-                                          "id": "y6BJC",
-                                          "name": "分布值",
-                                          "fill": "$ovInk2",
-                                          "fontFamily": "$fontSans",
-                                          "fontSize": 11.5,
-                                          "fontWeight": "normal",
-                                          "content": "31"
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "zh3OE",
-                                  "name": "分布 · 明",
-                                  "width": "fill_container",
-                                  "height": 27,
-                                  "gap": 8,
-                                  "alignItems": "center",
-                                  "children": [
-                                    {
-                                      "type": "text",
-                                      "id": "MIllC",
-                                      "name": "分布名",
-                                      "fill": "$ink",
-                                      "fontFamily": "$fontSans",
-                                      "fontSize": 12,
-                                      "fontWeight": "normal",
-                                      "content": "明"
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "O0wg6",
-                                      "name": "分布轨",
-                                      "width": "fill_container",
-                                      "height": 4,
-                                      "fill": "$track",
-                                      "cornerRadius": 2,
-                                      "children": [
+                                          "id": "qNGDB",
+                                          "name": "热门字 · 三",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "三"
+                                        },
                                         {
-                                          "type": "rectangle",
-                                          "id": "t27QAx",
-                                          "name": "分布条",
-                                          "width": 104,
-                                          "height": 4,
-                                          "fill": "$dynBar",
-                                          "cornerRadius": 2
+                                          "type": "text",
+                                          "id": "AWpxV",
+                                          "name": "热门票 · 三",
+                                          "fill": "$ovInk3",
+                                          "fontFamily": "$fontSans",
+                                          "fontSize": 10,
+                                          "fontWeight": "normal",
+                                          "content": "6 票"
                                         }
                                       ]
                                     },
                                     {
                                       "type": "frame",
-                                      "id": "mNTHA",
-                                      "name": "分布值框",
-                                      "width": 30,
-                                      "justifyContent": "end",
+                                      "id": "J27HP",
+                                      "name": "热门格 · 上",
+                                      "width": "fill_container",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
                                       "children": [
                                         {
                                           "type": "text",
-                                          "id": "lH39o",
-                                          "name": "分布值",
-                                          "fill": "$ovInk2",
-                                          "fontFamily": "$fontSans",
-                                          "fontSize": 11.5,
-                                          "fontWeight": "normal",
-                                          "content": "18"
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "HEVsZ",
-                                  "name": "分布 · 清",
-                                  "width": "fill_container",
-                                  "height": 27,
-                                  "gap": 8,
-                                  "alignItems": "center",
-                                  "children": [
-                                    {
-                                      "type": "text",
-                                      "id": "EenmQ",
-                                      "name": "分布名",
-                                      "fill": "$ink",
-                                      "fontFamily": "$fontSans",
-                                      "fontSize": 12,
-                                      "fontWeight": "normal",
-                                      "content": "清"
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "P3oSv7",
-                                      "name": "分布轨",
-                                      "width": "fill_container",
-                                      "height": 4,
-                                      "fill": "$track",
-                                      "cornerRadius": 2,
-                                      "children": [
+                                          "id": "E488H",
+                                          "name": "热门字 · 上",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "上"
+                                        },
                                         {
-                                          "type": "rectangle",
-                                          "id": "pOtqO",
-                                          "name": "分布条",
-                                          "width": 70,
-                                          "height": 4,
-                                          "fill": "$dynBar",
-                                          "cornerRadius": 2
+                                          "type": "text",
+                                          "id": "J3Bl3",
+                                          "name": "热门票 · 上",
+                                          "fill": "$ovInk3",
+                                          "fontFamily": "$fontSans",
+                                          "fontSize": 10,
+                                          "fontWeight": "normal",
+                                          "content": "5 票"
                                         }
                                       ]
                                     },
                                     {
                                       "type": "frame",
-                                      "id": "DXf6V",
-                                      "name": "分布值框",
-                                      "width": 30,
-                                      "justifyContent": "end",
+                                      "id": "ZqOW5",
+                                      "name": "热门格 · 不",
+                                      "width": "fill_container",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
                                       "children": [
                                         {
                                           "type": "text",
-                                          "id": "VdeBx",
-                                          "name": "分布值",
-                                          "fill": "$ovInk2",
-                                          "fontFamily": "$fontSans",
-                                          "fontSize": 11.5,
-                                          "fontWeight": "normal",
-                                          "content": "12"
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "O1Y5L",
-                                  "name": "分布 · 元",
-                                  "width": "fill_container",
-                                  "height": 27,
-                                  "gap": 8,
-                                  "alignItems": "center",
-                                  "children": [
-                                    {
-                                      "type": "text",
-                                      "id": "Q8N3L",
-                                      "name": "分布名",
-                                      "fill": "$ink",
-                                      "fontFamily": "$fontSans",
-                                      "fontSize": 12,
-                                      "fontWeight": "normal",
-                                      "content": "元"
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "cxQ7a",
-                                      "name": "分布轨",
-                                      "width": "fill_container",
-                                      "height": 4,
-                                      "fill": "$track",
-                                      "cornerRadius": 2,
-                                      "children": [
+                                          "id": "i8iVl",
+                                          "name": "热门字 · 不",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "不"
+                                        },
                                         {
-                                          "type": "rectangle",
-                                          "id": "xmwJL",
-                                          "name": "分布条",
-                                          "width": 46,
-                                          "height": 4,
-                                          "fill": "$dynBar",
-                                          "cornerRadius": 2
+                                          "type": "text",
+                                          "id": "eeZzV",
+                                          "name": "热门票 · 不",
+                                          "fill": "$ovInk3",
+                                          "fontFamily": "$fontSans",
+                                          "fontSize": 10,
+                                          "fontWeight": "normal",
+                                          "content": "4 票"
                                         }
                                       ]
                                     },
                                     {
                                       "type": "frame",
-                                      "id": "S6IitL",
-                                      "name": "分布值框",
-                                      "width": 30,
-                                      "justifyContent": "end",
+                                      "id": "TBEUd",
+                                      "name": "热门格 · 与",
+                                      "width": "fill_container",
+                                      "stroke": "$ovLine",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$surface2",
+                                      "cornerRadius": 6,
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "padding": [
+                                        5,
+                                        4
+                                      ],
+                                      "alignItems": "center",
                                       "children": [
                                         {
                                           "type": "text",
-                                          "id": "A96G0",
-                                          "name": "分布值",
-                                          "fill": "$ovInk2",
+                                          "id": "nudQw",
+                                          "name": "热门字 · 与",
+                                          "fill": "$ink",
+                                          "fontFamily": "$fontSerif",
+                                          "fontSize": 20,
+                                          "fontWeight": "600",
+                                          "content": "与"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "HwKkW",
+                                          "name": "热门票 · 与",
+                                          "fill": "$ovInk3",
                                           "fontFamily": "$fontSans",
-                                          "fontSize": 11.5,
+                                          "fontSize": 10,
                                           "fontWeight": "normal",
-                                          "content": "8"
+                                          "content": "3 票"
                                         }
                                       ]
                                     }

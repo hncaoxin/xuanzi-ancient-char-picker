@@ -1,7 +1,7 @@
 # 设计文档：管理后台总览「一屏统览」改造
 
 日期：2027-01-01
-状态：设计稿（待用户确认后进入实施）
+状态：设计已确认（2027-01-01 用户选择框确认 5 项决策，待进入实施）
 适用页面：管理后台 `/admin/` → 数据总览（`Admin.vue` `page === 'overview'`）
 配套调研：`docs/调研-总览一屏统览-优秀实践-2027-01-01.md`
 配套设计稿（Pencil / pen.dev，主稿）：
@@ -22,12 +22,12 @@
 ## 2. 目标
 
 1. **一屏无页滚动**：桌面 ≥1200px 时总览页固定为一屏网格（`100dvh`），所有面板各自在内部滚动；≤1199px 自动降级为自然滚动布局。
-2. **5 个核心 KPI 置顶，每个都有上下文**：在线客户端（左上、最重）→ 注册用户 → 有效选票 → 字迹图片 → 字库字数；每个带 1 行解释（在线率/分母、待激活、7 天活跃、已修复/好字、字均图片）。
-3. **一条清晰阅读路径**：顶部 KPI 带 → 中部「客户端位置分布（主视觉）」+「登录与上线流水」→ 底部「最近入选字迹 | 书体分布 | 朝代分布」。
+2. **5 个核心 KPI 置顶，每个都有上下文**：在线客户端 → 注册用户 → 有效选票 → 字迹图片 → 字库字数；**5 张统一白卡**（不设深色碑卡）；每个带 1 行解释（在线率/分母、待激活、7 天活跃、已修复/好字、字均图片）。
+3. **一条清晰阅读路径**：顶部 KPI 带 → 中部「客户端位置分布（主视觉）」+「登录与上线流水」→ 底部「最近入选字迹 | 热门字迹 | 书体分布」。
 4. **数据真实新鲜**：15 秒轮询覆盖 overview + 地图 + 流水；顶栏显示「● 每 15 秒自动刷新 · 上次更新 HH:mm:ss」；隐藏标签页暂停、回到前台立刻补一次；失败态可见可重试。
-5. **次级内容渐进披露**：热门字迹、完整书体/朝代分布移入「更多数据」抽屉，不占用首屏高度。
+5. **次级内容渐进披露**：完整朝代分布、完整书体分布与数据说明移入「更多数据」抽屉，不占用首屏高度；热门字迹以紧凑 2×4 形式置于底部细带。
 6. **可访问、可响应**：状态不只靠颜色；键盘可达；对比度达标；`prefers-reduced-motion` 降级；窄屏单列无横向溢出。
-7. **不改接口契约**：沿用 `/api/admin/overview`、`/api/admin/stats`、`/api/admin/client-map`、`/api/admin/login-logs`、`/api/admin/selections`；服务端只做 1 个可选小增量（见 §6.3）。
+7. **不破坏既有接口契约**：沿用 `/api/admin/overview`、`/api/admin/stats`、`/api/admin/client-map`、`/api/admin/login-logs`、`/api/admin/selections`；`/api/admin/overview` 增加 1 个字段 `activeUsers7d`（已确认，见 §6.3）。
 
 ## 3. 非目标 / 反目标
 
@@ -54,9 +54,9 @@
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ 数据总览 · 字库、选票与客户端运行的实时观测     ● 每 15 秒自动刷新 · 上次更新 23:08:12  [刷新] [更多数据] │  44px
 ├───────────────┬──────────────┬──────────────┬──────────────┬─────────────────────────────────────────┤
-│ 在线客户端(碑)  │ 注册用户      │ 有效选票      │ 字迹图片      │ 字库字数                                 │  ~96px
+│ 在线客户端      │ 注册用户      │ 有效选票      │ 字迹图片      │ 字库字数                                 │  ~96px
 │ 3 / 5 台       │ 4            │ 152          │ 568,573      │ 5,542                                   │
-│ ▓▓▓▓░░ 在线率60%│ 待激活 1 ●   │ 近7天活跃 0   │ 已修复 0·好字152│ 字均 102.6 张                          │
+│ ▓▓▓▓░░ 在线率60%│ 待激活 1 ●   │ 近7天活跃 3   │ 已修复 0·好字152│ 字均 102.6 张                          │
 ├───────────────┴──────────────┴──────────────┴──────────────┴─────────────────────────────────────────┤
 │ 客户端位置分布    [全部 12 | 在线 3] [中国全图][定位点位][0.1×]      │ 登录与上线流水   共 37 条       │
 │                                                                      │ 01-01 15:11  ● 登录  管理员 admin│
@@ -64,17 +64,17 @@
 │                                                                      │ …（面板内部滚动）                │
 │ ● 在线 3  ○ 离线 9     已定位 12 / 12 · IP 城市级参考                   │ ‹ 第 1/2 页 ›                   │
 ├───────────────────────────────┬──────────────────────────┬───────────┴─────────────────────────────┤
-│ 最近入选字迹          选票明细 │ 书体分布      共 152 票   │ 朝代分布                      TOP 5     │  ~204px
-│ [字] 丁 行·苏轼        2 分钟前 │ 行 ▓▓▓▓▓▓▓▓ 60          │ 宋 ▓▓▓▓▓▓ 42                            │
-│ [字] 丁 楷·黄庭坚      5 分钟前 │ 楷 ▓▓▓▓▓▓ 54             │ 唐 ▓▓▓▓ 31                              │
-│ …（4 行）                     │ 草 ▓▓▓▓ 38               │ 明 ▓▓ 18                                │
+│ 最近入选字迹          选票明细 │ 书体分布      共 152 票   │ 热门字迹                按选票数     │  ~204px
+│ [字] 丁 行·苏轼        2 分钟前 │ 行 ▓▓▓▓▓▓▓▓ 60          │ 一 12票  丁 9票  七 8票  万 7票         │
+│ [字] 丁 楷·黄庭坚      5 分钟前 │ 楷 ▓▓▓▓▓▓ 54             │ 三 6票   上 5票  不 4票  与 3票         │
+│ …（4 行）                     │ 草 ▓▓▓▓ 38               │ （2×4 紧凑字迹格）                      │
 └───────────────────────────────┴──────────────────────────┴─────────────────────────────────────────┘
 ```
 
 - **Zone 1（头条）**：标题栏 + 5 KPI 带。
 - **Zone 2（解释）**：左「客户端位置分布」地图（主视区，~62% 宽）；右「登录与上线流水」（~38% 宽，面板内滚动）。
-- **Zone 3（细分）**：左「最近入选字迹」（4 行紧凑列表，可点开大图）；中「书体分布」；右「朝代分布」（各取 TOP 4–5，紧凑横条）。
-- **更多数据**：点击顶栏「更多数据」打开抽屉（右侧 480–560px 或居中 720px 弹窗），内含原「更多运营数据」的 热门字迹 8 宫格 + 完整书体/朝代分布 + 数据说明。
+- **Zone 3（细分）**：左「最近入选字迹」（4 行紧凑列表，可点开大图）；中「书体分布」（TOP 4–5，紧凑横条）；右「热门字迹」（2×4 紧凑字迹格，按选票数，可点击查看大图）。
+- **更多数据**：点击顶栏「更多数据」打开抽屉（右侧 560px），内含 热门字迹 8 宫格（大字视图）、完整书体分布（全部）、完整朝代分布（TOP 8）与数据说明。
 
 ### 5.2 高度预算（一屏核算）
 
@@ -110,13 +110,13 @@
 
 | # | 卡片 | 主值 | 上下文（sub） | 状态/交互 |
 |---|---|---|---|---|
-| 1 | **在线客户端**（深色「碑」卡：`--ov-ink` 底、`#F5F7F4` 字；左上第一位） | `clientsOnline` `<b>3</b>` `/ {clientsActive} 台活跃` | `在线率 60% · 7 天活跃 5 台 · 累计接入 12 台`；4px 进度条=在线率；分母为 0 时显示「暂无近 7 天活跃设备」 | 点击：地图切到「在线」筛选（无在线时按钮不强调） |
+| 1 | **在线客户端**（统一白卡，左上第一位；在线率 4px 绿色进度条承担状态强调） | `clientsOnline` `<b>3</b>` `/ {clientsActive} 台活跃` | `在线率 60% · 7 天活跃 5 台 · 累计接入 12 台`；4px 进度条=在线率；分母为 0 时显示「暂无近 7 天活跃设备」 | 点击：地图切到「在线」筛选（无在线时按钮不强调） |
 | 2 | 注册用户 | `users` | `待激活 {pendingUsers} 人`（>0 时以朱色小圆点+文字提示，可点击直达 用户管理 → 待激活筛选）；=0 时「全部已激活」 | 点击 → 用户管理 |
-| 3 | 有效选票 | `selections` | `近 7 天活跃 {quality.activeUsers7d} 人`（来自 stats.quality；可选后端补到 overview） | 点击 → 选票明细 |
+| 3 | 有效选票 | `selections` | `近 7 天活跃 {activeUsers7d} 人`（`/api/admin/overview` 已确认新增字段，参与 15s 轮询） | 点击 → 选票明细 |
 | 4 | 字迹图片 | `images` | `已修复 {repairedImages} · 好字 {goodImages}` | 点击 → 字库修复 |
 | 5 | 字库字数 | `chars` | `字均 {images/chars 保留 1 位} 张` | 点击 → 统计分析 |
 
-- 半透明分隔：白卡 `background: var(--surface); border:1px solid var(--ov-line); border-radius:10px; padding:12px 14px`；碑卡无边框圆角 10px。
+- 5 卡统一：`background: var(--ov-paper); border:1px solid var(--ov-line); border-radius:10px; padding:11px 14px 10px`；无深色碑卡。在线率进度条轨道 `--track`，填充 `--ov-online`。
 - 数字格式化沿用 `fmt()`（千分位）。
 - 每张卡为 `<button type="button">`（整卡可点，hover 边框变 `--line-strong`、`cursor:pointer`）；`aria-label` 读完整句（如「在线客户端 3 台，近 7 天活跃 5 台，累计接入 12 台」）。
 - 加载态：数字位与 sub 位显示灰条骨架（`.ov-sk`），不显示 `—` 半秒闪动。
@@ -139,19 +139,19 @@
 - 空态：`暂无登录日志`。
 - 移动端（≤1199 或 ≤900）可把该卡放到地图下方，或保留同列单列堆叠。
 
-#### 5.3.5 底部细带 `ov-ribbon`（3 列：1.35fr | 1fr | 1fr，gap 12，高 204）
+#### 5.3.5 底部细带 `ov-ribbon`（3 列：453 | 329.5 | 329.5，即约 1.35fr | 1fr | 1fr，gap 12，高 204）
 - **最近入选字迹**（`ov-recent`）：头 `最近入选字迹` + `选票明细` 链接（`goPage('selections')`）；正文 4 行紧凑行：
-  - 每行：`[36px 缩略图]` + `char`（衬线 17px）+ `style · author`（12px 截断）+ 右侧相对时间（如 `2 分钟前`）。
+  - 每行：`[32px 缩略图]` + `char`（衬线 16px）+ `style · author`（11.5px 截断）+ 右侧相对时间（如 `2 分钟前`）。
   - 点击行 → `openImage(...)` 大图（保持现有交互）。
   - 数据来源：`adminApi.selections('page=1&pageSize=4')`（现有 pageSize=6 可改 4；若保持 6 则内部滚动）。
-- **书体分布**：头 `书体分布` + `共 N 票`；TOP 4–5 行横向条（现有 `.dist-row` 精简版：名称 + 值 + 3px 条，不显示说明脚注）。
-- **朝代分布**：同上，TOP 4（无出处不计，和现状一致）。
-- 脚注（「按入选字迹所属书体统计」等）不再放在首屏，可移入「更多数据」抽屉。
+- **书体分布**（`ov-style`）：头 `书体分布` + `共 N 票`；TOP 4–5 行横向条（名称 + 4px 条 + 值，不显示说明脚注）。
+- **热门字迹**（`ov-hot`）：头 `热门字迹` + `按选票数`；2×4 紧凑字迹格（每格：衬线单字 20px + 票数 10px，点击可查看大图）；数据 `/api/admin/stats` `topImages` 前 8。
+- 朝代分布与脚注（「按入选字迹所属书体统计」等）移入「更多数据」抽屉。
 
 #### 5.3.6 「更多数据」抽屉（新）
 - 触发：顶栏「更多数据」按钮（或原 `<details>` 位置取消）。
-- 形式：右侧抽屉（宽 `min(560px, 92vw)`，`role="dialog" aria-modal="true"`，带遮罩）或居中弹窗（`min(900px, 92vw)`）；Esc / 点遮罩 / 关闭按钮关闭；打开时焦点移入、关闭后焦点回触发按钮。
-- 内容（复用现有 DOM/样式）：热门字迹（8 宫格，点击查看大图）、完整书体分布（全部）、完整朝代分布、数据说明 `.source-note`。
+- 形式：右侧抽屉（宽 `min(560px, 92vw)`，`role="dialog" aria-modal="true"`，带遮罩）；Esc / 点遮罩 / 关闭按钮关闭；打开时焦点移入、关闭后焦点回触发按钮。
+- 内容（复用现有 DOM/样式）：热门字迹 8 宫格大字视图（点击查看大图）、完整书体分布（全部）、完整朝代分布（TOP 8）、数据说明 `.source-note`。
 - 关闭后不改变页面滚动位置（页面本身无滚动）。
 
 ## 6. 数据与行为
@@ -162,14 +162,14 @@
 |---|---|---|
 | KPI 在线 | `clientsOnline` / `clientsActive` / `clientsTotal` | `/api/admin/overview` |
 | KPI 用户 | `users` / `pendingUsers` | 同上 |
-| KPI 选票 | `selections` + `quality.activeUsers7d`（stats） | overview + `/api/admin/stats` |
+| KPI 选票 | `selections` + `activeUsers7d`（新增） | `/api/admin/overview` |
 | KPI 字迹图片 | `images` / `repairedImages` / `goodImages` | overview |
 | KPI 字库字数 | `chars` + `images/chars` | overview |
 | 地图 | `points/total/mapped/mode` | `/api/admin/client-map?mode=all\|online` |
 | 流水 | `items/total/page/pageSize` | `/api/admin/login-logs?page&pageSize=20` |
 | 最近入选 | 前 4 条（`char/style/author/nickname/created_at/url`） | `/api/admin/selections?page=1&pageSize=4` |
-| 书体/朝代 | `byStyle` / `byDynasty` | `/api/admin/stats` |
-| 热门字迹 | `topImages`（8 条） | `/api/admin/stats` |
+| 书体/朝代 | `byStyle` / `byDynasty`（书体在首屏、朝代在抽屉） | `/api/admin/stats` |
+| 热门字迹 | `topImages`（8 条；首屏 2×4 紧凑格 + 抽屉大格） | `/api/admin/stats` |
 
 > 现有 `loadOverview()` 已并行请求 overview / stats / selections / audits 再拉 map+logs；新设计保持同样请求集合（selections pageSize 从 6 → 4；stats 仍只在初次与手动刷新时请求）。
 
@@ -183,9 +183,9 @@
 - 首次进入：`loading` 骨架；`loadOverview` 失败：页头下方出现一条内联错误条 `数据加载失败：{msg}  [重试]`（`role="alert"`），不再只用 toast。
 - 连续 4 次轮询失败或 `lastUpdatedAt` 超过 60s → 状态文字变为 `数据可能已过期 · 上次更新 HH:mm:ss`（琥珀色圆点+文字）。
 
-### 6.3 服务端（可选、低风险）
-- 建议在 `/api/admin/overview` 返回中增加 `activeUsers7d`（`SELECT COUNT(DISTINCT user_id) FROM selections WHERE created_at >= datetime('now','-7 days')`），这样 15s 轮询能更新 KPI 3 的上下文，前端不必为它轮询整个 `/stats`。
-- 其余接口无需改动。
+### 6.3 服务端小增量（用户已确认接受，实施批必做）
+- `/api/admin/overview` 返回中增加 `activeUsers7d`（`SELECT COUNT(DISTINCT user_id) FROM selections WHERE created_at >= datetime('now','-7 days')`），使 15s 轮询能更新 KPI 3 的上下文，前端不必为它轮询整个 `/stats`。
+- 补 1 条服务端单测；其余接口契约不变。
 
 ## 7. 视觉规范
 
@@ -244,7 +244,7 @@
 ## 12. 页面结构与样式改动点（给实现者）
 
 1. `web/src/views/Admin.vue`
-   - 总览 `<section class="view ov">` 模板重排为 `ov-head / ov-kpis / ov-main(ov-map + ov-log) / ov-ribbon(ov-recent + ov-style + ov-dynasty)` + 抽屉。
+   - 总览 `<section class="view ov">` 模板重排为 `ov-head / ov-kpis / ov-main(ov-map + ov-log) / ov-ribbon(ov-recent + ov-style + ov-hot)` + 抽屉（含 `ov-dynasty`）。
    - 现有 `<details class="ov-more">` 内容移入抽屉（可复用相同 class）。
    - 新增 computed：`onlineRate`、`kpiContext` 等；`lastUpdatedAt`、`pollFailed`、`loading` 状态。
    - 轮询：`startLoginLogPolling()` 改为 `startOverviewPolling()`（overview+map+logs），`visibilitychange` 监听补刷。
@@ -253,7 +253,7 @@
    - 抽屉状态 `ovMoreOpen`；Esc/遮罩关闭；焦点管理。
 2. `web/src/views/admin.css`
    - 重写 `.ov*` 段落；新增 `.shell.fit-overview` 布局（`height:100dvh; overflow:hidden` 等，参考 `.shell.fit-repair`）。
-   - 新增 `.ov-kpis`、`.ov-kpi`、`.ov-kpi--dark`、`.ov-main`、`.ov-ribbon`、`.ov-drawer`、`.ov-sk`（骨架）等。
+   - 新增 `.ov-kpis`、`.ov-kpi`（5 卡统一白底，无 `--dark` 变体）、`.ov-main`、`.ov-ribbon`、`.ov-hot`（热门字迹 2×4 格）、`.ov-drawer`、`.ov-sk`（骨架）等。
    - 适配 1200/900/520 断点与 `max-height:760px`。
 3. `web/src/components/WorldMap.vue`
    - `.wm-map` 高度改 `height:100%; min-height:280px`（父容器给高度）；其余逻辑不变。
@@ -264,18 +264,20 @@
 ## 13. 验收标准
 
 ### 设计批（本次交付）
-- 调研文档、设计文档、设计稿 HTML + 1440×900 截图产出，并在设计稿中**无页面级纵向滚动**。
-- 设计稿为自包含静态 HTML（无外链、无构建）；截图由 headless Edge 在 `--window-size=1440,900` 下生成：
-  - `docs/设计稿-总览一屏统览-2027-01-01.png`（一屏主视图）
+- 调研文档、设计文档、Pencil 主稿与静态 HTML 对照稿 + 截图产出，并在设计稿中**无页面级纵向滚动**。
+- Pencil 主稿：`pick-overview-one-screen.pen` 两画板、`Get` 布局校验 0 problems、导出两张 1440×900 PNG（主屏 + 抽屉态）。
+- 静态参考稿为自包含 HTML（无外链、无构建），已同步用户确认的 5 项决策；截图由 headless Edge 生成：
+  - `docs/设计稿-总览一屏统览-2027-01-01.png`（1440×900 一屏主视图）
+  - `docs/设计稿-总览一屏统览-1366x768-2027-01-01.png`（1366×768 一屏）
   - `docs/设计稿-总览一屏统览-更多数据抽屉-2027-01-01.png`（抽屉打开态；HTML 加 `#more` 锚点）
 - 计划/清单/记录提交推送。
 
 ### 实施批（后续）
 1. 1440×900 与 1366×768 下：`document.documentElement.scrollHeight <= window.innerHeight`（总览页无页面滚动）；各面板内部可滚。
-2. 5 个 KPI 的数值与文案与 `/api/admin/overview`+`/api/admin/stats` 一致；`pendingUsers>0` 时显示「待激活 N 人」；`clientsActive=0` 显示空态文案而非 0%。
-3. 15s 轮询后「上次更新」时间变化、KPI/地图/流水更新；`visibilitychange` 隐藏时暂停；手动刷新后更新时间刷新。
+2. 5 个统一白卡 KPI 的数值与文案与 `/api/admin/overview`（含 `activeUsers7d`）一致；`pendingUsers>0` 时显示「待激活 N 人」；`clientsActive=0` 显示空态文案而非 0%。
+3. 15s 轮询后「上次更新」时间变化、KPI（含 `activeUsers7d`）/地图/流水更新；`visibilitychange` 隐藏时暂停；手动刷新后更新时间刷新。
 4. 流水紧凑列表无横向滚动；分页可切换（`loginLogPages` 生效）。
-5. 「更多数据」抽屉：开/关、Esc、遮罩、焦点恢复；内容含热门字迹/书体/朝代。
+5. 底部细带含「最近入选 | 热门字迹 | 书体分布」；「更多数据」抽屉：开/关、Esc、遮罩、焦点恢复；内容含热门字迹大格/完整书体/朝代分布。
 6. 390×844 移动端：无横向溢出，KPI 2 列，单列排布，可正常滚动阅读。
 7. 无障碍：所有状态文字非仅颜色；KPI 为可聚焦按钮并有可读 `aria-label`；无 axe 明显问题。
 8. `npm run build`、`npm run test:repair`、既有服务端测试通过；无 console 错误。
@@ -283,17 +285,21 @@
 ## 14. 实施拆分建议（确认后另起批次）
 
 - **A. 前端结构重排（必做）**：Admin.vue 模板/脚本 + admin.css + WorldMap 高度自适应 + 轮询/上次更新 + 抽屉。
-- **B. 服务端小增量（可选）**：`/api/admin/overview` 增加 `activeUsers7d`（+ 1 条单测）。
+- **B. 服务端小增量（已确认，必做）**：`/api/admin/overview` 增加 `activeUsers7d`（+ 1 条单测）。
 - **C. 实测与归档**：CDP 脚本（4 个视口 + 轮询/抽屉断言）+ 本地/生产部署 + 实测记录。
 - 预计改动文件：`web/src/views/Admin.vue`、`web/src/views/admin.css`、`web/src/components/WorldMap.vue`、`server/src/index.js`、新增 CDP 脚本与文档；无新依赖。
 
-## 15. 待用户确认的问题（我的默认选择，可直接改）
+## 15. 用户已确认的设计决策（2027-01-01 选择框）
 
-1. **一屏口径**：默认「1440×900 与 1366×768 两档桌面均无页面滚动」；是否只要求 1440×900？
-2. **首张 KPI**：默认保留深色「碑」卡样式给「在线客户端」（右 4 张白卡）；还是全部统一白卡？
-3. **底部细带**：默认「最近入选字迹 | 书体分布 | 朝代分布」；也可换成「最近入选 | 热门字迹」。热门字迹默认进「更多数据」抽屉。
-4. **流水区**：默认紧凑两行列表 + 面板内滚动 + 底部页码（pageSize 20）；也可只展示最近 5–8 条 + 「查看全部」。
-5. **是否接受服务端小增量**（overview 增加 `activeUsers7d`，1 行查询）以让 7 天活跃上下文也参与 15s 轮询？
+| # | 决策项 | 确认结果 |
+|---|---|---|
+| 1 | 一屏口径 | **1440×900 与 1366×768 均一屏**（无页面级滚动） |
+| 2 | 首张 KPI 样式 | **全部统一白卡**（不设深色碑卡；在线率由 4px 绿色进度条+文字承担） |
+| 3 | 底部细带内容 | **最近入选字迹 \| 热门字迹 \| 书体分布**（朝代分布移入抽屉） |
+| 4 | 流水区形态 | **紧凑两行列表 + 面板内滚动 + 页码**（pageSize 20） |
+| 5 | 服务端小增量 | **接受**：`/api/admin/overview` 增加 `activeUsers7d`，参与 15s 轮询 |
+
+> 上述决策已同步至 Pencil 设计稿两画板与本文档全部章节；实施批直接按此执行。
 
 ## 16. 留给出实现者的判断（我的默认）
 
@@ -307,7 +313,7 @@
 
 - 文档：`pick-overview-one-screen.pen`（仓库副本 `docs/设计稿-Pencil-总览一屏统览-2027-01-01.pen`）
 - 画板 1：`总览 · 一屏统览 1440×900`
-  - 结构：`侧栏`（品牌区 / 数据 / 管理 / 账户区）+ `主区` → `内容区` = 页头（44）+ `核心指标带`（5×217.6×96）+ `主视区`（492：地图卡 700 + 流水卡 424）+ `底部细带`（204：最近入选 453 + 书体 329.5 + 朝代 329.5）；间距 12，内容内边距 14/24。
+  - 结构：`侧栏`（品牌区 / 数据 / 管理 / 账户区）+ `主区` → `内容区` = 页头（44）+ `核心指标带`（5×217.6×96，**5 张统一白卡**）+ `主视区`（492：地图卡 700 + 流水卡 424）+ `底部细带`（204：最近入选 453 + 书体 329.5 + 热门字迹 329.5）；间距 12，内容内边距 14/24。
   - 变量固化：`$bg $paper $ink $ink2 $ink3 $line $accent $accentSoft $ovInk $ovInk2 $ovInk3 $ovLine $online $seal $barGreen $track $dynBar` 等；字体 `$fontSerif = Noto Serif SC`、`$fontSans = Noto Sans SC`、`$fontMono = Roboto Mono`（Pencil 中 SimSun/Consolas 不被接受，已换用可用字体）。
   - 布局校验：`Get` 遍历无 clipped / overlap（0 problems），导出尺寸 1440×900。
 - 画板 2：`总览 · 更多数据抽屉 1440×900`
