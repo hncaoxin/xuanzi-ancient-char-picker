@@ -1,5 +1,5 @@
 <template>
-  <div class="wm">
+  <div class="wm" :class="{ 'is-full': full }">
     <div class="wm-map-wrap">
       <div class="wm-map" ref="mapEl" role="region" aria-label="客户端分布地图" tabindex="0"></div>
       <div class="wm-overlay">
@@ -9,6 +9,7 @@
           <button type="button" class="wm-tab wm-reset" @click="showChina">中国全图</button>
           <button type="button" class="wm-tab wm-far" title="缩放到已定位点位范围" aria-label="定位到已标记客户端" @click="fitMapped">定位点位</button>
           <button type="button" class="wm-tab wm-far" title="缩放到最小比例 0.1×" aria-label="缩放到 0.1 倍全局视图" @click="showScale(0.1)">0.1×</button>
+          <button type="button" class="wm-tab wm-full" :aria-pressed="String(full)" :title="full ? '退出全屏 (Esc)' : '全屏查看地图'" @click="toggleFull">{{ full ? '退出全屏' : '全屏' }}</button>
         </div>
       </div>
       <div v-if="!mapped" class="wm-empty" aria-live="polite">暂无可定位的客户端（等待上报公网 IP/心跳）</div>
@@ -41,6 +42,7 @@ const props = defineProps({
 defineEmits(['update:modelValue'])
 
 const mapEl = ref(null)
+const full = ref(false)
 let map = null
 let layer = null
 let ro = null
@@ -63,6 +65,13 @@ function fitMapped() {
   if (!bounds.length) { showChina(); return }
   if (bounds.length === 1) { map.setView(bounds[0], 6, { animate: false }); return }
   map.fitBounds(L.latLngBounds(bounds), { padding: [36, 36], maxZoom: 7, animate: false })
+}
+function toggleFull() {
+  full.value = !full.value
+  setTimeout(() => { if (map) map.invalidateSize() }, 80)
+}
+function onKeyMap(e) {
+  if (e.key === 'Escape' && full.value) { full.value = false; setTimeout(() => { if (map) map.invalidateSize() }, 80) }
 }
 
 const onlineCount = computed(() => (props.points || []).filter(p => p.status === 'online').length)
@@ -111,6 +120,7 @@ function renderMarkers() {
 }
 
 onMounted(async () => {
+  window.addEventListener('keydown', onKeyMap)
   await nextTick()
   if (!mapEl.value) return
   map = L.map(mapEl.value, {
@@ -220,15 +230,20 @@ watch(() => props.points, () => { renderMarkers() }, { deep: true })
 watch(() => props.modelValue, () => { setTimeout(() => { if (map) map.invalidateSize() }, 50) })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeyMap)
   if (ro && mapEl.value) { try { ro.unobserve(mapEl.value) } catch {} ro = null }
   if (map) { map.remove(); map = null; layer = null }
 })
 </script>
 
 <style scoped>
-.wm{background:transparent;border:0;padding:0;box-shadow:none}
-.wm-map-wrap{position:relative;border-radius:6px;overflow:hidden;border:1px solid var(--ov-line,#DDE1DC);background:#EEF3F7}
-.wm-map{width:100%;height:min(58vh,600px);min-height:420px;background:#EEF3F7}
+.wm{background:transparent;border:0;padding:0;box-shadow:none;display:flex;flex-direction:column;min-height:0;height:100%}
+.wm-map-wrap{position:relative;border-radius:6px;overflow:hidden;border:1px solid var(--ov-line,#DDE1DC);background:#EEF3F7;flex:1;min-height:0;display:flex}
+.wm-map{width:100%;height:100%;min-height:280px;flex:1;background:#EEF3F7}
+.wm.is-full{position:fixed;inset:16px;z-index:1200;background:var(--ov-paper,#FDFDFB);padding:12px;border:1px solid var(--ov-line,#DDE1DC);border-radius:10px;box-shadow:0 18px 48px rgba(29,27,24,.22)}
+.wm.is-full .wm-map-wrap{min-height:0}
+.wm.is-full .wm-map{min-height:0}
+.wm-full{color:var(--ov-ink,#1A211F);font-weight:500}
 :deep(.leaflet-container){background:#eef3f7}
 /* canvas 瓦片：尺寸由 JS 按 (S+B)/dpr 精确设置（含 1 源像素 bleed），
    不在 CSS 里写死 257px，否则 DPR≠1 时 bitmap/CSS 比例失配会产生二次重采样模糊。 */

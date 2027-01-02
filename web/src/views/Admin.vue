@@ -1,4 +1,4 @@
-<script setup>
+﻿<script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import WorldMap from '../components/WorldMap.vue'
 import { adminApi, getAdminToken, setAdminToken, clearAdminToken } from '../api'
@@ -14,7 +14,7 @@ import {
 } from '../lib/repairEditorState'
 
 const PAGE_META = {
-  overview: { title: '数据总览', sub: '字库、选票、用户与审计的实时概览', crumb: '总览' },
+  overview: { title: '????', sub: '????????????????', crumb: '??' },
   analytics: { title: '统计分析', sub: '覆盖、趋势、画像、质量与长尾的全量分析', crumb: '统计分析' },
   repair: { title: '字库修复', sub: '基础字库与修复库：逐字检查字迹，一键七步修复后另存版本', crumb: '字库修复' },
   good: { title: '好字库', sub: '用户选出的好字，按当前修复版本展示', crumb: '好字库' },
@@ -85,6 +85,12 @@ const clientMap = ref({ mode: 'all', total: 0, mapped: 0, points: [] })
 const clientMapMode = ref('all')
 const loginLogs = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '' })
 let loginLogTimer = null
+const lastUpdatedAt = ref(null)
+const overviewUpdating = ref(false)
+const overviewError = ref('')
+const ovMoreOpen = ref(false)
+const ovMoreTrigger = ref(null)
+let overviewVisHandler = null
 const releases = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '' })
 const feedbacks = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', status: '' })
 const releaseForm = ref({ app_name:'XuanziDesktop', platform:'all', version:'', download_url:'', sha256:'', notes:'', force_update:false, enabled:true })
@@ -98,6 +104,26 @@ const users = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', userType:
 const sels = ref({ items: [], total: 0, page: 1, pageSize: 25, q: '', char: '', style: '', user_type: '', age_group: '', user_id: 0, user_label: '' })
 const audits = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', action: '' })
 const loginLogPages = computed(() => Math.max(1, Math.ceil((loginLogs.value.total || 0) / (loginLogs.value.pageSize || 1))))
+const overviewOnlineRate = computed(() => {
+  const active = overview.value?.clientsActive || 0
+  if (!active) return 0
+  return Math.round(((overview.value?.clientsOnline || 0) / active) * 100)
+})
+const overviewAvgImages = computed(() => {
+  const c = overview.value?.chars || 0
+  return c ? ((overview.value?.images || 0) / c).toFixed(1) : '0'
+})
+const overviewLastUpdatedLabel = computed(() => {
+  if (!lastUpdatedAt.value) return '?'
+  const d = new Date(lastUpdatedAt.value)
+  return d.toLocaleTimeString('zh-CN', { hour12: false })
+})
+const overviewStale = computed(() => !!(lastUpdatedAt.value && (Date.now() - lastUpdatedAt.value > 60000)))
+const overviewStatusText = computed(() => {
+  if (overviewError.value) return `???? ? ???? ${overviewLastUpdatedLabel.value}`
+  if (overviewStale.value) return `??????? ? ???? ${overviewLastUpdatedLabel.value}`
+  return `???? ${overviewLastUpdatedLabel.value}`
+})
 const good = ref({ items: [], total: 0, page: 1, pageSize: 24, char: '', style: '', userId: 0, loading: false })
 const repair = ref({
   items: [], total: 0, page: 1, pageSize: 24, q: '', char: '', style: '', state: '',
@@ -880,25 +906,53 @@ async function setFeedbackStatus(row, status) {
   try { await adminApi.updateClientFeedbackStatus(row.id, { status, admin_note: row.admin_note || '' }); row.status = status; toast('状态已更新') } catch (e) { if (!handleUnauthorized(e)) toast('更新失败：' + e.message) }
   finally { feedbackSavingId.value = 0 }
 }
-function startLoginLogPolling() {
-  stopLoginLogPolling()
-  loginLogTimer = setInterval(() => {
-    if (document.visibilityState === 'hidden') return
-    if (page.value !== 'overview') return
-    loadLoginLogs(loginLogs.value.page)
-    loadClientMap(clientMapMode.value)
-  }, 15000)
+async function pollOverview(silent = true) {
+  if (document.visibilityState === 'hidden' || page.value !== 'overview') return
+  overviewUpdating.value = true
+  try {
+    const [o, map, logs] = await Promise.all([
+      adminApi.overview(),
+      adminApi.clientMap(clientMapMode.value),
+      adminApi.loginLogs(new URLSearchParams({ page: String(loginLogs.value.page || 1), pageSize: String(loginLogs.value.pageSize || 20), q: loginLogs.value.q || '' }).toString()),
+    ])
+    overview.value = o || overview.value || {}
+    clientMap.value = map || { mode: clientMapMode.value, total: 0, mapped: 0, points: [] }
+    loginLogs.value = { ...loginLogs.value, ...(logs || {}) }
+    lastUpdatedAt.value = Date.now()
+    overviewError.value = ''
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    overviewError.value = e?.message || '更新失败'
+    if (!silent) toast('加载总览失败：' + (e?.message || '未知错误'))
+  } finally {
+    overviewUpdating.value = false
+  }
 }
-function stopLoginLogPolling() {
+
+function startLoginLogPolling() { startOverviewPolling() }
+function startOverviewPolling() {
+  stopOverviewPolling()
+  loginLogTimer = setInterval(() => { void pollOverview(true) }, 15000)
+  if (!overviewVisHandler) {
+    overviewVisHandler = () => {
+      if (document.visibilityState === 'visible' && page.value === 'overview') void pollOverview(true)
+    }
+    document.addEventListener('visibilitychange', overviewVisHandler)
+  }
+}
+function stopLoginLogPolling() { stopOverviewPolling() }
+function stopOverviewPolling() {
   if (loginLogTimer) { clearInterval(loginLogTimer); loginLogTimer = null }
 }
 
 async function loadOverview() {
+  overviewUpdating.value = true
+  overviewError.value = ''
   try {
     const [o, s, r, a] = await Promise.all([
       adminApi.overview(),
       adminApi.stats(),
-      adminApi.selections('page=1&pageSize=6'),
+      adminApi.selections('page=1&pageSize=4'),
       adminApi.audits('page=1&pageSize=1'),
     ])
     overview.value = o || {}
@@ -906,12 +960,17 @@ async function loadOverview() {
     recent.value = r.items || []
     if (!audits.value.items.length) audits.value.total = a.total || 0
     await Promise.allSettled([loadClientMap(clientMapMode.value), loadLoginLogs(1)])
-    startLoginLogPolling()
+    lastUpdatedAt.value = Date.now()
+    startOverviewPolling()
   } catch (e) {
     if (handleUnauthorized(e)) return
-    toast('加载总览失败：' + e.message)
+    overviewError.value = e?.message || '更新失败'
+    toast('加载总览失败：' + (e?.message || '未知错误'))
+  } finally {
+    overviewUpdating.value = false
   }
 }
+
 async function ensureOverview() { if (!overview.value) await loadOverview() }
 
 async function loadAnalytics() {
@@ -1041,6 +1100,28 @@ function onGlobalResize() { hideLibraryFlyout(); exportOpen.value = false }
 function onDocKeydown(e) {
   if (e.key === 'Escape' && libraryFlyoutOpen.value) { hideLibraryFlyout(); libraryBtnRef.value?.focus?.(); return }
 }
+function openOvMore(e) {
+  ovMoreTrigger.value = e?.currentTarget || null
+  ovMoreOpen.value = true
+  document.body.style.overflow = 'hidden'
+  nextTick(() => { document.querySelector('.ov-drawer .ov-drawer-close')?.focus?.() })
+}
+function closeOvMore() {
+  ovMoreOpen.value = false
+  document.body.style.overflow = ''
+  nextTick(() => { ovMoreTrigger.value?.focus?.() })
+}
+function gotoPendingUsers() {
+  users.value.activation = 'pending'
+  users.value.page = 1
+  goPage('users')
+  loadUsers(1)
+}
+function focusOnlineClients() {
+  if ((overview.value?.clientsOnline || 0) <= 0) return
+  loadClientMap('online')
+}
+
 function goPage(p) {
   if (!PAGE_META[p]) p = 'overview'
   page.value = p
@@ -4482,15 +4563,15 @@ onMounted(async () => {
   window.addEventListener('keyup', onKeyUp)
   window.addEventListener('blur', onBlurWindow)
   window.addEventListener('resize', onRepairResize)
-  window.addEventListener('resize', hideLibraryFlyout)
+  window.addEventListener('resize', onGlobalResize)
   document.addEventListener('pointerdown', onDocPointerDown, true)
   document.addEventListener('keydown', onDocKeydown)
+  booting.value = false
   if (authed.value) {
     // 服务重启会让内存里的图片会话失效，先用现有管理员 token 补发 cookie，避免缩略图 403
-    await adminApi.imgSession().catch(() => {})
-    await Promise.all([loadFilters(), loadOverview()])
+    void adminApi.imgSession().catch(() => {})
+    void Promise.allSettled([loadFilters(), loadOverview()])
   }
-  booting.value = false
   await nextTick()
   // 舞台尺寸变化（侧栏收起、窗口缩放、分页高度变化）时保持整图完整可见
   if (repairStageEl.value && typeof ResizeObserver !== 'undefined') {
@@ -4503,6 +4584,9 @@ onMounted(async () => {
   }
 })
 onUnmounted(() => {
+  if (overviewVisHandler) { document.removeEventListener('visibilitychange', overviewVisHandler); overviewVisHandler = null }
+  stopOverviewPolling()
+  closeOvMore()
   document.removeEventListener('pointerdown', onDocPointerDown, true)
   document.removeEventListener('keydown', onDocKeydown)
   document.removeEventListener('click', onDocClick)
@@ -4584,7 +4668,7 @@ onUnmounted(() => {
     </div>
 
     <template v-else>
-      <div class="shell" :class="{ 'fit-repair': page === 'repair', 'rail-collapsed': railCollapsed }">
+      <div class="shell" :class="{ 'fit-repair': page === 'repair', 'fit-overview': page === 'overview', 'rail-collapsed': railCollapsed }">
                 <aside class="rail" :class="{ collapsed: railCollapsed, open: railOpen }" aria-label="后台导航">
           <div class="rail-head">
             <button class="brand" type="button" @click="goPage('overview')" :title="railCollapsed ? '古字真迹' : ''" aria-label="回到数据总览" data-tip="古字真迹">
@@ -4712,146 +4796,206 @@ onUnmounted(() => {
 
           <div class="content">
             <!-- overview -->
-            <section v-show="page === 'overview'" class="view ov" aria-label="数据总览">
+            <section v-show="page === 'overview'" class="view ov" aria-label="????">
               <header class="ov-head">
-                <div>
-                  <h2 class="ov-title">数据总览</h2>
-                  <p class="ov-desc">字库、选票与客户端运行的实时观测</p>
+                <div class="ov-head-left">
+                  <h2 class="ov-title">????</h2>
+                  <p class="ov-desc">????????????????</p>
                 </div>
                 <div class="ov-head-actions">
-                  <span class="ov-sync" :class="{ live: (overview?.clientsOnline || 0) > 0 }"><i aria-hidden="true"></i>每 15 秒自动刷新</span>
-                  <button class="ov-refresh" type="button" @click="refreshPage">刷新</button>
+                  <span class="ov-sync" :class="{ live: (overview?.clientsOnline || 0) > 0, warn: !!overviewError || overviewStale }">
+                    <i aria-hidden="true"></i><span>? 15 ?????</span>
+                  </span>
+                  <span class="ov-updated" aria-live="polite">? {{ overviewStatusText }}</span>
+                  <span v-if="overviewUpdating" class="ov-updating">????</span>
+                  <button class="ov-refresh" type="button" :disabled="overviewUpdating" @click="loadOverview">{{ overviewUpdating ? '????' : '??' }}</button>
+                  <button class="ov-more-btn" type="button" aria-haspopup="dialog" :aria-expanded="String(ovMoreOpen)" @click="openOvMore($event)">? ????</button>
                 </div>
               </header>
 
-              <section class="ov-desk" aria-label="客户端在线状态与位置分布">
-                <div class="ov-stele">
-                  <div class="ov-stele-top">
-                    <span class="ov-stele-label">当前在线客户端</span>
-                    <div class="ov-stele-value">
-                      <b>{{ overview ? fmt(overview.clientsOnline) : '—' }}</b>
-                      <span>/ {{ overview ? fmt(overview.clientsActive ?? overview.clientsTotal) : '—' }} 台活跃</span>
-                    </div>
-                    <div class="ov-gauge" role="img" :aria-label="'在线率 ' + (overview?.clientsActive ? Math.round((overview.clientsOnline / overview.clientsActive) * 100) : 0) + '%'">
-                      <i :style="{ width: (overview?.clientsActive ? (overview.clientsOnline / overview.clientsActive) * 100 : 0) + '%' }"></i>
-                      <span aria-hidden="true"></span>
-                    </div>
-                    <div class="ov-gauge-meta">
-                      <span>在线率 {{ overview?.clientsActive ? Math.round((overview.clientsOnline / overview.clientsActive) * 100) : 0 }}%（近 7 天活跃设备）</span>
-                      <span>累计接入 {{ overview ? fmt(overview.clientsTotal) : '—' }}</span>
-                    </div>
-                  </div>
-                  <dl class="ov-ledger">
-                    <div><dt>注册用户</dt><dd>{{ overview ? fmt(overview.users) : '—' }}</dd></div>
-                    <div><dt>有效选票</dt><dd>{{ overview ? fmt(overview.selections) : '—' }}</dd></div>
-                    <div><dt>字迹图片</dt><dd>{{ overview ? fmt(overview.images) : '—' }}</dd></div>
-                    <div><dt>字库字数</dt><dd>{{ overview ? fmt(overview.chars) : '—' }}</dd></div>
-                  </dl>
-                  <p class="ov-stele-foot">已定位 {{ fmt(clientMap.mapped || 0) }} / {{ fmt(clientMap.total || 0) }} · IP 城市级参考</p>
-                </div>
-                <div class="ov-field">
-                  <div class="ov-field-head">
-                    <h3 id="h-map">客户端位置分布</h3>
-                    <span>按来源与上报 IP 定位，点击点位查看详情</span>
-                  </div>
-                  <WorldMap
-                    :points="clientMap.points || []"
-                    :total="clientMap.total || 0"
-                    :mapped="clientMap.mapped || 0"
-                    :model-value="clientMapMode"
-                    @update:model-value="loadClientMap($event)"
-                  />
-                </div>
-              </section>
+              <div v-if="overviewError && !overview" class="ov-alert" role="alert">
+                <span>???????{{ overviewError }}</span>
+                <button type="button" class="text-link" @click="loadOverview">??</button>
+              </div>
 
-              <div class="ov-lower">
-                <section class="card ov-log" aria-labelledby="h-loginlog">
-                  <div class="card-head">
-                    <h2 id="h-loginlog">登录与上线流水</h2>
-                    <span class="card-note">共 {{ fmt(loginLogs.total) }} 条</span>
+              <ul class="ov-kpis" aria-label="????">
+                <li>
+                  <button class="ov-kpi" type="button" :aria-label="`????? ${overview?.clientsOnline ?? 0} ?`" @click="focusOnlineClients">
+                    <span class="k-label">?????</span>
+                    <span class="k-value">{{ overview ? fmt(overview.clientsOnline) : '?' }}<small v-if="overview">/ {{ fmt(overview.clientsActive ?? overview.clientsTotal) }} ???</small></span>
+                    <span class="kbar" role="progressbar" aria-label="???" :aria-valuenow="overviewOnlineRate" aria-valuemin="0" aria-valuemax="100"><i :style="{ width: overviewOnlineRate + '%' }"></i></span>
+                    <span class="k-sub" v-if="(overview?.clientsActive || 0) > 0">??? {{ overviewOnlineRate }}% ? ???? {{ fmt(overview?.clientsTotal || 0) }} ?</span>
+                    <span class="k-sub" v-else>??? 7 ????? ? ???? {{ fmt(overview?.clientsTotal || 0) }} ?</span>
+                  </button>
+                </li>
+                <li>
+                  <div class="ov-kpi ov-kpi-static" role="button" tabindex="0" @click="goPage('users')" @keydown.enter.prevent="goPage('users')" @keydown.space.prevent="goPage('users')">
+                    <span class="k-label">????</span>
+                    <span class="k-value">{{ overview ? fmt(overview.users) : '?' }}</span>
+                    <span class="k-sub k-sub-warn" v-if="(overview?.pendingUsers || 0) > 0">
+                      <button type="button" class="ov-inline-link warn" @click.stop="gotoPendingUsers()"><i class="k-dot" aria-hidden="true"></i>??? {{ fmt(overview?.pendingUsers || 0) }} ?</button>
+                    </span>
+                    <span class="k-sub" v-else>?????</span>
                   </div>
-                  <div class="table-wrap">
-                    <table class="table ov-table">
-                      <thead><tr><th>时间</th><th>角色</th><th>用户/账号</th><th>客户端</th><th>版本</th><th>来源 IP</th><th>地理位置</th><th>事件</th><th>运行时间</th><th>登录次数</th></tr></thead>
-                      <tbody>
-                        <tr v-for="r in loginLogs.items" :key="r.id">
-                          <td class="mono">{{ r.created_at || '—' }}</td>
-                          <td>{{ r.actor_role === 'admin' ? '管理员' : '用户' }}</td>
-                          <td>{{ r.username || '—' }}</td>
-                          <td>{{ r.app_name || r.client_id || 'Web' }}</td>
-                          <td>{{ r.app_version || '—' }}</td>
-                          <td class="mono">{{ r.ip || r.reported_ip || '—' }}</td>
-                          <td>{{ [r.country,r.region,r.city].filter(Boolean).join(' / ') || '—' }}</td>
-                          <td><span class="ov-evt" :class="r.event">{{ eventLabel(r.event) }}</span></td>
-                          <td>{{ fmtDurationMs(r.duration_ms) }}</td>
-                          <td class="num">{{ r.login_count == null ? '—' : fmt(r.login_count) }}</td>
-                        </tr>
-                        <tr v-if="!loginLogs.items.length"><td colspan="10" class="empty">暂无登录日志</td></tr>
-                      </tbody>
-                    </table>
+                </li>
+                <li>
+                  <button class="ov-kpi" type="button" @click="goPage('selections')">
+                    <span class="k-label">????</span>
+                    <span class="k-value">{{ overview ? fmt(overview.selections) : '?' }}</span>
+                    <span class="k-sub">? 7 ??? {{ fmt(overview?.activeUsers7d || 0) }} ?</span>
+                  </button>
+                </li>
+                <li>
+                  <button class="ov-kpi" type="button" @click="goPage('repair')">
+                    <span class="k-label">????</span>
+                    <span class="k-value">{{ overview ? fmt(overview.images) : '?' }}</span>
+                    <span class="k-sub">??? {{ fmt(overview?.repairedImages || 0) }} ? ?? {{ fmt(overview?.goodImages || 0) }}</span>
+                  </button>
+                </li>
+                <li>
+                  <button class="ov-kpi" type="button" @click="goPage('analytics')">
+                    <span class="k-label">????</span>
+                    <span class="k-value">{{ overview ? fmt(overview.chars) : '?' }}</span>
+                    <span class="k-sub">?? {{ overviewAvgImages }} ?</span>
+                  </button>
+                </li>
+              </ul>
+
+              <div class="ov-main">
+                <section class="card ov-map" aria-labelledby="h-map">
+                  <div class="card-head">
+                    <h3 id="h-map">???????</h3>
+                    <span class="card-note">????????</span>
+                  </div>
+                  <div class="ov-map-body">
+                    <WorldMap
+                      :points="clientMap.points || []"
+                      :total="clientMap.total || 0"
+                      :mapped="clientMap.mapped || 0"
+                      :model-value="clientMapMode"
+                      @update:model-value="loadClientMap($event)"
+                    />
                   </div>
                 </section>
 
-                <section class="card ov-recent" aria-labelledby="h-recent">
-                  <div class="card-head"><h2 id="h-recent">最近入选字迹</h2><button class="text-link" type="button" @click="goPage('selections')">选票明细</button></div>
-                  <div class="recent">
-                    <button v-for="r in recent" :key="r.id" class="rr-row" type="button" @click="openImage(r, recent)">
-                      <span class="rr-spec"><img v-if="imgSrc(r)" :src="imgSrc(r)" alt="" loading="lazy"><span v-else class="rr-fallback">{{ r.char }}</span></span>
-                      <span class="rr-body">
-                        <span class="rr-line"><b>{{ r.char }}</b><span>{{ r.style || '—' }} · {{ r.author || '佚名' }}{{ r.dynasty ? ' · ' + r.dynasty : '' }}</span></span>
-                        <span class="rr-sub">{{ r.nickname || '—' }} 入选</span>
-                      </span>
-                      <time class="rr-time">{{ relTime(r.created_at) }}</time>
-                    </button>
-                    <div v-if="!recent.length" class="empty">暂无选票</div>
+                <section class="card ov-log" aria-labelledby="h-loginlog">
+                  <div class="card-head">
+                    <h3 id="h-loginlog">???????</h3>
+                    <span class="card-note">? {{ fmt(loginLogs.total) }} ?</span>
                   </div>
-                  <p class="card-foot">按提交时间倒序 · 点击字迹查看大图与出处</p>
+                  <div class="ov-log-list" role="log" aria-label="???????">
+                    <article v-for="r in loginLogs.items" :key="r.id" class="log-row" :title="`???? ${fmtDurationMs(r.duration_ms)} ? ???? ${r.login_count == null ? '?' : fmt(r.login_count)}`">
+                      <div class="log-row-top">
+                        <span class="lr-time">{{ (r.created_at || '').slice(5, 16) || '?' }}</span>
+                        <span class="lr-evt" :class="r.event"><i aria-hidden="true"></i>{{ eventLabel(r.event) }}</span>
+                        <span class="lr-role">{{ r.actor_role === 'admin' ? '???' : '??' }}</span>
+                        <span class="lr-name">{{ r.username || '?' }}</span>
+                      </div>
+                      <div class="lr-sub">{{ [r.app_name || r.client_id || 'Web', r.app_version, r.ip || r.reported_ip, [r.country,r.region,r.city].filter(Boolean).join(' ')].filter(Boolean).join(' ? ') || '?' }}</div>
+                    </article>
+                    <div v-if="!loginLogs.items.length" class="empty">??????</div>
+                  </div>
+                  <div class="log-pager">
+                    <span class="log-pager-note">MM-DD HH:mm ? ????????/????</span>
+                    <div class="pager-btns">
+                      <button type="button" aria-label="???" :disabled="loginLogs.page <= 1" @click="loadLoginLogs(loginLogs.page - 1)">?</button>
+                      <span>{{ loginLogs.page }} / {{ loginLogPages }}</span>
+                      <button type="button" aria-label="???" :disabled="loginLogs.page >= loginLogPages" @click="loadLoginLogs(loginLogs.page + 1)">?</button>
+                    </div>
+                  </div>
                 </section>
               </div>
 
-              <details class="ov-more">
-                <summary class="ov-more-summary">更多运营数据（热门字迹 / 书体 / 朝代）</summary>
-                <div class="grid-main">
-                  <section class="card" aria-labelledby="h-hot">
-                    <div class="card-head"><h2 id="h-hot">热门字迹</h2><span class="card-note">按选票数</span></div>
-                    <div class="hot">
-                      <button v-for="x in topImages" :key="x.id" class="hot-tile" type="button" @click="openImage(x, topImages)">
-                        <img v-if="imgSrc(x)" :src="imgSrc(x)" :alt="x.char" loading="lazy">
-                        <span v-else class="hot-char">{{ x.char }}</span>
-                        <span class="hot-foot"><b>{{ x.char }}</b><span>{{ fmt(x.votes) }} 票</span></span>
-                      </button>
-                      <div v-if="!topImages.length" class="empty">暂无数据</div>
-                    </div>
-                    <p class="card-foot">点击任意字迹查看大图与出处</p>
-                  </section>
-                </div>
+              <div class="ov-ribbon">
+                <section class="card ov-recent" aria-labelledby="h-recent">
+                  <div class="card-head">
+                    <h3 id="h-recent">??????</h3>
+                    <button class="text-link" type="button" @click="goPage('selections')">????</button>
+                  </div>
+                  <div class="rb-body">
+                    <button v-for="r in recent.slice(0,4)" :key="r.id" class="rec-row" type="button" @click="openImage(r, recent)">
+                      <span class="rec-thumb"><img v-if="imgSrc(r)" :src="imgSrc(r)" alt="" loading="lazy"><span v-else class="rec-fallback">{{ r.char }}</span></span>
+                      <span class="rec-main"><b class="rec-char">{{ r.char }}</b><span class="rec-meta">{{ r.style || '?' }} ? {{ r.author || '??' }}</span></span>
+                      <time class="rec-time">{{ relTime(r.created_at) }}</time>
+                    </button>
+                    <div v-if="!recent.length" class="empty">????</div>
+                  </div>
+                </section>
 
-                <div class="grid-2">
-                  <section class="card" aria-labelledby="h-style">
-                    <div class="card-head"><h2 id="h-style">书体分布</h2><span class="card-note">选票总数 {{ fmt(overview?.selections) }}</span></div>
-                    <div class="dist">
-                      <div v-for="d in styleDist" :key="d.style || 'none'" class="dist-row">
-                        <div class="dist-top"><span class="dist-name">{{ d.style || '未知' }}</span><span class="dist-val">{{ fmt(d.votes) }}</span></div>
-                        <div class="bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / styleMax) + '%' }"></i></div>
-                      </div>
-                      <div v-if="!styleDist.length" class="empty">暂无数据</div>
+                <section class="card ov-style" aria-labelledby="h-style">
+                  <div class="card-head">
+                    <h3 id="h-style">????</h3>
+                    <span class="card-note">???? {{ fmt(overview?.selections) }}</span>
+                  </div>
+                  <div class="rb-body">
+                    <div v-for="d in styleDist.slice(0, 5)" :key="d.style || 'none'" class="dist-row" :title="`?? ${d.style || '??'}?${fmt(d.votes)} ?`">
+                      <span class="dist-name">{{ d.style || '??' }}</span>
+                      <span class="dist-bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / styleMax) + '%' }"></i></span>
+                      <span class="dist-val">{{ fmt(d.votes) }}</span>
                     </div>
-                    <p class="card-foot">按入选字迹所属书体统计</p>
-                  </section>
-                  <section class="card dynasty" aria-labelledby="h-dyn">
-                    <div class="card-head"><h2 id="h-dyn">朝代分布</h2><span class="card-note">TOP {{ dynastyDist.length }}</span></div>
-                    <div class="dist">
-                      <div v-for="d in dynastyDist" :key="d.dynasty || 'none'" class="dist-row">
-                        <div class="dist-top"><span class="dist-name">{{ d.dynasty || '未知' }}</span><span class="dist-val">{{ fmt(d.votes) }}</span></div>
-                        <div class="bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / dynastyMax) + '%' }"></i></div>
-                      </div>
-                      <div v-if="!dynastyDist.length" class="empty">暂无数据</div>
+                    <div v-if="!styleDist.length" class="empty">????</div>
+                  </div>
+                </section>
+
+                <section class="card ov-hot" aria-labelledby="h-hot">
+                  <div class="card-head">
+                    <h3 id="h-hot">????</h3>
+                    <span class="card-note">????</span>
+                  </div>
+                  <div class="rb-body">
+                    <div class="ov-hot-mini">
+                      <button v-for="x in topImages.slice(0, 8)" :key="x.id" type="button" class="hot-mini-tile" @click="openImage(x, topImages)" :title="`${x.char} ${x.votes || 0} ?`">
+                        <span class="hot-mini-char">{{ x.char }}</span>
+                        <span class="hot-mini-votes">{{ fmt(x.votes) }} ?</span>
+                      </button>
+                      <div v-if="!topImages.length" class="empty">????</div>
                     </div>
-                    <p class="card-foot">按作品所属朝代统计，无出处作品不计入</p>
-                  </section>
-                </div>
-                <p class="source-note">说明：字库规模、图片数量、选票与用户数据均取自服务器真实数据库，随页面刷新实时更新。</p>
-              </details>
+                  </div>
+                </section>
+              </div>
+
+              <div v-if="ovMoreOpen" class="ov-drawer-mask" @click.self="closeOvMore">
+                <aside class="ov-drawer" role="dialog" aria-modal="true" aria-labelledby="ov-more-title">
+                  <div class="ov-drawer-head">
+                    <h3 id="ov-more-title">??????</h3>
+                    <button class="ov-drawer-close" type="button" aria-label="??" @click="closeOvMore">?</button>
+                  </div>
+                  <div class="ov-drawer-body">
+                    <section class="ov-drawer-sec">
+                      <h4>??????????</h4>
+                      <div class="hot">
+                        <button v-for="x in topImages" :key="x.id" class="hot-tile" type="button" @click="openImage(x, topImages)">
+                          <img v-if="imgSrc(x)" :src="imgSrc(x)" :alt="x.char" loading="lazy">
+                          <span v-else class="hot-char">{{ x.char }}</span>
+                          <span class="hot-foot"><b>{{ x.char }}</b><span>{{ fmt(x.votes) }} ?</span></span>
+                        </button>
+                        <div v-if="!topImages.length" class="empty">????</div>
+                      </div>
+                    </section>
+                    <section class="ov-drawer-sec">
+                      <h4>????????</h4>
+                      <div class="dist">
+                        <div v-for="d in styleDist" :key="d.style || 'none'" class="dist-row">
+                          <div class="dist-top"><span class="dist-name">{{ d.style || '??' }}</span><span class="dist-val">{{ fmt(d.votes) }}</span></div>
+                          <div class="bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / styleMax) + '%' }"></i></div>
+                        </div>
+                        <div v-if="!styleDist.length" class="empty">????</div>
+                      </div>
+                    </section>
+                    <section class="ov-drawer-sec">
+                      <h4>?????TOP 8?</h4>
+                      <div class="dist">
+                        <div v-for="d in dynastyDist" :key="d.dynasty || 'none'" class="dist-row">
+                          <div class="dist-top"><span class="dist-name">{{ d.dynasty || '??' }}</span><span class="dist-val">{{ fmt(d.votes) }}</span></div>
+                          <div class="bar"><i :style="{ width: Math.round((d.votes || 0) * 100 / dynastyMax) + '%' }"></i></div>
+                        </div>
+                        <div v-if="!dynastyDist.length" class="empty">????</div>
+                      </div>
+                    </section>
+                    <p class="source-note">??????????????????????????????????????????</p>
+                  </div>
+                </aside>
+              </div>
             </section>
 
             <!-- analytics -->
@@ -5952,3 +6096,6 @@ onUnmounted(() => {
 </template>
 
 <style scoped src="./admin.css"></style>
+
+
+

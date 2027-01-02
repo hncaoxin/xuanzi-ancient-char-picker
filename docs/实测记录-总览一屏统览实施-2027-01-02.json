@@ -1,0 +1,270 @@
+{
+  "ok": true,
+  "checks": [
+    {
+      "name": "总览页加载（ov-title + ov-kpis）",
+      "ok": true,
+      "extra": ""
+    },
+    {
+      "name": "1440x900 无页面横向溢出",
+      "ok": true,
+      "extra": "scrollW=1440 clientW=1440"
+    },
+    {
+      "name": "1440x900 无页面级纵向滚动",
+      "ok": true,
+      "extra": "scrollH=900 clientH=900"
+    },
+    {
+      "name": "总览壳 fit-overview 已生效",
+      "ok": true,
+      "extra": ""
+    },
+    {
+      "name": "5 张 KPI 卡存在",
+      "ok": true,
+      "extra": "count=5"
+    },
+    {
+      "name": "在线客户端卡含活跃/接入信息",
+      "ok": true,
+      "extra": "?????0/ 0 ?????? 7 ????? ? ???? 0 ?"
+    },
+    {
+      "name": "注册用户卡存在",
+      "ok": true,
+      "extra": "????4??? 4 ?"
+    },
+    {
+      "name": "有效选票卡含近7天活跃字段",
+      "ok": true,
+      "extra": "????103? 7 ??? 0 ?"
+    },
+    {
+      "name": "字迹图片卡存在",
+      "ok": true,
+      "extra": "????86,456??? 1 ? ?? 103"
+    },
+    {
+      "name": "字库字数卡存在",
+      "ok": true,
+      "extra": "????3,440?? 25.1 ?"
+    },
+    {
+      "name": "地图区域存在",
+      "ok": true,
+      "extra": ""
+    },
+    {
+      "name": "登录流水区域存在",
+      "ok": true,
+      "extra": ""
+    },
+    {
+      "name": "登录流水分页器存在",
+      "ok": true,
+      "extra": ""
+    },
+    {
+      "name": "底部细带三块存在(最近入选/书体/热门)",
+      "ok": true,
+      "extra": ""
+    },
+    {
+      "name": "更多数据按钮存在",
+      "ok": true,
+      "extra": ""
+    },
+    {
+      "name": "刷新按钮存在",
+      "ok": true,
+      "extra": ""
+    },
+    {
+      "name": "上次更新时间显示时间",
+      "ok": true,
+      "extra": "? ???? 10:37:20"
+    },
+    {
+      "name": "地图全屏按钮存在",
+      "ok": true,
+      "extra": ""
+    },
+    {
+      "name": "更多数据抽屉可打开",
+      "ok": true,
+      "extra": "hasHot=true distBlocks=2"
+    },
+    {
+      "name": "抽屉可关闭",
+      "ok": true,
+      "extra": ""
+    },
+    {
+      "name": "地图可全屏放大",
+      "ok": true,
+      "extra": "{\"full\":true,\"exit\":true}"
+    },
+    {
+      "name": "地图全屏 Esc 可退出",
+      "ok": true,
+      "extra": ""
+    },
+    {
+      "name": "1366x768 无页面横向溢出",
+      "ok": true,
+      "extra": "scrollW=1366 clientW=1366"
+    },
+    {
+      "name": "1366x768 无页面级纵向滚动",
+      "ok": true,
+      "extra": "scrollH=768 clientH=768"
+    },
+    {
+      "name": "390x844 无横向溢出",
+      "ok": true,
+      "extra": "scrollW=390 clientW=390"
+    },
+    {
+      "name": "无关键页面错误(忽略本地缺图/离线瓦片404)",
+      "ok": true,
+      "extra": ""
+    }
+  ],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ],
+  "pageErrors": [],
+  "shots": [
+    "docs/实测截图-总览一屏统览-2027-01-02-1440x900-main.png",
+    "docs/实测截图-总览一屏统览-2027-01-02-1440x900-drawer.png",
+    "docs/实测截图-总览一屏统览-2027-01-02-1440x900-map-fullscreen.png",
+    "docs/实测截图-总览一屏统览-2027-01-02-1366x768-main.png",
+    "docs/实测截图-总览一屏统览-2027-01-02-390x844-main.png"
+  ],
+  "metrics1440": {
+    "bodyScrollW": 1440,
+    "bodyClientW": 1440,
+    "docScrollH": 900,
+    "docClientH": 900,
+    "shellFit": true,
+    "kpiCount": 5,
+    "kpis": [
+      {
+        "text": "?????0/ 0 ?????? 7 ????? ? ???? 0 ?",
+        "aria": "????? 0 ?"
+      },
+      {
+        "text": "????4??? 4 ?",
+        "aria": ""
+      },
+      {
+        "text": "????103? 7 ??? 0 ?",
+        "aria": ""
+      },
+      {
+        "text": "????86,456??? 1 ? ?? 103",
+        "aria": ""
+      },
+      {
+        "text": "????3,440?? 25.1 ?",
+        "aria": ""
+      }
+    ],
+    "hasMap": true,
+    "hasLog": true,
+    "hasRibbonRecent": true,
+    "hasRibbonStyle": true,
+    "hasRibbonHot": true,
+    "moreBtn": true,
+    "refreshBtn": true,
+    "updatedText": "? ???? 10:37:20",
+    "syncText": "? 15 ?????",
+    "fullBtn": true,
+    "hasLogPager": true,
+    "logRows": 0,
+    "hasDrawerMask": false
+  },
+  "drawer": {
+    "mask": true,
+    "dialog": true,
+    "title": "??????",
+    "hasHot": true,
+    "hasDist": 2
+  },
+  "metrics1366": {
+    "innerW": 1366,
+    "innerH": 768,
+    "scrollW": 1366,
+    "clientW": 1366,
+    "scrollH": 768,
+    "clientH": 768
+  },
+  "metrics390": {
+    "innerW": 390,
+    "innerH": 844,
+    "scrollW": 390,
+    "clientW": 390,
+    "scrollH": 1360,
+    "clientH": 844
+  },
+  "badErrors": [],
+  "ignoredConsoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ]
+}

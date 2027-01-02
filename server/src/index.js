@@ -1528,6 +1528,7 @@ app.get('/api/admin/overview', adminRequired, (_req, res) => {
   const chars = db.prepare('SELECT COUNT(*) c FROM characters WHERE enabled=1').get().c;
   const images = db.prepare('SELECT COUNT(*) c FROM images WHERE enabled=1').get().c;
   const selections = db.prepare('SELECT COUNT(*) c FROM selections').get().c;
+  const activeUsers7d = db.prepare("SELECT COUNT(DISTINCT user_id) c FROM selections WHERE created_at >= datetime('now','-7 days')").get().c;
   // 三个字库计数：基础=全部原图，修复=已有最新修复结果，好字=用户选字（去重到图片）
   const repairedImages = db.prepare("SELECT COUNT(*) c FROM images WHERE enabled=1 AND repair_vector_name<>''").get().c;
   const goodImages = db.prepare('SELECT COUNT(DISTINCT s.image_id) c FROM selections s JOIN images i ON i.id=s.image_id WHERE i.enabled=1').get().c;
@@ -1541,7 +1542,7 @@ app.get('/api/admin/overview', adminRequired, (_req, res) => {
   // 在线率分母取近 7 天活跃设备，避免历史设备堆积导致在线率被稀释。
   const activeSince = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ');
   const clientsActive = db.prepare("SELECT COUNT(*) c FROM client_presence WHERE status='online' OR last_seen_at >= ?").get(activeSince).c;
-  ok(res, { users, pendingUsers, chars, images, selections, repairedImages, goodImages, doneProgress: done, pickedDone, skippedNone, byType, byAge, clientsTotal, clientsActive, clientsOnline });
+  ok(res, { users, pendingUsers, chars, images, selections, activeUsers7d, repairedImages, goodImages, doneProgress: done, pickedDone, skippedNone, byType, byAge, clientsTotal, clientsActive, clientsOnline });
 });
 
 app.get('/api/admin/users', adminRequired, (req, res) => {
