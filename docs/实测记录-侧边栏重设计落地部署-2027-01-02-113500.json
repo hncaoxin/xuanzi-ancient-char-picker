@@ -1,13 +1,13 @@
 {
-  "batch": "?????????????",
+  "batch": "侧边栏重设计落地与生产部署",
   "time": "2027-01-02-113500",
-  "result": "PASS(local)+PENDING(prod)",
+  "result": "PASS(local+prod)",
   "local": {
     "build": "web npm run build PASS",
     "server": "temp node server :3104, DB copy D:\\TEMP\\opencode\\sidebar-verify.db, headless Edge CDP 9335/9337",
     "checks": {
       "expanded_rail_width_px": 280,
-      "brand_text": "????",
+      "brand_text": "古字真迹",
       "active_style": {
         "background": "rgb(245, 234, 230)",
         "borderRadius": "10px",
@@ -31,14 +31,43 @@
       "mobile_drawer_close": true
     },
     "screenshots": [
-      "docs/????-????????-2027-01-02-113500-expanded.png",
-      "docs/????-????????-2027-01-02-113500-collapsed-rail.png",
-      "docs/????-????????-2027-01-02-113500-submenu-open.png",
-      "docs/????-????????-2027-01-02-113500-users-nav.png",
-      "docs/????-????????-2027-01-02-113500-mobile-open.png"
+      "docs/实测截图-侧边栏重设计落地-2027-01-02-113500-expanded.png",
+      "docs/实测截图-侧边栏重设计落地-2027-01-02-113500-collapsed-rail.png",
+      "docs/实测截图-侧边栏重设计落地-2027-01-02-113500-submenu-open.png",
+      "docs/实测截图-侧边栏重设计落地-2027-01-02-113500-users-nav.png",
+      "docs/实测截图-侧边栏重设计落地-2027-01-02-113500-mobile-open.png"
     ]
   },
   "production": {
-    "status": "pending"
+    "deploy_head": "43f9dbf6f (含 CSS 视觉修复)",
+    "url": "https://113.250.185.135:3000/admin/",
+    "service": "pick-platform active",
+    "health": "200 {\"ok\":true,\"status\":\"ok\"}",
+    "admin_page": "200",
+    "css_assets": "Admin-COG1J4Fg.css (--rail-w:280px, --rail-w-collapsed:84px, 100vw - 56px, top:-3px;right:-3px)",
+    "service_recovery": "server/.env 追加 EXPORT_DIR=/data/pick-platform/data/exports，修复 ProtectSystem=strict 下 mkdir ENOENT",
+    "browser_checks": {
+      "expanded_rail_width_px": 280,
+      "collapsed_rail_width_px": 84,
+      "brand": "古字真迹",
+      "overview_title": "数据总览",
+      "active_text": "总览",
+      "active_bg": "rgb(245, 234, 230)",
+      "active_radius": "10px",
+      "collapsed_active_bg": "rgb(245, 234, 230)",
+      "has_replacement_char": false,
+      "has_question_runs": false
+    },
+    "pixel_checks_collapsed": {
+      "count_pills_x": "44..71 (top -3px, right -3px relative to 56px pill; right=72.5 in 84px rail)",
+      "active_bg_x": "14..69 (left/right margin 14/15px, symmetric)",
+      "active_indicator_x": "34..49 (18x3px vermilion bar, centered at 41.5)"
+    },
+    "visual_review": "展开态/中文渲染/分组注释/圆点移除 PASS；折叠态子代理目视判读与 DOM+像素聚类矛盾，以客观测量为准（PASS）",
+    "note": "curl 默认 UA 被 nginx /etc/nginx/conf.d/pick-guard.conf 的 ~*curl 规则返回 403，属预期防护；冒烟使用正常浏览器 UA。",
+    "screenshots": [
+      "docs/实测截图-侧边栏重设计落地-2027-01-02-113500-prod-expanded.png",
+      "docs/实测截图-侧边栏重设计落地-2027-01-02-113500-prod-collapsed.png"
+    ]
   }
 }
