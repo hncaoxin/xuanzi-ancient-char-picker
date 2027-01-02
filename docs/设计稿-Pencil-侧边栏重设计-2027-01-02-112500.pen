@@ -1,0 +1,2072 @@
+{
+  "version": "2.28",
+  "children": [
+    {
+      "type": "page",
+      "id": "page",
+      "name": "Sidebar Redesign",
+      "children": [
+        {
+          "type": "frame",
+          "id": "board1",
+          "name": "侧边栏重设计-展开态",
+          "x": 0,
+          "y": 0,
+          "width": 1440,
+          "height": 900,
+          "fill": "#FAF8F4",
+          "clip": true,
+          "layout": "horizontal",
+          "gap": 0,
+          "children": [
+            {
+              "type": "frame",
+              "id": "rail1",
+              "name": "Sidebar Expanded",
+              "x": 0,
+              "y": 0,
+              "width": 280,
+              "height": "fill_container",
+              "fill": "#FCFCFA",
+              "layout": "vertical",
+              "gap": 0,
+              "stroke": {
+                "align": "inside",
+                "thickness": 1,
+                "fill": [
+                  {
+                    "type": "color",
+                    "color": "#E6E1D8",
+                    "enabled": true
+                  }
+                ]
+              },
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "head1",
+                  "name": "Brand Header",
+                  "x": 0,
+                  "y": 0,
+                  "width": "fill_container",
+                  "height": 88,
+                  "layout": "horizontal",
+                  "alignItems": "center",
+                  "justifyContent": "space_between",
+                  "padding": [
+                    20,
+                    20,
+                    20,
+                    20
+                  ],
+                  "gap": 12,
+                  "fill": "#FCFCFA",
+                  "stroke": {
+                    "align": "inside",
+                    "thickness": {
+                      "bottom": 1
+                    },
+                    "fill": [
+                      {
+                        "type": "color",
+                        "color": "#E6E1D8",
+                        "enabled": true
+                      }
+                    ]
+                  },
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "brand1",
+                      "name": "Brand",
+                      "x": 0,
+                      "y": 0,
+                      "width": "fill_container",
+                      "height": 48,
+                      "layout": "horizontal",
+                      "alignItems": "center",
+                      "gap": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "mark1",
+                          "name": "Mark",
+                          "x": 0,
+                          "y": 0,
+                          "width": 44,
+                          "height": 44,
+                          "cornerRadius": 12,
+                          "fill": "#F7F3EC",
+                          "stroke": {
+                            "align": "inside",
+                            "thickness": 1,
+                            "fill": [
+                              {
+                                "type": "color",
+                                "color": "#DDD4C6",
+                                "enabled": true
+                              }
+                            ]
+                          },
+                          "layout": "vertical",
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "markt",
+                              "name": "Mark Char",
+                              "content": "选",
+                              "fontFamily": "Noto Serif SC",
+                              "fontSize": 22,
+                              "fontWeight": "700",
+                              "fill": "#A33A26",
+                              "textGrowth": "auto"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "bt1",
+                          "name": "Brand Text",
+                          "x": 0,
+                          "y": 0,
+                          "width": "fill_container",
+                          "height": 44,
+                          "layout": "vertical",
+                          "gap": 4,
+                          "justifyContent": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "bn",
+                              "name": "Brand Name",
+                              "content": "选字集珍",
+                              "fontFamily": "Noto Serif SC",
+                              "fontSize": 20,
+                              "fontWeight": "700",
+                              "fill": "#1D1B18",
+                              "textGrowth": "auto"
+                            },
+                            {
+                              "type": "text",
+                              "id": "bs",
+                              "name": "Brand Sub",
+                              "content": "ADMIN CONSOLE",
+                              "fontFamily": "Noto Sans SC",
+                              "fontSize": 10,
+                              "fontWeight": "600",
+                              "fill": "#8A847A",
+                              "letterSpacing": 1.2,
+                              "textGrowth": "auto"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "col1",
+                      "name": "Collapse Btn",
+                      "x": 0,
+                      "y": 0,
+                      "width": 32,
+                      "height": 32,
+                      "cornerRadius": 8,
+                      "fill": "#F3F0E9",
+                      "layout": "vertical",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "colt",
+                          "name": "Icon",
+                          "content": "‹",
+                          "fontFamily": "Noto Sans SC",
+                          "fontSize": 16,
+                          "fill": "#6B665D",
+                          "textGrowth": "auto"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "nav1",
+                  "name": "Nav",
+                  "x": 0,
+                  "y": 0,
+                  "width": "fill_container",
+                  "height": "fill_container",
+                  "layout": "vertical",
+                  "padding": [
+                    16,
+                    12,
+                    16,
+                    12
+                  ],
+                  "gap": 18,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "g1",
+                      "name": "Group 数据",
+                      "x": 0,
+                      "y": 0,
+                      "width": "fill_container",
+                      "height": "fit_content",
+                      "layout": "vertical",
+                      "gap": 6,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "g1h",
+                          "name": "Group Head",
+                          "x": 0,
+                          "y": 0,
+                          "width": "fill_container",
+                          "height": "fit_content",
+                          "layout": "horizontal",
+                          "alignItems": "center",
+                          "justifyContent": "space_between",
+                          "padding": [
+                            4,
+                            8,
+                            4,
+                            8
+                          ],
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "g1hl",
+                              "name": "Left",
+                              "x": 0,
+                              "y": 0,
+                              "width": "fit_content",
+                              "height": "fit_content",
+                              "layout": "horizontal",
+                              "alignItems": "center",
+                              "gap": 8,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "g1t",
+                                  "name": "Title",
+                                  "content": "数据",
+                                  "fontFamily": "Noto Sans SC",
+                                  "fontSize": 11,
+                                  "fontWeight": "700",
+                                  "fill": "#8A847A",
+                                  "letterSpacing": 1,
+                                  "textGrowth": "auto"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "g1n",
+                              "name": "Note",
+                              "content": "日常查看",
+                              "fontFamily": "Noto Sans SC",
+                              "fontSize": 10,
+                              "fill": "#A39D93",
+                              "textGrowth": "auto"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "g1l",
+                          "name": "Items",
+                          "x": 0,
+                          "y": 0,
+                          "width": "fill_container",
+                          "height": "fit_content",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "n1",
+                              "name": "Nav Item 总览",
+                              "x": 0,
+                              "y": 0,
+                              "width": "fill_container",
+                              "height": 42,
+                              "layout": "horizontal",
+                              "alignItems": "center",
+                              "gap": 12,
+                              "padding": [
+                                0,
+                                14,
+                                0,
+                                10,
+                                14
+                              ],
+                              "cornerRadius": 10,
+                              "fill": "#F5EAE6",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "n1i",
+                                  "name": "Icon",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": 18,
+                                  "height": 18,
+                                  "cornerRadius": 5,
+                                  "fill": "#D9B7AE"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "n1l",
+                                  "name": "Label",
+                                  "content": "总览",
+                                  "fontFamily": "Noto Sans SC",
+                                  "fontSize": 14,
+                                  "fontWeight": "700",
+                                  "fill": "#1D1B18",
+                                  "textGrowth": "auto",
+                                  "width": "fill_container"
+                                }
+                              ],
+                              "stroke": {
+                                "align": "inside",
+                                "thickness": {
+                                  "left": 3
+                                },
+                                "fill": [
+                                  {
+                                    "type": "color",
+                                    "color": "#A33A26",
+                                    "enabled": true
+                                  }
+                                ]
+                              }
+                            },
+                            {
+                              "type": "frame",
+                              "id": "n2",
+                              "name": "Nav Item 统计分析",
+                              "x": 0,
+                              "y": 0,
+                              "width": "fill_container",
+                              "height": 42,
+                              "layout": "horizontal",
+                              "alignItems": "center",
+                              "gap": 12,
+                              "padding": [
+                                0,
+                                14,
+                                0,
+                                10,
+                                14
+                              ],
+                              "cornerRadius": 10,
+                              "fill": "transparent",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "n2i",
+                                  "name": "Icon",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": 18,
+                                  "height": 18,
+                                  "cornerRadius": 5,
+                                  "fill": "#D8D3CA"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "n2l",
+                                  "name": "Label",
+                                  "content": "统计分析",
+                                  "fontFamily": "Noto Sans SC",
+                                  "fontSize": 14,
+                                  "fontWeight": "500",
+                                  "fill": "#6B665D",
+                                  "textGrowth": "auto",
+                                  "width": "fill_container"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "n3",
+                              "name": "Nav Item 选票明细",
+                              "x": 0,
+                              "y": 0,
+                              "width": "fill_container",
+                              "height": 42,
+                              "layout": "horizontal",
+                              "alignItems": "center",
+                              "gap": 12,
+                              "padding": [
+                                0,
+                                14,
+                                0,
+                                10,
+                                14
+                              ],
+                              "cornerRadius": 10,
+                              "fill": "transparent",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "n3i",
+                                  "name": "Icon",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": 18,
+                                  "height": 18,
+                                  "cornerRadius": 5,
+                                  "fill": "#D8D3CA"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "n3l",
+                                  "name": "Label",
+                                  "content": "选票明细",
+                                  "fontFamily": "Noto Sans SC",
+                                  "fontSize": 14,
+                                  "fontWeight": "500",
+                                  "fill": "#6B665D",
+                                  "textGrowth": "auto",
+                                  "width": "fill_container"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "n3p",
+                                  "name": "Count Pill",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": "fit_content",
+                                  "height": "fit_content",
+                                  "padding": [
+                                    2,
+                                    8,
+                                    2,
+                                    8
+                                  ],
+                                  "cornerRadius": 999,
+                                  "fill": "#F4F1EB",
+                                  "stroke": {
+                                    "align": "inside",
+                                    "thickness": 1,
+                                    "fill": [
+                                      {
+                                        "type": "color",
+                                        "color": "#E6E1D8",
+                                        "enabled": true
+                                      }
+                                    ]
+                                  },
+                                  "layout": "horizontal",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "n3pc",
+                                      "name": "Count",
+                                      "content": "103",
+                                      "fontFamily": "Noto Sans SC",
+                                      "fontSize": 11,
+                                      "fontWeight": "600",
+                                      "fill": "#6B665D",
+                                      "textGrowth": "auto"
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "g2",
+                      "name": "Group 字库",
+                      "x": 0,
+                      "y": 0,
+                      "width": "fill_container",
+                      "height": "fit_content",
+                      "layout": "vertical",
+                      "gap": 6,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "g2h",
+                          "name": "Group Head",
+                          "x": 0,
+                          "y": 0,
+                          "width": "fill_container",
+                          "height": "fit_content",
+                          "layout": "horizontal",
+                          "alignItems": "center",
+                          "justifyContent": "space_between",
+                          "padding": [
+                            4,
+                            8,
+                            4,
+                            8
+                          ],
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "g2hl",
+                              "name": "Left",
+                              "x": 0,
+                              "y": 0,
+                              "width": "fit_content",
+                              "height": "fit_content",
+                              "layout": "horizontal",
+                              "alignItems": "center",
+                              "gap": 8,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "g2t",
+                                  "name": "Title",
+                                  "content": "字库",
+                                  "fontFamily": "Noto Sans SC",
+                                  "fontSize": 11,
+                                  "fontWeight": "700",
+                                  "fill": "#8A847A",
+                                  "letterSpacing": 1,
+                                  "textGrowth": "auto"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "g2l",
+                          "name": "Items",
+                          "x": 0,
+                          "y": 0,
+                          "width": "fill_container",
+                          "height": "fit_content",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "n4",
+                              "name": "Nav Item 字库",
+                              "x": 0,
+                              "y": 0,
+                              "width": "fill_container",
+                              "height": 42,
+                              "layout": "horizontal",
+                              "alignItems": "center",
+                              "gap": 12,
+                              "padding": [
+                                0,
+                                14,
+                                0,
+                                10,
+                                14
+                              ],
+                              "cornerRadius": 10,
+                              "fill": "transparent",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "n4i",
+                                  "name": "Icon",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": 18,
+                                  "height": 18,
+                                  "cornerRadius": 5,
+                                  "fill": "#D8D3CA"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "n4l",
+                                  "name": "Label",
+                                  "content": "字库",
+                                  "fontFamily": "Noto Sans SC",
+                                  "fontSize": 14,
+                                  "fontWeight": "500",
+                                  "fill": "#6B665D",
+                                  "textGrowth": "auto",
+                                  "width": "fill_container"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "n4p",
+                                  "name": "Count Pill",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": "fit_content",
+                                  "height": "fit_content",
+                                  "padding": [
+                                    2,
+                                    8,
+                                    2,
+                                    8
+                                  ],
+                                  "cornerRadius": 999,
+                                  "fill": "#F4F1EB",
+                                  "stroke": {
+                                    "align": "inside",
+                                    "thickness": 1,
+                                    "fill": [
+                                      {
+                                        "type": "color",
+                                        "color": "#E6E1D8",
+                                        "enabled": true
+                                      }
+                                    ]
+                                  },
+                                  "layout": "horizontal",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "n4pc",
+                                      "name": "Count",
+                                      "content": "103",
+                                      "fontFamily": "Noto Sans SC",
+                                      "fontSize": 11,
+                                      "fontWeight": "600",
+                                      "fill": "#6B665D",
+                                      "textGrowth": "auto"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "n4c",
+                                  "name": "Caret",
+                                  "content": "⌄",
+                                  "fontFamily": "Noto Sans SC",
+                                  "fontSize": 14,
+                                  "fill": "#8A847A",
+                                  "textGrowth": "auto"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "sub1",
+                              "name": "Submenu",
+                              "x": 0,
+                              "y": 0,
+                              "width": "fill_container",
+                              "height": "fit_content",
+                              "layout": "vertical",
+                              "gap": 2,
+                              "padding": [
+                                4,
+                                0,
+                                4,
+                                20
+                              ],
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "s1",
+                                  "name": "Sub 字库修复",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": "fill_container",
+                                  "height": 36,
+                                  "layout": "horizontal",
+                                  "alignItems": "center",
+                                  "gap": 10,
+                                  "padding": [
+                                    0,
+                                    12,
+                                    0,
+                                    12
+                                  ],
+                                  "cornerRadius": 8,
+                                  "children": [
+                                    {
+                                      "type": "ellipse",
+                                      "id": "s1d",
+                                      "name": "Dot",
+                                      "width": 5,
+                                      "height": 5,
+                                      "fill": "#CFC7BA"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "s1l",
+                                      "name": "Label",
+                                      "content": "字库修复",
+                                      "fontFamily": "Noto Sans SC",
+                                      "fontSize": 13,
+                                      "fontWeight": "500",
+                                      "fill": "#6B665D",
+                                      "textGrowth": "auto",
+                                      "width": "fill_container"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "s2",
+                                  "name": "Sub 好字库",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": "fill_container",
+                                  "height": 36,
+                                  "layout": "horizontal",
+                                  "alignItems": "center",
+                                  "gap": 10,
+                                  "padding": [
+                                    0,
+                                    12,
+                                    0,
+                                    12
+                                  ],
+                                  "cornerRadius": 8,
+                                  "children": [
+                                    {
+                                      "type": "ellipse",
+                                      "id": "s2d",
+                                      "name": "Dot",
+                                      "width": 5,
+                                      "height": 5,
+                                      "fill": "#CFC7BA"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "s2l",
+                                      "name": "Label",
+                                      "content": "好字库",
+                                      "fontFamily": "Noto Sans SC",
+                                      "fontSize": 13,
+                                      "fontWeight": "500",
+                                      "fill": "#6B665D",
+                                      "textGrowth": "auto",
+                                      "width": "fill_container"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "s2c",
+                                      "name": "Count",
+                                      "content": "103",
+                                      "fontFamily": "Noto Sans SC",
+                                      "fontSize": 11,
+                                      "fill": "#8A847A",
+                                      "textGrowth": "auto"
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "g3",
+                      "name": "Group 管理",
+                      "x": 0,
+                      "y": 0,
+                      "width": "fill_container",
+                      "height": "fit_content",
+                      "layout": "vertical",
+                      "gap": 6,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "g3h",
+                          "name": "Group Head",
+                          "x": 0,
+                          "y": 0,
+                          "width": "fill_container",
+                          "height": "fit_content",
+                          "layout": "horizontal",
+                          "alignItems": "center",
+                          "justifyContent": "space_between",
+                          "padding": [
+                            4,
+                            8,
+                            4,
+                            8
+                          ],
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "g3hl",
+                              "name": "Left",
+                              "x": 0,
+                              "y": 0,
+                              "width": "fit_content",
+                              "height": "fit_content",
+                              "layout": "horizontal",
+                              "alignItems": "center",
+                              "gap": 8,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "g3t",
+                                  "name": "Title",
+                                  "content": "管理",
+                                  "fontFamily": "Noto Sans SC",
+                                  "fontSize": 11,
+                                  "fontWeight": "700",
+                                  "fill": "#8A847A",
+                                  "letterSpacing": 1,
+                                  "textGrowth": "auto"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "g3l",
+                          "name": "Items",
+                          "x": 0,
+                          "y": 0,
+                          "width": "fill_container",
+                          "height": "fit_content",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "n5",
+                              "name": "Nav Item 导出选票",
+                              "x": 0,
+                              "y": 0,
+                              "width": "fill_container",
+                              "height": 42,
+                              "layout": "horizontal",
+                              "alignItems": "center",
+                              "gap": 12,
+                              "padding": [
+                                0,
+                                14,
+                                0,
+                                10,
+                                14
+                              ],
+                              "cornerRadius": 10,
+                              "fill": "transparent",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "n5i",
+                                  "name": "Icon",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": 18,
+                                  "height": 18,
+                                  "cornerRadius": 5,
+                                  "fill": "#D8D3CA"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "n5l",
+                                  "name": "Label",
+                                  "content": "导出选票",
+                                  "fontFamily": "Noto Sans SC",
+                                  "fontSize": 14,
+                                  "fontWeight": "500",
+                                  "fill": "#6B665D",
+                                  "textGrowth": "auto",
+                                  "width": "fill_container"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "n6",
+                              "name": "Nav Item 用户",
+                              "x": 0,
+                              "y": 0,
+                              "width": "fill_container",
+                              "height": 42,
+                              "layout": "horizontal",
+                              "alignItems": "center",
+                              "gap": 12,
+                              "padding": [
+                                0,
+                                14,
+                                0,
+                                10,
+                                14
+                              ],
+                              "cornerRadius": 10,
+                              "fill": "transparent",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "n6i",
+                                  "name": "Icon",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": 18,
+                                  "height": 18,
+                                  "cornerRadius": 5,
+                                  "fill": "#D8D3CA"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "n6l",
+                                  "name": "Label",
+                                  "content": "用户",
+                                  "fontFamily": "Noto Sans SC",
+                                  "fontSize": 14,
+                                  "fontWeight": "500",
+                                  "fill": "#6B665D",
+                                  "textGrowth": "auto",
+                                  "width": "fill_container"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "n6p",
+                                  "name": "Count Pill",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": "fit_content",
+                                  "height": "fit_content",
+                                  "padding": [
+                                    2,
+                                    8,
+                                    2,
+                                    8
+                                  ],
+                                  "cornerRadius": 999,
+                                  "fill": "#F4F1EB",
+                                  "stroke": {
+                                    "align": "inside",
+                                    "thickness": 1,
+                                    "fill": [
+                                      {
+                                        "type": "color",
+                                        "color": "#E6E1D8",
+                                        "enabled": true
+                                      }
+                                    ]
+                                  },
+                                  "layout": "horizontal",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "n6pc",
+                                      "name": "Count",
+                                      "content": "4",
+                                      "fontFamily": "Noto Sans SC",
+                                      "fontSize": 11,
+                                      "fontWeight": "600",
+                                      "fill": "#6B665D",
+                                      "textGrowth": "auto"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "n7",
+                              "name": "Nav Item 审计日志",
+                              "x": 0,
+                              "y": 0,
+                              "width": "fill_container",
+                              "height": 42,
+                              "layout": "horizontal",
+                              "alignItems": "center",
+                              "gap": 12,
+                              "padding": [
+                                0,
+                                14,
+                                0,
+                                10,
+                                14
+                              ],
+                              "cornerRadius": 10,
+                              "fill": "transparent",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "n7i",
+                                  "name": "Icon",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": 18,
+                                  "height": 18,
+                                  "cornerRadius": 5,
+                                  "fill": "#D8D3CA"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "n7l",
+                                  "name": "Label",
+                                  "content": "审计日志",
+                                  "fontFamily": "Noto Sans SC",
+                                  "fontSize": 14,
+                                  "fontWeight": "500",
+                                  "fill": "#6B665D",
+                                  "textGrowth": "auto",
+                                  "width": "fill_container"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "n7p",
+                                  "name": "Count Pill",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": "fit_content",
+                                  "height": "fit_content",
+                                  "padding": [
+                                    2,
+                                    8,
+                                    2,
+                                    8
+                                  ],
+                                  "cornerRadius": 999,
+                                  "fill": "#F4F1EB",
+                                  "stroke": {
+                                    "align": "inside",
+                                    "thickness": 1,
+                                    "fill": [
+                                      {
+                                        "type": "color",
+                                        "color": "#E6E1D8",
+                                        "enabled": true
+                                      }
+                                    ]
+                                  },
+                                  "layout": "horizontal",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "n7pc",
+                                      "name": "Count",
+                                      "content": "48",
+                                      "fontFamily": "Noto Sans SC",
+                                      "fontSize": 11,
+                                      "fontWeight": "600",
+                                      "fill": "#6B665D",
+                                      "textGrowth": "auto"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "n8",
+                              "name": "Nav Item 设置",
+                              "x": 0,
+                              "y": 0,
+                              "width": "fill_container",
+                              "height": 42,
+                              "layout": "horizontal",
+                              "alignItems": "center",
+                              "gap": 12,
+                              "padding": [
+                                0,
+                                14,
+                                0,
+                                10,
+                                14
+                              ],
+                              "cornerRadius": 10,
+                              "fill": "transparent",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "n8i",
+                                  "name": "Icon",
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": 18,
+                                  "height": 18,
+                                  "cornerRadius": 5,
+                                  "fill": "#D8D3CA"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "n8l",
+                                  "name": "Label",
+                                  "content": "设置",
+                                  "fontFamily": "Noto Sans SC",
+                                  "fontSize": 14,
+                                  "fontWeight": "500",
+                                  "fill": "#6B665D",
+                                  "textGrowth": "auto",
+                                  "width": "fill_container"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "foot1",
+                  "name": "Foot",
+                  "x": 0,
+                  "y": 0,
+                  "width": "fill_container",
+                  "height": "fit_content",
+                  "layout": "vertical",
+                  "padding": [
+                    14,
+                    16,
+                    16,
+                    16
+                  ],
+                  "gap": 12,
+                  "fill": "#F8F7F3",
+                  "stroke": {
+                    "align": "inside",
+                    "thickness": {
+                      "top": 1
+                    },
+                    "fill": [
+                      {
+                        "type": "color",
+                        "color": "#E6E1D8",
+                        "enabled": true
+                      }
+                    ]
+                  },
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "acc1",
+                      "name": "Account",
+                      "x": 0,
+                      "y": 0,
+                      "width": "fill_container",
+                      "height": "fit_content",
+                      "layout": "horizontal",
+                      "alignItems": "center",
+                      "gap": 10,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "av1",
+                          "name": "Avatar",
+                          "x": 0,
+                          "y": 0,
+                          "width": 36,
+                          "height": 36,
+                          "cornerRadius": 999,
+                          "fill": "#EFEAE1",
+                          "stroke": {
+                            "align": "inside",
+                            "thickness": 1,
+                            "fill": [
+                              {
+                                "type": "color",
+                                "color": "#DDD4C6",
+                                "enabled": true
+                              }
+                            ]
+                          },
+                          "layout": "vertical",
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "avi",
+                              "name": "Initial",
+                              "content": "A",
+                              "fontFamily": "Noto Sans SC",
+                              "fontSize": 14,
+                              "fontWeight": "700",
+                              "fill": "#A33A26",
+                              "textGrowth": "auto"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "meta1",
+                          "name": "Meta",
+                          "x": 0,
+                          "y": 0,
+                          "width": "fill_container",
+                          "height": "fit_content",
+                          "layout": "vertical",
+                          "gap": 2,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "mn",
+                              "name": "Name",
+                              "content": "admin",
+                              "fontFamily": "Noto Sans SC",
+                              "fontSize": 13,
+                              "fontWeight": "700",
+                              "fill": "#1D1B18",
+                              "textGrowth": "auto"
+                            },
+                            {
+                              "type": "text",
+                              "id": "mr",
+                              "name": "Role",
+                              "content": "系统管理员",
+                              "fontFamily": "Noto Sans SC",
+                              "fontSize": 11,
+                              "fill": "#8A847A",
+                              "textGrowth": "auto"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "act1",
+                      "name": "Actions",
+                      "x": 0,
+                      "y": 0,
+                      "width": "fill_container",
+                      "height": "fit_content",
+                      "layout": "horizontal",
+                      "gap": 8,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "a1",
+                          "name": "Action 刷新",
+                          "x": 0,
+                          "y": 0,
+                          "width": 36,
+                          "height": 36,
+                          "cornerRadius": 10,
+                          "fill": "#FFFFFF",
+                          "stroke": {
+                            "align": "inside",
+                            "thickness": 1,
+                            "fill": [
+                              {
+                                "type": "color",
+                                "color": "#E6E1D8",
+                                "enabled": true
+                              }
+                            ]
+                          },
+                          "layout": "vertical",
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "a1g",
+                              "name": "Glyph",
+                              "content": "↻",
+                              "fontFamily": "Noto Sans SC",
+                              "fontSize": 14,
+                              "fill": "#6B665D",
+                              "textGrowth": "auto"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "a2",
+                          "name": "Action 站点",
+                          "x": 0,
+                          "y": 0,
+                          "width": 36,
+                          "height": 36,
+                          "cornerRadius": 10,
+                          "fill": "#FFFFFF",
+                          "stroke": {
+                            "align": "inside",
+                            "thickness": 1,
+                            "fill": [
+                              {
+                                "type": "color",
+                                "color": "#E6E1D8",
+                                "enabled": true
+                              }
+                            ]
+                          },
+                          "layout": "vertical",
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "a2g",
+                              "name": "Glyph",
+                              "content": "↗",
+                              "fontFamily": "Noto Sans SC",
+                              "fontSize": 14,
+                              "fill": "#6B665D",
+                              "textGrowth": "auto"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "a3",
+                          "name": "Action 退出",
+                          "x": 0,
+                          "y": 0,
+                          "width": 36,
+                          "height": 36,
+                          "cornerRadius": 10,
+                          "fill": "#FAF1EF",
+                          "stroke": {
+                            "align": "inside",
+                            "thickness": 1,
+                            "fill": [
+                              {
+                                "type": "color",
+                                "color": "#ECD7D1",
+                                "enabled": true
+                              }
+                            ]
+                          },
+                          "layout": "vertical",
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "a3g",
+                              "name": "Glyph",
+                              "content": "⎋",
+                              "fontFamily": "Noto Sans SC",
+                              "fontSize": 14,
+                              "fill": "#A33A26",
+                              "textGrowth": "auto"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "main1",
+              "name": "Main Preview",
+              "x": 0,
+              "y": 0,
+              "width": "fill_container",
+              "height": "fill_container",
+              "layout": "vertical",
+              "padding": [
+                28,
+                32,
+                28,
+                32
+              ],
+              "gap": 18,
+              "fill": "#FAF8F4",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "mt",
+                  "name": "Title",
+                  "content": "侧边栏重设计（Pencil）",
+                  "fontFamily": "Noto Serif SC",
+                  "fontSize": 30,
+                  "fontWeight": "700",
+                  "fill": "#1D1B18",
+                  "textGrowth": "auto"
+                },
+                {
+                  "type": "text",
+                  "id": "md",
+                  "name": "Desc",
+                  "content": "方向：墨/纸底色 + 朱砂强调（承接现有系统）。强化品牌印章识别、分组层级、左侧朱砂激活指示条与浅底激活态、统一计数胶囊；底部账户与快捷操作分层，退出为弱危险色。保留现有信息架构与功能不变。",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 14,
+                  "fill": "#6B665D",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container"
+                },
+                {
+                  "type": "frame",
+                  "id": "notes",
+                  "name": "Notes",
+                  "x": 0,
+                  "y": 0,
+                  "width": "fill_container",
+                  "height": "fit_content",
+                  "layout": "horizontal",
+                  "gap": 16,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "note0",
+                      "name": "Note 品牌区",
+                      "x": 0,
+                      "y": 0,
+                      "width": "fill_container",
+                      "height": "fit_content",
+                      "layout": "vertical",
+                      "gap": 8,
+                      "padding": 18,
+                      "cornerRadius": 14,
+                      "fill": "#FFFFFF",
+                      "stroke": {
+                        "align": "inside",
+                        "thickness": 1,
+                        "fill": [
+                          {
+                            "type": "color",
+                            "color": "#E6E1D8",
+                            "enabled": true
+                          }
+                        ]
+                      },
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "nt0",
+                          "name": "T",
+                          "content": "品牌区",
+                          "fontFamily": "Noto Sans SC",
+                          "fontSize": 14,
+                          "fontWeight": "700",
+                          "fill": "#1D1B18",
+                          "textGrowth": "auto"
+                        },
+                        {
+                          "type": "text",
+                          "id": "nd0",
+                          "name": "D",
+                          "content": "印章式 Mark + 中英双行名称，头部 88px，更稳重且识别清晰。",
+                          "fontFamily": "Noto Sans SC",
+                          "fontSize": 13,
+                          "fill": "#6B665D",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "note1",
+                      "name": "Note 导航与层级",
+                      "x": 0,
+                      "y": 0,
+                      "width": "fill_container",
+                      "height": "fit_content",
+                      "layout": "vertical",
+                      "gap": 8,
+                      "padding": 18,
+                      "cornerRadius": 14,
+                      "fill": "#FFFFFF",
+                      "stroke": {
+                        "align": "inside",
+                        "thickness": 1,
+                        "fill": [
+                          {
+                            "type": "color",
+                            "color": "#E6E1D8",
+                            "enabled": true
+                          }
+                        ]
+                      },
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "nt1",
+                          "name": "T",
+                          "content": "导航与层级",
+                          "fontFamily": "Noto Sans SC",
+                          "fontSize": 14,
+                          "fontWeight": "700",
+                          "fill": "#1D1B18",
+                          "textGrowth": "auto"
+                        },
+                        {
+                          "type": "text",
+                          "id": "nd1",
+                          "name": "D",
+                          "content": "分组标题弱化；激活项=浅朱底+左侧 3px 朱条+深色文字；计数胶囊统一圆角与描边。",
+                          "fontFamily": "Noto Sans SC",
+                          "fontSize": 13,
+                          "fill": "#6B665D",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "note2",
+                      "name": "Note 底部与可用性",
+                      "x": 0,
+                      "y": 0,
+                      "width": "fill_container",
+                      "height": "fit_content",
+                      "layout": "vertical",
+                      "gap": 8,
+                      "padding": 18,
+                      "cornerRadius": 14,
+                      "fill": "#FFFFFF",
+                      "stroke": {
+                        "align": "inside",
+                        "thickness": 1,
+                        "fill": [
+                          {
+                            "type": "color",
+                            "color": "#E6E1D8",
+                            "enabled": true
+                          }
+                        ]
+                      },
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "nt2",
+                          "name": "T",
+                          "content": "底部与可用性",
+                          "fontFamily": "Noto Sans SC",
+                          "fontSize": 14,
+                          "fontWeight": "700",
+                          "fill": "#1D1B18",
+                          "textGrowth": "auto"
+                        },
+                        {
+                          "type": "text",
+                          "id": "nd2",
+                          "name": "D",
+                          "content": "账户信息卡+独立图标按钮；hover/active 明确，危险操作仅弱红提示；折叠态保留图标与高亮。",
+                          "fontFamily": "Noto Sans SC",
+                          "fontSize": 13,
+                          "fill": "#6B665D",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "preview",
+                  "name": "Preview Area",
+                  "x": 0,
+                  "y": 0,
+                  "width": "fill_container",
+                  "height": "fill_container",
+                  "cornerRadius": 18,
+                  "fill": "#FDFCF9",
+                  "stroke": {
+                    "align": "inside",
+                    "thickness": 1,
+                    "fill": [
+                      {
+                        "type": "color",
+                        "color": "#E6E1D8",
+                        "enabled": true
+                      }
+                    ]
+                  },
+                  "padding": 24,
+                  "gap": 12,
+                  "layout": "vertical",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "p1",
+                      "name": "P1",
+                      "content": "????????????????????????????/??????????",
+                      "fontFamily": "Noto Sans SC",
+                      "fontSize": 13,
+                      "fill": "#8A847A",
+                      "textGrowth": "auto"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "board2",
+          "name": "侧边栏重设计-折叠态",
+          "x": 1520,
+          "y": 0,
+          "width": 980,
+          "height": 900,
+          "fill": "#FAF8F4",
+          "clip": true,
+          "layout": "horizontal",
+          "gap": 0,
+          "children": [
+            {
+              "type": "frame",
+              "id": "rail2",
+              "name": "Sidebar Collapsed",
+              "x": 0,
+              "y": 0,
+              "width": 84,
+              "height": "fill_container",
+              "fill": "#FCFCFA",
+              "layout": "vertical",
+              "gap": 0,
+              "stroke": {
+                "align": "inside",
+                "thickness": 1,
+                "fill": [
+                  {
+                    "type": "color",
+                    "color": "#E6E1D8",
+                    "enabled": true
+                  }
+                ]
+              },
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "head2",
+                  "name": "Head",
+                  "x": 0,
+                  "y": 0,
+                  "width": "fill_container",
+                  "height": 88,
+                  "layout": "vertical",
+                  "alignItems": "center",
+                  "justifyContent": "center",
+                  "gap": 8,
+                  "stroke": {
+                    "align": "inside",
+                    "thickness": {
+                      "bottom": 1
+                    },
+                    "fill": [
+                      {
+                        "type": "color",
+                        "color": "#E6E1D8",
+                        "enabled": true
+                      }
+                    ]
+                  },
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "mark2",
+                      "name": "Mark",
+                      "x": 0,
+                      "y": 0,
+                      "width": 44,
+                      "height": 44,
+                      "cornerRadius": 12,
+                      "fill": "#F7F3EC",
+                      "stroke": {
+                        "align": "inside",
+                        "thickness": 1,
+                        "fill": [
+                          {
+                            "type": "color",
+                            "color": "#DDD4C6",
+                            "enabled": true
+                          }
+                        ]
+                      },
+                      "layout": "vertical",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "mark2t",
+                          "name": "Char",
+                          "content": "选",
+                          "fontFamily": "Noto Serif SC",
+                          "fontSize": 22,
+                          "fontWeight": "700",
+                          "fill": "#A33A26",
+                          "textGrowth": "auto"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "nav2",
+                  "name": "Nav Icons",
+                  "x": 0,
+                  "y": 0,
+                  "width": "fill_container",
+                  "height": "fill_container",
+                  "layout": "vertical",
+                  "alignItems": "center",
+                  "padding": [
+                    16,
+                    0,
+                    16,
+                    0
+                  ],
+                  "gap": 10,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "c1",
+                      "name": "Icon 总览",
+                      "x": 0,
+                      "y": 0,
+                      "width": 44,
+                      "height": 44,
+                      "cornerRadius": 12,
+                      "fill": "#F5EAE6",
+                      "layout": "vertical",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "c1b",
+                          "name": "Glyph",
+                          "x": 0,
+                          "y": 0,
+                          "width": 18,
+                          "height": 18,
+                          "cornerRadius": 5,
+                          "fill": "#D9B7AE"
+                        }
+                      ],
+                      "stroke": {
+                        "align": "inside",
+                        "thickness": {
+                          "left": 3
+                        },
+                        "fill": [
+                          {
+                            "type": "color",
+                            "color": "#A33A26",
+                            "enabled": true
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "type": "frame",
+                      "id": "c2",
+                      "name": "Icon 统计",
+                      "x": 0,
+                      "y": 0,
+                      "width": 44,
+                      "height": 44,
+                      "cornerRadius": 12,
+                      "fill": "transparent",
+                      "layout": "vertical",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "c2b",
+                          "name": "Glyph",
+                          "x": 0,
+                          "y": 0,
+                          "width": 18,
+                          "height": 18,
+                          "cornerRadius": 5,
+                          "fill": "#D8D3CA"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "c3",
+                      "name": "Icon 选票",
+                      "x": 0,
+                      "y": 0,
+                      "width": 44,
+                      "height": 44,
+                      "cornerRadius": 12,
+                      "fill": "transparent",
+                      "layout": "vertical",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "c3b",
+                          "name": "Glyph",
+                          "x": 0,
+                          "y": 0,
+                          "width": 18,
+                          "height": 18,
+                          "cornerRadius": 5,
+                          "fill": "#D8D3CA"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "c4",
+                      "name": "Icon 字库",
+                      "x": 0,
+                      "y": 0,
+                      "width": 44,
+                      "height": 44,
+                      "cornerRadius": 12,
+                      "fill": "transparent",
+                      "layout": "vertical",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "c4b",
+                          "name": "Glyph",
+                          "x": 0,
+                          "y": 0,
+                          "width": 18,
+                          "height": 18,
+                          "cornerRadius": 5,
+                          "fill": "#D8D3CA"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "c5",
+                      "name": "Icon 导出",
+                      "x": 0,
+                      "y": 0,
+                      "width": 44,
+                      "height": 44,
+                      "cornerRadius": 12,
+                      "fill": "transparent",
+                      "layout": "vertical",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "c5b",
+                          "name": "Glyph",
+                          "x": 0,
+                          "y": 0,
+                          "width": 18,
+                          "height": 18,
+                          "cornerRadius": 5,
+                          "fill": "#D8D3CA"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "c6",
+                      "name": "Icon 用户",
+                      "x": 0,
+                      "y": 0,
+                      "width": 44,
+                      "height": 44,
+                      "cornerRadius": 12,
+                      "fill": "transparent",
+                      "layout": "vertical",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "c6b",
+                          "name": "Glyph",
+                          "x": 0,
+                          "y": 0,
+                          "width": 18,
+                          "height": 18,
+                          "cornerRadius": 5,
+                          "fill": "#D8D3CA"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "c7",
+                      "name": "Icon 日志",
+                      "x": 0,
+                      "y": 0,
+                      "width": 44,
+                      "height": 44,
+                      "cornerRadius": 12,
+                      "fill": "transparent",
+                      "layout": "vertical",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "c7b",
+                          "name": "Glyph",
+                          "x": 0,
+                          "y": 0,
+                          "width": 18,
+                          "height": 18,
+                          "cornerRadius": 5,
+                          "fill": "#D8D3CA"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "c8",
+                      "name": "Icon 设置",
+                      "x": 0,
+                      "y": 0,
+                      "width": 44,
+                      "height": 44,
+                      "cornerRadius": 12,
+                      "fill": "transparent",
+                      "layout": "vertical",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "c8b",
+                          "name": "Glyph",
+                          "x": 0,
+                          "y": 0,
+                          "width": 18,
+                          "height": 18,
+                          "cornerRadius": 5,
+                          "fill": "#D8D3CA"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "foot2",
+                  "name": "Foot",
+                  "x": 0,
+                  "y": 0,
+                  "width": "fill_container",
+                  "height": "fit_content",
+                  "layout": "vertical",
+                  "alignItems": "center",
+                  "padding": [
+                    14,
+                    0,
+                    16,
+                    0
+                  ],
+                  "gap": 10,
+                  "stroke": {
+                    "align": "inside",
+                    "thickness": {
+                      "top": 1
+                    },
+                    "fill": [
+                      {
+                        "type": "color",
+                        "color": "#E6E1D8",
+                        "enabled": true
+                      }
+                    ]
+                  },
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "av2",
+                      "name": "Avatar",
+                      "x": 0,
+                      "y": 0,
+                      "width": 36,
+                      "height": 36,
+                      "cornerRadius": 999,
+                      "fill": "#EFEAE1",
+                      "stroke": {
+                        "align": "inside",
+                        "thickness": 1,
+                        "fill": [
+                          {
+                            "type": "color",
+                            "color": "#DDD4C6",
+                            "enabled": true
+                          }
+                        ]
+                      },
+                      "layout": "vertical",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "av2t",
+                          "name": "A",
+                          "content": "A",
+                          "fontFamily": "Noto Sans SC",
+                          "fontSize": 14,
+                          "fontWeight": "700",
+                          "fill": "#A33A26",
+                          "textGrowth": "auto"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "main2",
+              "name": "Main",
+              "x": 0,
+              "y": 0,
+              "width": "fill_container",
+              "height": "fill_container",
+              "layout": "vertical",
+              "padding": [
+                28,
+                32,
+                28,
+                32
+              ],
+              "gap": 12,
+              "fill": "#FAF8F4",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "m2t",
+                  "name": "Title",
+                  "content": "??????? + ?????",
+                  "fontFamily": "Noto Serif SC",
+                  "fontSize": 26,
+                  "fontWeight": "700",
+                  "fill": "#1D1B18",
+                  "textGrowth": "auto"
+                },
+                {
+                  "type": "text",
+                  "id": "m2d",
+                  "name": "Desc",
+                  "content": "???????????????hover ?????????/??/??????????????",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 14,
+                  "fill": "#6B665D",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
