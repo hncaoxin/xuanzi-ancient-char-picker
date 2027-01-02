@@ -1,0 +1,36 @@
+{
+  "time": "2027-01-02 10:58+08:00",
+  "env": "local temp server :3103 (DB copy D:\\TEMP\\opencode\\pick-overview-verify\\app.db), headless Edge CDP 9334",
+  "build": "web npm run build PASS (Admin-3tGBL55Z.js)",
+  "checks": {
+    "no_garbled_in_source_overview_block": true,
+    "dist_contains_expected_chinese": true,
+    "cdp_overview_title": "数据总览",
+    "cdp_overview_desc": "字库、选票与客户端运行的实时观测",
+    "cdp_kpi_count": 5,
+    "cdp_kpi_labels_present": [
+      "在线客户端",
+      "注册用户",
+      "有效选票",
+      "字迹图片",
+      "字库字数"
+    ],
+    "cdp_other_labels_present": [
+      "客户端位置分布",
+      "登录与上线流水",
+      "最近入选字迹",
+      "书体分布",
+      "热门字迹",
+      "更多数据",
+      "每 15 秒自动刷新",
+      "上次更新",
+      "近 7 天活跃"
+    ],
+    "cdp_missing_only_conditional_or_closed_drawer": [
+      "暂无选票(有数据时不显示)",
+      "朝代分布(抽屉默认关闭未渲染)"
+    ],
+    "screenshot": "docs/实测截图-总览页乱码修复-2027-01-02-1440x900.png"
+  },
+  "result": "PASS"
+}
