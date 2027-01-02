@@ -193,6 +193,14 @@ function ensureAdmin() {
 }
 
 function ok(res, data) { return res.json(data); }
+function getConfig(key, def='') {
+  try { const row = db.prepare('SELECT value FROM system_config WHERE key=?').get(String(key)); return row ? String(row.value ?? '') : def; } catch { return def; }
+}
+function setConfig(key, value) {
+  db.prepare(`INSERT INTO system_config(key,value,updated_at) VALUES (?,?,datetime('now'))
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=datetime('now')`).run(String(key), String(value ?? ''));
+}
+const CONFIG_KEYS = new Set(['announcement','announcement_enabled','min_client_version_notice']);
 function bad(res, msg, code = 400, extra) { return res.status(code).json({ error: msg, ...(extra && typeof extra === 'object' ? extra : {}) }); }
 function asInt(v, def, min = 0, max = Number.MAX_SAFE_INTEGER) { const n = Number.parseInt(v, 10); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def; }
 function cleanStr(v, max = 200) { return String(v ?? '').trim().slice(0, max); }
@@ -616,7 +624,9 @@ app.get('/api/meta', (_req, res) => {
   const chars = db.prepare('SELECT COUNT(*) c FROM characters WHERE enabled=1').get().c;
   const images = db.prepare('SELECT COUNT(*) c FROM images WHERE enabled=1').get().c;
   const users = db.prepare('SELECT COUNT(*) c FROM users').get().c;
-  ok(res, { chars, images, users, userTypes: USER_TYPES, ageGroups: ['≤12 少儿','13-17 青少年','18-25 青年','26-40 青壮年','41-59 中年','≥60 老年'] });
+  const announcementEnabled = getConfig('announcement_enabled', '0') === '1';
+  const announcement = announcementEnabled ? cleanStr(getConfig('announcement', ''), 500) : '';
+  ok(res, { chars, images, users, userTypes: USER_TYPES, ageGroups: ['≤12 少儿','13-17 青少年','18-25 青年','26-40 青壮年','41-59 中年','≥60 老年'], announcement, announcementEnabled });
 });
 
 // --- auth ---
@@ -1486,6 +1496,22 @@ app.get('/api/admin/client-presence', adminRequired, (req, res) => {
 });
 
 // 客户端地图点位（全部/在线）
+
+app.get('/api/admin/config', adminRequired, (_req, res) => {
+  ok(res, {
+    announcement_enabled: getConfig('announcement_enabled', '0') === '1',
+    announcement: getConfig('announcement', ''),
+    min_client_version_notice: getConfig('min_client_version_notice', ''),
+  });
+});
+app.post('/api/admin/config', adminRequired, (req, res) => {
+  const body = req.body || {};
+  if ('announcement_enabled' in body) setConfig('announcement_enabled', body.announcement_enabled ? '1' : '0');
+  if ('announcement' in body) setConfig('announcement', cleanStr(body.announcement, 500));
+  if ('min_client_version_notice' in body) setConfig('min_client_version_notice', cleanStr(body.min_client_version_notice, 200));
+  audit(req, 'admin.update_config', 'system_config', { keys: Object.keys(body || {}).filter(k => CONFIG_KEYS.has(k)) });
+  ok(res, { ok: true });
+});
 app.get('/api/admin/client-map', adminRequired, (req, res) => {
   markStaleClientsOffline();
   const mode = cleanStr(req.query.mode, 10).toLowerCase() === 'online' ? 'online' : 'all';
@@ -1688,6 +1714,75 @@ app.get('/api/admin/stats', adminRequired, (req, res) => {
   ok(res, { topImages, byStyle, byDynasty, byTypeStyle, byAgeStyle, skipReasons, quality });
 });
 
+
+app.get('/api/admin/quality', adminRequired, (req, res) => {
+  const days = asInt(req.query.days, 30, 1, 180);
+  const since = new Date(Date.now() - days * 86400_000).toISOString().slice(0, 19).replace('T', ' ');
+  const base = db.prepare(`
+    SELECT u.id, u.nickname, u.name, u.user_type, u.age_group,
+      COALESCE(s.picks,0) AS picks,
+      COALESCE(s.chars,0) AS chars,
+      COALESCE(s.fast_picks,0) AS fast_picks,
+      COALESCE(s.avg_duration_ms,0) AS avg_duration_ms,
+      COALESCE(p.skipped_chars,0) AS skipped_chars
+    FROM users u
+    LEFT JOIN (
+      SELECT user_id,
+        COUNT(*) AS picks,
+        COUNT(DISTINCT char_id) AS chars,
+        SUM(CASE WHEN COALESCE(duration_ms,0) > 0 AND duration_ms < 800 THEN 1 ELSE 0 END) AS fast_picks,
+        AVG(COALESCE(duration_ms,0)) AS avg_duration_ms
+      FROM selections
+      WHERE created_at >= ?
+      GROUP BY user_id
+    ) s ON s.user_id = u.id
+    LEFT JOIN (
+      SELECT user_id, SUM(CASE WHEN status='skipped_none' THEN 1 ELSE 0 END) AS skipped_chars
+      FROM progress
+      GROUP BY user_id
+    ) p ON p.user_id = u.id
+  `).all(since);
+
+  const scored = base.map(u => {
+    const picks = Number(u.picks || 0);
+    const fastRate = picks ? Number(u.fast_picks || 0) / picks : 0;
+    const avgMs = Math.round(Number(u.avg_duration_ms || 0));
+    const skipped = Number(u.skipped_chars || 0);
+    const chars = Number(u.chars || 0);
+    const flags = [];
+    if (picks >= 20 && fastRate >= 0.5) flags.push('fast_many');
+    if (picks >= 30 && avgMs > 0 && avgMs < 1200) flags.push('very_fast_avg');
+    if (skipped >= 30 && picks === 0) flags.push('skip_only');
+    if (picks >= 50 && chars <= 3) flags.push('concentrated_chars');
+    const riskScore = (flags.includes('fast_many') ? 40 : 0)
+      + (flags.includes('very_fast_avg') ? 25 : 0)
+      + (flags.includes('skip_only') ? 25 : 0)
+      + (flags.includes('concentrated_chars') ? 20 : 0);
+    return { ...u, picks, chars, fast_picks: Number(u.fast_picks || 0), avg_duration_ms: avgMs, skipped_chars: skipped, fast_rate: Number((fastRate * 100).toFixed(1)), flags, risk_score: riskScore };
+  }).filter(u => u.risk_score > 0 || u.picks > 0);
+
+  scored.sort((a, b) => b.risk_score - a.risk_score || b.picks - a.picks || a.id - b.id);
+  const suspicious = scored.filter(u => u.risk_score >= 40).slice(0, 50);
+
+  const totals = db.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM users) AS users,
+      (SELECT COUNT(*) FROM users WHERE COALESCE(activated,0)=0) AS pending_users,
+      (SELECT COUNT(*) FROM selections WHERE created_at >= ?) AS picks_window,
+      (SELECT COUNT(DISTINCT user_id) FROM selections WHERE created_at >= ?) AS active_users_window
+  `).get(since, since);
+
+  const coverage = db.prepare(`
+    SELECT c.id, c.char,
+      (SELECT COUNT(DISTINCT s.user_id) FROM selections s WHERE s.char_id=c.id) AS user_count,
+      (SELECT COUNT(*) FROM selections s WHERE s.char_id=c.id) AS pick_count
+    FROM characters c WHERE c.enabled=1
+    ORDER BY user_count ASC, pick_count ASC, c.id ASC
+    LIMIT 20
+  `).all();
+
+  ok(res, { windowDays: days, since, totals, suspicious, lowCoverageChars: coverage });
+});
 // --- analytics dashboard (read-only aggregate) ---
 const DAY_MS = 24 * 60 * 60 * 1000;
 function dayKeyOf(ms) { return new Date(ms).toISOString().slice(0, 10); }
@@ -1943,11 +2038,14 @@ app.get('/api/admin/analytics', adminRequired, (_req, res) => {
   });
 });
 
-app.get('/api/admin/export.csv', adminRequired, (req, res) => {
-  const mode = cleanStr(req.query.mode, 20) || 'masked'; // masked | full
-  const { char, style, user_type, age_group } = req.query;
-  const q = cleanStr(req.query.q, 60);
-  const userId = req.query.user_id ? asInt(req.query.user_id, 0, 1) : 0;
+const EXPORT_DIR = process.env.EXPORT_DIR || path.resolve(process.cwd(), 'data/exports');
+fs.mkdirSync(EXPORT_DIR, { recursive: true });
+
+function buildSelectionsExport(input = {}, { defaultPageSize = 0 } = {}) {
+  const mode = cleanStr(input.mode, 20) || 'masked'; // masked | full
+  const { char, style, user_type, age_group } = input;
+  const q = cleanStr(input.q, 60);
+  const userId = input.user_id ? asInt(input.user_id, 0, 1) : 0;
   const where = ['1=1']; const args = [];
   if (char) { where.push('s.char=?'); args.push(cleanStr(char, 10)); }
   if (style) { where.push('i.style=?'); args.push(cleanStr(style, 20)); }
@@ -1959,6 +2057,11 @@ app.get('/api/admin/export.csv', adminRequired, (req, res) => {
     const like = `%${q}%`; args.push(like, like, like, like, like, like);
   }
   const whereSql = where.join(' AND ');
+  const filters = { char: cleanStr(char,10)||'', style: cleanStr(style,20)||'', user_type: cleanStr(user_type,30)||'', age_group: cleanStr(age_group,30)||'', q, user_id: userId || 0 };
+  return { mode, filters, whereSql, args };
+}
+
+function renderSelectionsCsv({ mode, whereSql, args }) {
   const rows = db.prepare(`
     SELECT s.id, s.created_at, s.duration_ms, u.id as user_id, u.name, u.nickname, u.age, u.age_group, u.user_type, s.char, i.style, i.author, i.dynasty, i.source_title, i.file_name
     FROM selections s JOIN users u ON u.id=s.user_id JOIN images i ON i.id=s.image_id
@@ -1974,7 +2077,6 @@ app.get('/api/admin/export.csv', adminRequired, (req, res) => {
   const header = isFull
     ? ['id','created_at','duration_ms','user_id','name','nickname','age','age_group','user_type','char','style','author','dynasty','source_title','file_name']
     : ['id','created_at','duration_ms','user_id','nickname_masked','age_group','user_type','char','style','author','dynasty','source_title','file_name'];
-  // 防 CSV/Excel 公式注入：首字符为 = + - @ \t \r 时加前缀单引号
   const safeCell = (v) => {
     const s = String(v ?? '');
     return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
@@ -1984,10 +2086,71 @@ app.get('/api/admin/export.csv', adminRequired, (req, res) => {
     ? [r.id,r.created_at,r.duration_ms,r.user_id,r.name,r.nickname,r.age,r.age_group,r.user_type,r.char,r.style,r.author,r.dynasty,r.source_title,r.file_name]
     : [r.id,r.created_at,r.duration_ms,r.user_id,mask(r.nickname),r.age_group,r.user_type,r.char,r.style,r.author,r.dynasty,r.source_title,r.file_name];
   const csv = [header.join(','), ...rows.map(r => line(r).map(esc).join(','))].join('\n');
-  audit(req, 'admin.export_csv', 'selections', { mode, filters: { char, style, user_type, age_group }, rows: rows.length });
+  return { csv, rowCount: rows.length, isFull };
+}
+
+app.get('/api/admin/export.csv', adminRequired, (req, res) => {
+  const spec = buildSelectionsExport(req.query);
+  const { csv, rowCount } = renderSelectionsCsv(spec);
+  audit(req, 'admin.export_csv', 'selections', { mode: spec.mode, filters: spec.filters, rows: rowCount });
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="selections-${mode}.csv"`);
+  res.setHeader('Content-Disposition', `attachment; filename="selections-${spec.mode}.csv"`);
   res.send('\uFEFF' + csv);
+});
+
+function runExportJob(id) {
+  const job = db.prepare('SELECT * FROM export_jobs WHERE id=?').get(id);
+  if (!job || job.status !== 'pending') return;
+  db.prepare("UPDATE export_jobs SET status='running', started_at=datetime('now') WHERE id=?").run(id);
+  setImmediate(() => {
+    try {
+      const params = JSON.parse(job.params_json || '{}');
+      const spec = buildSelectionsExport(params);
+      const { csv, rowCount } = renderSelectionsCsv(spec);
+      const fileName = `selections-${spec.mode}-${id}-${Date.now()}.csv`;
+      const filePath = path.join(EXPORT_DIR, fileName);
+      fs.writeFileSync(filePath, '\uFEFF' + csv, 'utf8');
+      db.prepare("UPDATE export_jobs SET status='done', file_name=?, file_path=?, row_count=?, finished_at=datetime('now'), error='' WHERE id=?")
+        .run(fileName, filePath, rowCount, id);
+    } catch (e) {
+      db.prepare("UPDATE export_jobs SET status='failed', error=?, finished_at=datetime('now') WHERE id=?")
+        .run(String(e?.message || e).slice(0, 500), id);
+    }
+  });
+}
+
+app.post('/api/admin/export-jobs', adminRequired, (req, res) => {
+  const kind = cleanStr(req.body?.kind, 40) || 'selections_csv';
+  if (kind !== 'selections_csv') return bad(res, '不支持的导出类型');
+  const spec = buildSelectionsExport(req.body || {});
+  const createdBy = cleanStr(req.user?.username || req.user?.nickname || `admin:${req.user?.id||''}`, 80);
+  const info = db.prepare(`INSERT INTO export_jobs(kind,params_json,status,created_by,created_at) VALUES (?,?, 'pending', ?, datetime('now'))`)
+    .run(kind, JSON.stringify({ ...spec.filters, mode: spec.mode }), createdBy);
+  const job = db.prepare('SELECT id,kind,status,row_count,file_name,error,created_by,created_at,started_at,finished_at FROM export_jobs WHERE id=?').get(info.lastInsertRowid);
+  audit(req, 'admin.export_job_create', `export_job:${job.id}`, { kind, mode: spec.mode, filters: spec.filters });
+  runExportJob(job.id);
+  ok(res, { ok: true, job });
+});
+
+app.get('/api/admin/export-jobs', adminRequired, (req, res) => {
+  const page = asInt(req.query.page, 1, 1, 100000);
+  const pageSize = asInt(req.query.pageSize, 20, 1, 100);
+  const total = db.prepare('SELECT COUNT(*) c FROM export_jobs').get().c;
+  const items = db.prepare(`SELECT id,kind,status,row_count,file_name,error,created_by,created_at,started_at,finished_at FROM export_jobs ORDER BY id DESC LIMIT ? OFFSET ?`).all(pageSize, (page-1)*pageSize);
+  ok(res, { items, total, page, pageSize });
+});
+
+app.get('/api/admin/export-jobs/:id/download', adminRequired, (req, res) => {
+  const id = asInt(req.params.id, 0, 1);
+  const job = db.prepare('SELECT * FROM export_jobs WHERE id=?').get(id);
+  if (!job) return bad(res, '导出任务不存在', 404);
+  if (job.status !== 'done' || !job.file_path) return bad(res, '导出任务尚未完成', 409);
+  const abs = path.resolve(job.file_path);
+  const base = path.resolve(EXPORT_DIR) + path.sep;
+  if (!abs.startsWith(base)) return bad(res, '文件路径非法', 400);
+  if (!fs.existsSync(abs)) return bad(res, '导出文件不存在', 404);
+  audit(req, 'admin.export_job_download', `export_job:${id}`, { file_name: job.file_name, row_count: job.row_count });
+  res.download(abs, job.file_name || `export-${id}.csv`);
 });
 
 
@@ -1998,13 +2161,35 @@ function normalizePlatform(v) {
   return p.replace(/[^a-z0-9._-]/g,'').slice(0,30) || 'all';
 }
 function cmpVersion(a,b){ return cmpVersionSemver(a,b); }
-function pickLatestRelease(appName, platform, currentVersion=''){
+function rolloutBucket(seed) {
+  const s = String(seed || '');
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0) % 100;
+}
+function pickLatestRelease(appName, platform, currentVersion='', rolloutKey=''){
   const plats=[normalizePlatform(platform),'all'].filter((v,i,a)=>a.indexOf(v)===i);
   const rows = db.prepare(`SELECT * FROM client_releases WHERE enabled=1 AND app_name=? AND platform IN (${plats.map(()=>'?').join(',')}) ORDER BY id DESC`).all(cleanStr(appName,80), ...plats);
   if (!rows.length) return null;
   const stableOnly = !isPrerelease(currentVersion);
   const candidates = rows.filter((r) => !stableOnly || !isPrerelease(r.version));
-  const pool = candidates.length ? candidates : rows;
+  let pool = candidates.length ? candidates : rows;
+  const bucket = rolloutBucket(rolloutKey || 'anon');
+  const gated = pool.filter((r) => {
+    const pct = Math.max(0, Math.min(100, Number(r.rollout_percent ?? 100)));
+    if (pct >= 100) return true;
+    if (pct <= 0) return false;
+    // force-update/min-supported releases are never rollout-hidden; they are safety signals.
+    if (Number(r.force_update) === 1 || cleanStr(r.min_supported, 40)) return true;
+    return bucket < pct;
+  });
+  if (gated.length) pool = gated;
+  else {
+    // no rollout-eligible release; keep only safety releases (force/min_supported) if any, else no update.
+    const safety = pool.filter((r) => Number(r.force_update) === 1 || cleanStr(r.min_supported, 40));
+    if (!safety.length) return null;
+    pool = safety;
+  }
   pool.sort((x,y)=> cmpVersion(x.version,y.version) || String(x.created_at||'').localeCompare(String(y.created_at||'')) || (x.id-y.id));
   return pool[pool.length - 1] || null;
 }
@@ -2014,12 +2199,17 @@ app.get('/api/client/version/latest', authRequired, (req, res) => {
   const appName = cleanStr(req.query.app_name || req.query.appName || 'XuanziDesktop', 80);
   const platform = normalizePlatform(req.query.platform || req.query.os || 'all');
   const current = cleanStr(req.query.current || req.query.version || req.query.app_version || '', 40);
-  const latest = pickLatestRelease(appName, platform, current);
-  if (!latest) return ok(res, { ok:true, updateAvailable:false, current, latest:null });
+  const clientId = cleanClientId(req.query.client_id || req.query.clientId || '') || `user:${req.user.id}`;
+  const latest = pickLatestRelease(appName, platform, current, clientId);
+  if (!latest) return ok(res, { ok:true, updateAvailable:false, current, latest:null, forceUpdate:false });
   const updateAvailable = current ? cmpVersion(latest.version, current) > 0 : true;
+  const minSupported = cleanStr(latest.min_supported, 40);
+  const belowMin = !!(minSupported && current && cmpVersion(current, minSupported) < 0);
+  const forceUpdate = !!latest.force_update || belowMin;
   ok(res, {
     ok:true,
     updateAvailable,
+    forceUpdate,
     current,
     latest: {
       id: latest.id,
@@ -2030,6 +2220,9 @@ app.get('/api/client/version/latest', authRequired, (req, res) => {
       sha256: latest.sha256,
       notes: latest.notes,
       force_update: !!latest.force_update,
+      min_supported: minSupported,
+      rollout_percent: Math.max(0, Math.min(100, Number(latest.rollout_percent ?? 100))),
+      channel: cleanStr(latest.channel, 20) || 'stable',
       created_at: latest.created_at,
     }
   });
@@ -2048,10 +2241,10 @@ app.post('/api/client/feedback', authRequired, rateLimit({ windowMs: 60_000, max
   const appVersion = cleanStr(body.app_version || body.appVersion || body.version || '', 40);
   const platform = cleanStr(body.platform || '', 40);
   const info = db.prepare(`
-    INSERT INTO client_feedback(user_id,client_id,app_name,app_version,platform,type,title,content,contact,status,admin_note,created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,'open','',datetime('now'),datetime('now'))
+    INSERT INTO client_feedback(user_id,client_id,app_name,app_version,platform,type,title,content,contact,status,admin_note,admin_reply,replied_at,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,'open','','','',datetime('now'),datetime('now'))
   `).run(req.user.id, clientId, appName, appVersion, platform, type, title, content, contact);
-  const row = db.prepare('SELECT id,client_id,app_name,app_version,platform,type,title,content,contact,status,created_at,updated_at FROM client_feedback WHERE id=?').get(info.lastInsertRowid);
+  const row = db.prepare('SELECT id,client_id,app_name,app_version,platform,type,title,content,contact,status,admin_reply,replied_at,created_at,updated_at FROM client_feedback WHERE id=?').get(info.lastInsertRowid);
   audit(req, 'client.feedback', `feedback:${info.lastInsertRowid}`, { app_name: appName, app_version: appVersion, type });
   ok(res, { ok:true, item: row });
 });
@@ -2060,7 +2253,7 @@ app.get('/api/client/feedback', authRequired, (req, res) => {
   const page = asInt(req.query.page, 1, 1, 100000);
   const pageSize = asInt(req.query.pageSize, 20, 1, 100);
   const total = db.prepare('SELECT COUNT(*) c FROM client_feedback WHERE user_id=?').get(req.user.id).c;
-  const items = db.prepare(`SELECT id,client_id,app_name,app_version,platform,type,title,content,contact,status,created_at,updated_at FROM client_feedback WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?`).all(req.user.id, pageSize, (page-1)*pageSize);
+  const items = db.prepare(`SELECT id,client_id,app_name,app_version,platform,type,title,content,contact,status,admin_reply,replied_at,created_at,updated_at FROM client_feedback WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?`).all(req.user.id, pageSize, (page-1)*pageSize);
   ok(res, { items, total, page, pageSize });
 });
 app.get('/api/admin/login-logs', adminRequired, (req, res) => {
@@ -2123,11 +2316,15 @@ app.post('/api/admin/client-releases', adminRequired, (req, res) => {
   if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) return bad(res, '下载地址仅支持不含账号密码的 https:// 链接');
   if (sha256 && !/^[a-f0-9]{64}$/.test(sha256)) return bad(res, 'SHA256 需为 64 位十六进制字符串');
   const safeDownloadUrl = parsedUrl.toString().slice(0, 1000);
+  const minSupported = cleanStr(body.min_supported || body.minSupported || '', 40);
+  const rolloutPercent = asInt(body.rollout_percent ?? body.rolloutPercent ?? 100, 100, 0, 100);
+  const channel = cleanStr(body.channel || 'stable', 20) || 'stable';
+  if (minSupported && !normalizeVersion(minSupported)) return bad(res, '最低支持版本格式无效');
   const adminName = cleanStr(req.user?.username || req.user?.nickname || `admin:${req.user?.id||''}`, 80);
   const info = db.prepare(`
-    INSERT INTO client_releases(app_name,platform,version,download_url,sha256,notes,force_update,enabled,created_by,created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))
-  `).run(appName, platform, version, safeDownloadUrl, sha256, notes, forceUpdate, enabled, adminName);
+    INSERT INTO client_releases(app_name,platform,version,download_url,sha256,notes,force_update,min_supported,rollout_percent,channel,enabled,created_by,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))
+  `).run(appName, platform, version, safeDownloadUrl, sha256, notes, forceUpdate, minSupported, rolloutPercent, channel, enabled, adminName);
   const row = db.prepare('SELECT * FROM client_releases WHERE id=?').get(info.lastInsertRowid);
   audit(req, 'admin.client_release_create', `client_release:${row.id}`, { app_name: appName, platform, version, enabled, force_update: !!forceUpdate });
   ok(res, { ok:true, item: row });
@@ -2170,11 +2367,13 @@ app.post('/api/admin/client-feedback/:id/status', adminRequired, (req, res) => {
   const row = db.prepare('SELECT * FROM client_feedback WHERE id=?').get(id);
   if (!row) return bad(res, '反馈不存在', 404);
   const status = cleanStr(req.body?.status || 'open', 20);
-  if (!['open','in_progress','resolved','closed'].includes(status)) return bad(res, '无效状态');
+  if (!['open','in_progress','need_info','resolved','closed'].includes(status)) return bad(res, '无效状态');
   const adminNote = cleanStr(req.body?.admin_note ?? req.body?.adminNote ?? row.admin_note, 1000);
-  db.prepare("UPDATE client_feedback SET status=?, admin_note=?, updated_at=datetime('now') WHERE id=?").run(status, adminNote, id);
+  const adminReply = cleanStr(req.body?.admin_reply ?? req.body?.adminReply ?? row.admin_reply, 2000);
+  const repliedAt = adminReply && adminReply !== (row.admin_reply || '') ? new Date().toISOString().slice(0,19).replace('T',' ') : (row.replied_at || '');
+  db.prepare("UPDATE client_feedback SET status=?, admin_note=?, admin_reply=?, replied_at=?, updated_at=datetime('now') WHERE id=?").run(status, adminNote, adminReply, repliedAt, id);
   const fresh = db.prepare('SELECT * FROM client_feedback WHERE id=?').get(id);
-  audit(req, 'admin.client_feedback_status', `feedback:${id}`, { before: row.status, after: status });
+  audit(req, 'admin.client_feedback_status', `feedback:${id}`, { before: row.status, after: status, replied: !!adminReply });
   ok(res, { ok:true, item: fresh });
 });
 app.get('/api/admin/audits', adminRequired, (req, res) => {

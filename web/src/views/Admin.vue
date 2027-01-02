@@ -81,6 +81,8 @@ const exportMenuStyle = ref({ top: '0px', left: '0px', minWidth: '180px' })
 const overview = ref(null)
 const stats = ref(null)
 const analytics = ref(null)
+const quality = ref(null)
+const qualityLoading = ref(false)
 const clientMap = ref({ mode: 'all', total: 0, mapped: 0, points: [] })
 const clientMapMode = ref('all')
 const loginLogs = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '' })
@@ -93,7 +95,7 @@ const ovMoreTrigger = ref(null)
 let overviewVisHandler = null
 const releases = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '' })
 const feedbacks = ref({ items: [], total: 0, page: 1, pageSize: 20, q: '', status: '' })
-const releaseForm = ref({ app_name:'XuanziDesktop', platform:'all', version:'', download_url:'', sha256:'', notes:'', force_update:false, enabled:true })
+const releaseForm = ref({ app_name:'XuanziDesktop', platform:'all', version:'', min_supported:'', rollout_percent:100, channel:'stable', download_url:'', sha256:'', notes:'', force_update:false, enabled:true })
 const releaseSaving = ref(false)
 const feedbackSavingId = ref(0)
 const analyticsLoading = ref(false)
@@ -556,6 +558,11 @@ function eventLabel(ev) {
   const m = { client_online: '上线', client_offline: '下线', login: '登录', logout: '退出' }
   return m[ev] || ev || '—'
 }
+function logEventClass(ev) {
+  if (ev === 'client_online') return 'online'
+  if (ev === 'client_offline') return 'offline'
+  return ['login', 'logout'].includes(ev) ? ev : 'other'
+}
 function heatBg(v, max) {
   const ratio = v ? Math.min(1, v / Math.max(1, max)) : 0
   return `rgba(163,58,38,${(0.05 + ratio * 0.5).toFixed(2)})`
@@ -708,6 +715,7 @@ const qualityItems = computed(() => {
     { k: '完成但无选票', v: fmt(q.doneWithoutSelection) + ' 条' },
   ]
 })
+const qualityRisk = computed(() => quality.value || { totals: {}, suspicious: [], lowCoverageChars: [], windowDays: 30 })
 const navSelCount = computed(() => fmt(overview.value?.selections ?? sels.value.total))
 const navGoodCount = computed(() => fmt(overview.value?.goodImages ?? good.value.total))
 const navUserCount = computed(() => fmt(overview.value?.users ?? users.value.total))
@@ -885,9 +893,9 @@ async function saveRelease() {
   if (!releaseForm.value.version.trim() || !releaseForm.value.download_url.trim()) { toast('请填写版本号和下载地址'); return }
   releaseSaving.value = true
   try {
-    await adminApi.createClientRelease({ ...releaseForm.value })
+    await adminApi.createClientRelease({ ...releaseForm.value, rollout_percent: Number(releaseForm.value.rollout_percent ?? 100) })
     toast('版本已发布')
-    releaseForm.value = { ...releaseForm.value, version:'', download_url:'', sha256:'', notes:'', force_update:false, enabled:true }
+    releaseForm.value = { ...releaseForm.value, version:'', min_supported:'', rollout_percent:100, channel: releaseForm.value.channel || 'stable', download_url:'', sha256:'', notes:'', force_update:false, enabled:true }
     await loadReleases(1)
   } catch (e) { if (!handleUnauthorized(e)) toast('发布失败：' + e.message) }
   finally { releaseSaving.value = false }
@@ -901,10 +909,22 @@ async function loadFeedbacks(p = feedbacks.value.page) {
   if (feedbacks.value.status) params.set('status', feedbacks.value.status)
   try { const d = await adminApi.clientFeedback(params.toString()); feedbacks.value = { ...feedbacks.value, ...d } } catch (e) { if (!handleUnauthorized(e)) toast('加载反馈失败：' + e.message) }
 }
-async function setFeedbackStatus(row, status) {
+async function saveFeedback(row, patch = {}) {
   feedbackSavingId.value = row.id
-  try { await adminApi.updateClientFeedbackStatus(row.id, { status, admin_note: row.admin_note || '' }); row.status = status; toast('状态已更新') } catch (e) { if (!handleUnauthorized(e)) toast('更新失败：' + e.message) }
+  try {
+    const payload = {
+      status: patch.status ?? row.status ?? 'open',
+      admin_note: patch.admin_note ?? row.admin_note ?? '',
+      admin_reply: patch.admin_reply ?? row.admin_reply ?? '',
+    }
+    const res = await adminApi.updateClientFeedbackStatus(row.id, payload)
+    Object.assign(row, res.item || payload)
+    toast('反馈已更新')
+  } catch (e) { if (!handleUnauthorized(e)) toast('更新失败：' + e.message) }
   finally { feedbackSavingId.value = 0 }
+}
+async function setFeedbackStatus(row, status) {
+  return saveFeedback(row, { status })
 }
 async function pollOverview(silent = true) {
   if (document.visibilityState === 'hidden' || page.value !== 'overview') return
@@ -976,7 +996,12 @@ async function ensureOverview() { if (!overview.value) await loadOverview() }
 async function loadAnalytics() {
   analyticsLoading.value = true
   try {
-    analytics.value = await adminApi.analytics()
+    const [a, q] = await Promise.all([
+      adminApi.analytics(),
+      adminApi.quality(30).catch(() => null),
+    ])
+    analytics.value = a
+    quality.value = q
   } catch (e) {
     if (handleUnauthorized(e)) return
     toast('加载统计失败：' + e.message)
@@ -1138,7 +1163,8 @@ function goPage(p) {
   else if (p === 'users') loadUsers(1)
   else if (p === 'selections') loadSelections(1)
   else if (p === 'audits') loadAudits(1)
-  else if (p === 'settings') { ensureOverview(); loadReleases(1); loadFeedbacks(1); }
+  else if (p === 'settings') { ensureOverview(); loadReleases(1); loadFeedbacks(1); loadExportJobs(1); }
+  if (p !== 'settings') stopExportJobsPolling()
 }
 function refreshPage() {
   if (page.value === 'overview') loadOverview()
@@ -4428,36 +4454,66 @@ function onDiscardClose() {
 }
 
 /* ---------- export ---------- */
-async function runExport(mode) {
-  exportOpen.value = false
-  const token = getAdminToken()
-  const p = new URLSearchParams()
-  p.set('mode', mode)
-  for (const k of ['q', 'char', 'style', 'user_type', 'age_group']) if (sels.value[k]) p.set(k, sels.value[k])
-  if (sels.value.user_id) p.set('user_id', sels.value.user_id)
+const exportJobs = ref({ items: [], total: 0, page: 1, pageSize: 20, loading: false, creating: false })
+let exportJobsTimer = null
+function stopExportJobsPolling() { if (exportJobsTimer) { clearTimeout(exportJobsTimer); exportJobsTimer = null } }
+async function loadExportJobs(page = exportJobs.value.page) {
+  exportJobs.value.loading = true
   try {
-    const res = await fetch('/api/admin/export.csv?' + p.toString(), { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
-    if (res.status === 401) { handleUnauthorized({ response: { status: 401 } }); return }
-    if (!res.ok) {
-      const d = await res.json().catch(() => ({}))
-      throw new Error(d.error || '导出失败(' + res.status + ')')
+    const p = new URLSearchParams(); p.set('page', page); p.set('pageSize', exportJobs.value.pageSize)
+    const d = await adminApi.exportJobs(p.toString())
+    exportJobs.value = { ...exportJobs.value, ...(d || {}), loading: false }
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    exportJobs.value.loading = false
+    toast('加载导出任务失败：' + e.message)
+  }
+}
+async function createExportJob(mode='masked') {
+  exportJobs.value.creating = true
+  try {
+    const body = { mode, kind: 'selections_csv' }
+    for (const k of ['q','char','style','user_type','age_group']) if (sels.value[k]) body[k] = sels.value[k]
+    if (sels.value.user_id) body.user_id = sels.value.user_id
+    const r = await adminApi.createExportJob(body)
+    toast('已创建导出任务 #' + (r?.job?.id || ''))
+    await loadExportJobs(1)
+    stopExportJobsPolling()
+    const tick = async () => {
+      if (page.value !== 'settings') { stopExportJobsPolling(); return }
+      await loadExportJobs(exportJobs.value.page).catch(()=>{})
+      const hasRunning = (exportJobs.value.items || []).some(j => j.status === 'pending' || j.status === 'running')
+      if (hasRunning) exportJobsTimer = setTimeout(tick, 2500)
+      else stopExportJobsPolling()
     }
-    const cd = res.headers.get('content-disposition') || ''
-    const m = /filename="?([^";]+)"?/.exec(cd)
-    const name = m ? m[1] : `selections-${mode}.csv`
+    exportJobsTimer = setTimeout(tick, 1200)
+  } catch (e) {
+    if (handleUnauthorized(e)) return
+    toast('创建导出任务失败：' + e.message)
+  } finally {
+    exportJobs.value.creating = false
+  }
+}
+async function downloadExportJob(job) {
+  const token = getAdminToken()
+  try {
+    const res = await fetch(adminApi.exportJobDownloadUrl(job.id), { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+    if (res.status === 401) { handleUnauthorized({ response: { status: 401 } }); return }
+    if (!res.ok) { const d = await res.json().catch(()=>({})); throw new Error(d.error || '下载失败(' + res.status + ')') }
     const blob = await res.blob()
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
-    a.href = url
-    a.download = name
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
+    a.href = url; a.download = job.file_name || `export-${job.id}.csv`
+    document.body.appendChild(a); a.click(); a.remove()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
-    toast('已导出 CSV')
-  } catch (e) {
-    toast('导出失败：' + e.message)
-  }
+  } catch (e) { toast('下载失败：' + e.message) }
+}
+
+async function runExport(mode) {
+  // Backward-compatible name: now creates an async export job (audited, downloadable from Settings).
+  exportOpen.value = false
+  await createExportJob(mode)
+  goPage('settings')
 }
 
 /* ---------- password ---------- */
@@ -4603,6 +4659,7 @@ onUnmounted(() => {
   clearTimeout(repairTimer)
   clearTimeout(vectorSyncTimer)
   stopLoginLogPolling()
+  stopExportJobsPolling()
   if (repairWorker) { repairWorker.terminate(); repairWorker = null }
   releaseOriginalUrl()
 })
@@ -4884,19 +4941,20 @@ onUnmounted(() => {
                     <span class="card-note">共 {{ fmt(loginLogs.total) }} 条</span>
                   </div>
                   <div class="ov-log-list" role="log" aria-label="登录与上线流水">
-                    <article v-for="r in loginLogs.items" :key="r.id" class="log-row" :title="`运行时间 ${fmtDurationMs(r.duration_ms)} · 登录次数 ${r.login_count == null ? '—' : fmt(r.login_count)}`">
+                    <article v-for="r in loginLogs.items" :key="r.id" class="log-row" :class="'ev-' + logEventClass(r.event)" :title="`运行时长 ${fmtDurationMs(r.duration_ms)} · 登录次数 ${r.login_count == null ? '—' : fmt(r.login_count)}`">
+                      <span class="lr-mark" aria-hidden="true"></span>
                       <div class="log-row-top">
-                        <span class="lr-time">{{ (r.created_at || '').slice(5, 16) || '—' }}</span>
-                        <span class="lr-evt" :class="r.event"><i aria-hidden="true"></i>{{ eventLabel(r.event) }}</span>
-                        <span class="lr-role">{{ r.actor_role === 'admin' ? '管理员' : '用户' }}</span>
+                        <time class="lr-time">{{ (r.created_at || '').slice(5, 16) || '—' }}</time>
+                        <span class="lr-evt">{{ eventLabel(r.event) }}</span>
                         <span class="lr-name">{{ r.username || '—' }}</span>
+                        <span v-if="r.actor_role === 'admin'" class="lr-role">管理员</span>
                       </div>
                       <div class="lr-sub">{{ [r.app_name || r.client_id || 'Web', r.app_version, r.ip || r.reported_ip, [r.country,r.region,r.city].filter(Boolean).join(' ')].filter(Boolean).join(' · ') || '—' }}</div>
                     </article>
-                    <div v-if="!loginLogs.items.length" class="empty">暂无登录日志</div>
+                    <div v-if="!loginLogs.items.length" class="empty">暂无登录与上线记录</div>
                   </div>
                   <div class="log-pager">
-                    <span class="log-pager-note">MM-DD HH:mm · 悬停查看运行时间/登录次数</span>
+                    <span class="log-pager-note">悬停查看运行时长与登录次数</span>
                     <div class="pager-btns">
                       <button type="button" aria-label="上一页" :disabled="loginLogs.page <= 1" @click="loadLoginLogs(loginLogs.page - 1)">‹</button>
                       <span>{{ loginLogs.page }} / {{ loginLogPages }}</span>
@@ -5225,6 +5283,33 @@ onUnmounted(() => {
                   <p class="card-foot">缺口项用于提示补录与校正，不会自动修改数据。</p>
                 </section>
 
+                <section class="card" aria-labelledby="h-risk">
+                  <div class="card-head"><h2 id="h-risk">异常样本（{{ qualityRisk.windowDays || 30 }}天）</h2><span class="card-note">仅提示</span></div>
+                  <div class="meta-grid four" style="margin-bottom:8px">
+                    <div><span>活跃用户</span><b>{{ fmt(qualityRisk.totals?.active_users_window) }}</b></div>
+                    <div><span>窗口选票</span><b>{{ fmt(qualityRisk.totals?.picks_window) }}</b></div>
+                    <div><span>待激活用户</span><b>{{ fmt(qualityRisk.totals?.pending_users) }}</b></div>
+                    <div><span>可疑用户</span><b>{{ fmt((qualityRisk.suspicious||[]).length) }}</b></div>
+                  </div>
+                  <div class="heat-wrap">
+                    <table class="heat-table mini">
+                      <thead><tr><th scope="col">用户</th><th scope="col" class="num">票数</th><th scope="col" class="num">快选率</th><th scope="col">标记</th></tr></thead>
+                      <tbody>
+                        <tr v-for="u in (qualityRisk.suspicious || []).slice(0,8)" :key="u.id">
+                          <th scope="row">{{ u.nickname || u.name || ('#'+u.id) }}</th>
+                          <td class="num">{{ fmt(u.picks) }}</td>
+                          <td class="num">{{ u.fast_rate }}%</td>
+                          <td class="muted" style="font-size:11px">{{ (u.flags||[]).join(', ') || '—' }}</td>
+                        </tr>
+                        <tr v-if="!(qualityRisk.suspicious || []).length"><td colspan="4" class="empty">未发现可疑样本</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p class="card-foot">规则仅用于人工复核（快选/集中/只跳过），不自动判定无效。</p>
+                </section>
+              </div>
+
+              <div class="grid-2">
                 <section class="card" aria-labelledby="h-coverage">
                   <div class="card-head"><h2 id="h-coverage">选字覆盖 TOP</h2><span class="card-note">覆盖 {{ anaCoverage.rate }}%</span></div>
                   <div class="heat-wrap">
@@ -5237,6 +5322,20 @@ onUnmounted(() => {
                     </table>
                   </div>
                   <p class="card-foot">已覆盖 {{ fmt(anaCoverage.covered) }} / {{ fmt(anaCoverage.total) }} 字，按参与用户数排序。</p>
+                </section>
+
+                <section class="card" aria-labelledby="h-lowcov">
+                  <div class="card-head"><h2 id="h-lowcov">低覆盖字（待补样本）</h2><span class="card-note">按参与用户数升序</span></div>
+                  <div class="heat-wrap">
+                    <table class="heat-table mini">
+                      <thead><tr><th scope="col">字</th><th scope="col" class="num">用户</th><th scope="col" class="num">票数</th></tr></thead>
+                      <tbody>
+                        <tr v-for="c in (qualityRisk.lowCoverageChars || [])" :key="c.id"><th scope="row" class="ana-char">{{ c.char }}</th><td class="num">{{ fmt(c.user_count) }}</td><td class="num">{{ fmt(c.pick_count) }}</td></tr>
+                        <tr v-if="!(qualityRisk.lowCoverageChars || []).length"><td colspan="3" class="empty">暂无数据</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p class="card-foot">用于发现样本不足的字，便于安排补采。</p>
                 </section>
               </div>
 
@@ -5858,18 +5957,33 @@ onUnmounted(() => {
                 </section>
 
                 <section class="card" aria-labelledby="h-export">
-                  <div class="card-head"><h2 id="h-export">数据导出</h2><span class="card-note">CSV · UTF-8</span></div>
+                  <div class="card-head"><h2 id="h-export">数据导出</h2><span class="card-note">异步任务 · CSV</span></div>
                   <div class="rows">
                     <div class="row-item">
-                      <div><b>脱敏导出</b><p>隐去用户昵称与隐私字段，按当前选票筛选条件导出。</p></div>
-                      <button class="btn btn-quiet btn-sm" type="button" @click="runExport('masked')">导出</button>
+                      <div><b>脱敏导出</b><p>隐去用户昵称与隐私字段，按当前选票筛选条件后台生成。</p></div>
+                      <button class="btn btn-quiet btn-sm" type="button" :disabled="exportJobs.creating" @click="runExport('masked')">{{ exportJobs.creating ? '创建中…' : '创建任务' }}</button>
                     </div>
                     <div class="row-item">
-                      <div><b>完整导出</b><p>含全部字段，仅限内部归档使用，每次导出都会记入审计日志。</p></div>
-                      <button class="btn btn-danger-quiet btn-sm" type="button" @click="runExport('full')">导出</button>
+                      <div><b>完整导出</b><p>含全部字段，仅限内部归档使用；创建与下载均记入审计日志。</p></div>
+                      <button class="btn btn-danger-quiet btn-sm" type="button" :disabled="exportJobs.creating" @click="runExport('full')">{{ exportJobs.creating ? '创建中…' : '创建任务' }}</button>
                     </div>
                   </div>
-                  <p class="card-foot">导出范围跟随「选票明细」页当前筛选条件。</p>
+                  <div class="table-wrap" style="margin-top:10px">
+                    <table class="data-table mini">
+                      <thead><tr><th scope="col">任务</th><th scope="col">状态</th><th scope="col" class="num">行数</th><th scope="col">时间</th><th scope="col">操作</th></tr></thead>
+                      <tbody>
+                        <tr v-for="j in (exportJobs.items||[]).slice(0,8)" :key="j.id">
+                          <td>#{{ j.id }} <span class="muted">{{ j.kind }}</span></td>
+                          <td><span class="muted">{{ j.status === 'done' ? '已完成' : j.status === 'failed' ? '失败' : j.status === 'running' ? '生成中' : '排队中' }}</span><span v-if="j.error" class="muted" :title="j.error"> · {{ j.error.slice(0,30) }}</span></td>
+                          <td class="num">{{ fmt(j.row_count) }}</td>
+                          <td class="muted">{{ fullTime(j.created_at) }}</td>
+                          <td><button v-if="j.status==='done'" class="btn btn-ghost btn-sm" type="button" @click="downloadExportJob(j)">下载</button><span v-else class="muted">—</span></td>
+                        </tr>
+                        <tr v-if="!(exportJobs.items||[]).length"><td colspan="5" class="empty">暂无导出任务</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p class="card-foot">导出范围跟随「选票明细」页当前筛选条件；任务完成后可下载。</p>
                 </section>
 
                 <section class="card" aria-labelledby="h-release">
@@ -5878,11 +5992,18 @@ onUnmounted(() => {
                     <label class="field"><span>应用名</span><input v-model="releaseForm.app_name" type="text" placeholder="XuanziDesktop"></label>
                     <label class="field"><span>平台</span>
                       <select v-model="releaseForm.platform" class="select">
-                        <option value="all">all</option><option value="win32">win32</option><option value="darwin">darwin</option><option value="linux">linux</option>
+                        <option value="all">all</option><option value="win32">win32</option><option value="windows">windows</option><option value="darwin">darwin</option><option value="linux">linux</option><option value="web">web</option><option value="android">android</option><option value="ios">ios</option>
                       </select>
                     </label>
                     <label class="field"><span>版本号</span><input v-model="releaseForm.version" type="text" placeholder="如 1.2.0"></label>
-                    <label class="field"><span>下载地址</span><input v-model="releaseForm.download_url" type="url" placeholder="https://..."></label>
+                    <label class="field"><span>最低支持版本</span><input v-model="releaseForm.min_supported" type="text" placeholder="可选，如 1.0.0"></label>
+                    <label class="field"><span>灰度(%)</span><input v-model.number="releaseForm.rollout_percent" type="number" min="0" max="100"></label>
+                    <label class="field"><span>通道</span>
+                      <select v-model="releaseForm.channel" class="select">
+                        <option value="stable">stable</option><option value="beta">beta</option><option value="canary">canary</option>
+                      </select>
+                    </label>
+                    <label class="field" style="grid-column:1/-1"><span>下载地址</span><input v-model="releaseForm.download_url" type="url" placeholder="https://..."></label>
                     <label class="field" style="grid-column:1/-1"><span>更新说明</span><input v-model="releaseForm.notes" type="text" placeholder="可选"></label>
                     <div class="form-actions" style="justify-content:flex-start;gap:12px;align-items:center">
                       <label style="font-size:12px;color:#666;display:flex;gap:6px;align-items:center"><input v-model="releaseForm.force_update" type="checkbox"> 强制更新</label>
@@ -5891,16 +6012,20 @@ onUnmounted(() => {
                   </form>
                   <div class="table-wrap" style="margin-top:10px">
                     <table class="table">
-                      <thead><tr><th>版本</th><th>平台</th><th>状态</th><th>时间</th><th>操作</th></tr></thead>
+                      <thead><tr><th>版本</th><th>平台</th><th>策略</th><th>状态</th><th>时间</th><th>操作</th></tr></thead>
                       <tbody>
                         <tr v-for="r in releases.items" :key="r.id">
-                          <td><b>{{ r.version }}</b><div class="muted" style="font-size:11px">{{ r.app_name }}</div></td>
+                          <td><b>{{ r.version }}</b><div class="muted" style="font-size:11px">{{ r.app_name }} / {{ r.channel || 'stable' }}</div></td>
                           <td>{{ r.platform }}</td>
+                          <td class="muted" style="font-size:11px">
+                            <div>{{ r.force_update ? '强制更新' : ('灰度 ' + (r.rollout_percent ?? 100) + '%') }}</div>
+                            <div v-if="r.min_supported">最低 {{ r.min_supported }}</div>
+                          </td>
                           <td><span class="status" :class="r.enabled ? 'ok' : 'off'"><i></i>{{ r.enabled ? '启用' : '停用' }}</span></td>
                           <td class="muted">{{ fullTime(r.created_at) }}</td>
                           <td><button class="btn btn-ghost btn-sm" type="button" @click="toggleRelease(r)">{{ r.enabled ? '停用' : '启用' }}</button></td>
                         </tr>
-                        <tr v-if="!releases.items.length"><td colspan="5" class="empty">暂无版本记录</td></tr>
+                        <tr v-if="!releases.items.length"><td colspan="6" class="empty">暂无版本记录</td></tr>
                       </tbody>
                     </table>
                   </div>
@@ -5910,26 +6035,34 @@ onUnmounted(() => {
                   <div class="card-head">
                     <h2 id="h-feedback">客户端反馈</h2>
                     <div style="display:flex;gap:8px;align-items:center">
-                      <select v-model="feedbacks.status" class="select" @change="loadFeedbacks(1)"><option value="">全部状态</option><option value="open">待处理</option><option value="in_progress">处理中</option><option value="resolved">已解决</option><option value="closed">已关闭</option></select>
+                      <select v-model="feedbacks.status" class="select" @change="loadFeedbacks(1)"><option value="">全部状态</option><option value="open">待处理</option><option value="in_progress">处理中</option><option value="need_info">待补充</option><option value="resolved">已解决</option><option value="closed">已关闭</option></select>
                       <span class="card-note">共 {{ fmt(feedbacks.total) }} 条</span>
                     </div>
                   </div>
                   <div class="table-wrap">
                     <table class="table">
-                      <thead><tr><th>时间</th><th>用户/客户端</th><th>反馈</th><th>状态</th><th>操作</th></tr></thead>
+                      <thead><tr><th>时间</th><th>用户/客户端</th><th>反馈</th><th>处理</th></tr></thead>
                       <tbody>
                         <tr v-for="f in feedbacks.items" :key="f.id">
                           <td class="muted">{{ fullTime(f.created_at) }}</td>
-                          <td><div>{{ f.nickname || f.user_name || ('用户#'+f.user_id) }}</div><div class="muted" style="font-size:11px">{{ f.app_name || '—' }} {{ f.app_version || '' }}</div></td>
-                          <td><div><b>{{ f.title || (f.type||'反馈') }}</b></div><div style="white-space:pre-wrap;font-size:12px;color:#555;max-width:360px">{{ f.content }}</div></td>
+                          <td><div>{{ f.nickname || f.user_name || ('用户#'+f.user_id) }}</div><div class="muted" style="font-size:11px">{{ f.app_name || '—' }} {{ f.app_version || '' }}</div><div class="muted" style="font-size:11px">{{ f.contact || '—' }}</div></td>
                           <td>
-                            <select class="select" :value="f.status" :disabled="feedbackSavingId===f.id" @change="setFeedbackStatus(f, $event.target.value)">
-                              <option value="open">待处理</option><option value="in_progress">处理中</option><option value="resolved">已解决</option><option value="closed">已关闭</option>
-                            </select>
+                            <div><b>{{ f.title || (f.type||'反馈') }}</b> <span class="muted" style="font-size:11px">#{{ f.id }}</span></div>
+                            <div style="white-space:pre-wrap;font-size:12px;color:#555;max-width:340px">{{ f.content }}</div>
+                            <div v-if="f.admin_reply" class="muted" style="font-size:11px;margin-top:6px">已回复：{{ f.admin_reply }}</div>
                           </td>
-                          <td class="muted" style="font-size:11px">{{ f.contact || '—' }}</td>
+                          <td style="min-width:220px">
+                            <select class="select" :value="f.status" :disabled="feedbackSavingId===f.id" @change="setFeedbackStatus(f, $event.target.value)" style="margin-bottom:6px">
+                              <option value="open">待处理</option><option value="in_progress">处理中</option><option value="need_info">待补充</option><option value="resolved">已解决</option><option value="closed">已关闭</option>
+                            </select>
+                            <textarea v-model="f.admin_reply" rows="2" placeholder="回复用户（可选）" style="width:100%;font-size:12px"></textarea>
+                            <div style="display:flex;gap:6px;align-items:center;margin-top:6px">
+                              <button class="btn btn-ghost btn-sm" type="button" :disabled="feedbackSavingId===f.id" @click="saveFeedback(f)">保存回复</button>
+                              <span v-if="f.replied_at" class="muted" style="font-size:11px">{{ fullTime(f.replied_at) }}</span>
+                            </div>
+                          </td>
                         </tr>
-                        <tr v-if="!feedbacks.items.length"><td colspan="5" class="empty">暂无反馈</td></tr>
+                        <tr v-if="!feedbacks.items.length"><td colspan="4" class="empty">暂无反馈</td></tr>
                       </tbody>
                     </table>
                   </div>

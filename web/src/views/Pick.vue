@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
-import { api } from '../api'
+import { api, clientApi, CLIENT_APP } from '../api'
 import { useAuth } from '../store'
 
 const auth = useAuth()
@@ -63,6 +63,14 @@ const tilegridRef = ref(null)
 const previewDialog = ref(null)
 const keysDialog = ref(null)
 const logoutDialog = ref(null)
+const feedbackDialog = ref(null)
+
+const updateInfo = ref(null)
+const updateDismissed = ref(false)
+const feedbackOpen = ref(false)
+const feedbackSubmitting = ref(false)
+const feedbackForm = ref({ type:'bug', title:'', content:'', contact:'' })
+const myFeedback = ref({ items: [], loading:false, error:'' })
 
 let saveTimer = null
 let saveStateTimer = null
@@ -92,6 +100,65 @@ function showToast(m) {
   toastMsg.value = m
   if (toastTimer) clearTimeout(toastTimer)
   toastTimer = setTimeout(() => { toastMsg.value = '' }, 2200)
+}
+
+function dismissUpdate() {
+  if (!updateInfo.value?.latest?.version) { updateDismissed.value = true; return }
+  try { localStorage.setItem('pick-dismiss-update', String(updateInfo.value.latest.version)) } catch {}
+  updateDismissed.value = true
+}
+async function checkForUpdate() {
+  try {
+    const r = await clientApi.latestVersion({ app_name: CLIENT_APP.name, platform: CLIENT_APP.platform, current: CLIENT_APP.version })
+    const latestVer = r?.latest?.version || ''
+    let dismissed = ''
+    try { dismissed = localStorage.getItem('pick-dismiss-update') || '' } catch {}
+    updateDismissed.value = !!latestVer && dismissed === latestVer && !r?.forceUpdate
+    updateInfo.value = r
+  } catch (e) {
+    // silent: update check should not block picking
+    console.warn('update check failed', e)
+  }
+}
+async function openFeedback() {
+  feedbackOpen.value = true
+  myFeedback.value.error = ''
+  nextTick(() => { const d = feedbackDialog.value; if (d && !d.open) d.showModal() })
+  myFeedback.value.loading = true
+  try {
+    const d = await clientApi.myFeedback({ page: 1, pageSize: 10 })
+    myFeedback.value.items = d.items || []
+  } catch (e) {
+    myFeedback.value.error = msg(e)
+  } finally {
+    myFeedback.value.loading = false
+  }
+}
+function closeFeedback() {
+  const d = feedbackDialog.value
+  if (d && d.open) d.close()
+  feedbackOpen.value = false
+}
+async function submitFeedback() {
+  const content = (feedbackForm.value.content || '').trim()
+  if (!content) { showToast('请填写反馈内容'); return }
+  feedbackSubmitting.value = true
+  try {
+    await clientApi.submitFeedback({
+      type: feedbackForm.value.type,
+      title: (feedbackForm.value.title || '').trim(),
+      content,
+      contact: (feedbackForm.value.contact || '').trim(),
+    })
+    feedbackForm.value = { type:'bug', title:'', content:'', contact: feedbackForm.value.contact || '' }
+    showToast('反馈已提交，感谢你')
+    const d = await clientApi.myFeedback({ page: 1, pageSize: 10 })
+    myFeedback.value.items = d.items || []
+  } catch (e) {
+    showToast(msg(e))
+  } finally {
+    feedbackSubmitting.value = false
+  }
 }
 
 // ---------- computed ----------
@@ -551,7 +618,7 @@ function onKeydown(e) {
     else if (e.key === 'Escape') { e.preventDefault(); closePreview() }
     return
   }
-  if (keysOpen.value || logoutOpen.value) return
+  if (feedbackOpen.value || keysOpen.value || logoutOpen.value) return
 
   if (typing) {
     if (e.key === 'Escape' && t === searchInput.value) { query.value = '' }
@@ -598,6 +665,7 @@ onMounted(() => {
   loadPref()
   window.addEventListener('keydown', onKeydown)
   boot()
+  checkForUpdate()
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
@@ -687,6 +755,18 @@ onUnmounted(() => {
         </div>
       </div>
     </header>
+
+    <div v-if="updateInfo && updateInfo.updateAvailable && !updateDismissed" class="update-banner" role="status" aria-live="polite">
+      <div class="update-banner-main">
+        <b>发现新版本 {{ updateInfo.latest?.version }}</b>
+        <span class="muted">当前 {{ updateInfo.current || CLIENT_APP.version }}<template v-if="updateInfo.latest?.channel && updateInfo.latest.channel !== 'stable'"> · {{ updateInfo.latest.channel }}</template></span>
+        <span v-if="updateInfo.forceUpdate" class="pill warn">建议立即更新</span>
+      </div>
+      <div class="update-banner-actions">
+        <a v-if="updateInfo.latest?.download_url" class="btn btn-primary btn-sm" :href="updateInfo.latest.download_url" target="_blank" rel="noopener noreferrer">立即更新</a>
+        <button v-if="!updateInfo.forceUpdate" class="btn btn-ghost btn-sm" type="button" @click="dismissUpdate">稍后</button>
+      </div>
+    </div>
 
     <div class="work">
       <aside class="rail" id="rail" aria-label="字表">
@@ -868,12 +948,74 @@ onUnmounted(() => {
     </div>
   </dialog>
 
+  <dialog class="dlg" ref="feedbackDialog" aria-labelledby="feedbackTitle" @close="feedbackOpen=false" @cancel.prevent="closeFeedback()">
+    <div class="dlg-head">
+      <div>
+        <p class="dlg-kicker">反馈</p>
+        <h2 class="dlg-title" id="feedbackTitle">问题反馈 / 建议</h2>
+      </div>
+      <button class="close" type="button" aria-label="关闭" @click="closeFeedback()">
+        <svg class="od-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4 4 12" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="dlg-body">
+      <div class="feedback-form">
+        <label class="field"><span>类型</span>
+          <select v-model="feedbackForm.type">
+            <option value="bug">问题/故障</option>
+            <option value="suggestion">建议</option>
+            <option value="content">内容/字库</option>
+            <option value="other">其他</option>
+          </select>
+        </label>
+        <label class="field"><span>标题（可选）</span><input v-model="feedbackForm.title" maxlength="120" placeholder="一句话概括"></label>
+        <label class="field"><span>详细描述</span><textarea v-model="feedbackForm.content" rows="4" maxlength="4000" placeholder="请描述遇到的问题、操作步骤或建议"></textarea></label>
+        <label class="field"><span>联系方式（可选）</span><input v-model="feedbackForm.contact" maxlength="120" placeholder="邮箱/微信/手机号，便于回复"></label>
+        <div class="feedback-actions">
+          <span class="muted">版本 {{ CLIENT_APP.version }}</span>
+          <button class="btn btn-primary" type="button" :disabled="feedbackSubmitting" @click="submitFeedback">{{ feedbackSubmitting ? '提交中…' : '提交反馈' }}</button>
+        </div>
+      </div>
+      <div class="feedback-history">
+        <div class="feedback-history-head"><b>我的反馈</b><span class="muted" v-if="myFeedback.loading">加载中…</span></div>
+        <p v-if="myFeedback.error" class="muted">{{ myFeedback.error }}</p>
+        <p v-else-if="!myFeedback.loading && !myFeedback.items.length" class="muted">暂无反馈记录。</p>
+        <div v-for="f in myFeedback.items" :key="f.id" class="feedback-item">
+          <div class="feedback-item-head">
+            <span class="pill">{{ f.status || 'open' }}</span>
+            <span class="muted">{{ (f.created_at || '').replace('T',' ').slice(0,16) }}</span>
+          </div>
+          <div class="feedback-item-title">{{ f.title || (f.type || '反馈') }}</div>
+          <div class="feedback-item-content">{{ f.content }}</div>
+          <div v-if="f.admin_reply" class="feedback-reply"><b>管理员回复：</b>{{ f.admin_reply }}</div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
   <div class="toast" role="status" aria-live="polite" :data-show="toastMsg ? 'true' : 'false'">{{ toastMsg }}</div>
   <p class="sr-only" role="status" aria-live="polite">{{ liveMsg }}</p>
 </div>
 </template>
 
 <style scoped>
+/* update banner + feedback (minimal, inherits existing tokens) */
+.update-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:10px 16px 0;padding:10px 14px;border:1px solid var(--line,#d9d2c6);background:var(--paper,#f7f3ea);border-radius:10px;color:var(--ink,#2a2520);flex-wrap:wrap}
+.update-banner-main{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.update-banner-actions{display:flex;gap:8px;align-items:center}
+.feedback-form{display:grid;gap:10px;margin-bottom:14px}
+.feedback-form .field{display:grid;gap:4px}
+.feedback-form input,.feedback-form select,.feedback-form textarea{width:100%;padding:8px 10px;border:1px solid var(--line,#d9d2c6);border-radius:8px;background:transparent;color:inherit;font:inherit}
+.feedback-actions{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.feedback-history{border-top:1px solid var(--line,#d9d2c6);padding-top:10px;display:grid;gap:8px;max-height:260px;overflow:auto}
+.feedback-history-head{display:flex;justify-content:space-between;align-items:center}
+.feedback-item{padding:8px 0;border-bottom:1px dashed var(--line,#d9d2c6)}
+.feedback-item:last-child{border-bottom:none}
+.feedback-item-head{display:flex;gap:8px;align-items:center;font-size:12px}
+.feedback-item-title{font-weight:600;margin:4px 0}
+.feedback-item-content{font-size:13px;white-space:pre-wrap}
+.feedback-reply{margin-top:6px;font-size:12px;padding:6px 8px;border-left:2px solid #b85c3c;background:rgba(184,92,60,.06)}
+
 /* ============================================================
    选字端 · 灯下帖
    深色工作壳 + 中性纸色字帖 + 单一朱砂强调色

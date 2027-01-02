@@ -152,6 +152,9 @@ export function initDb() {
       sha256 TEXT NOT NULL DEFAULT '',
       notes TEXT NOT NULL DEFAULT '',
       force_update INTEGER NOT NULL DEFAULT 0,
+      min_supported TEXT NOT NULL DEFAULT '',
+      rollout_percent INTEGER NOT NULL DEFAULT 100,
+      channel TEXT NOT NULL DEFAULT 'stable',
       enabled INTEGER NOT NULL DEFAULT 1,
       created_by TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -172,12 +175,36 @@ export function initDb() {
       contact TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'open',
       admin_note TEXT NOT NULL DEFAULT '',
+      admin_reply TEXT NOT NULL DEFAULT '',
+      replied_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY(user_id) REFERENCES users(id)
     );
     CREATE INDEX IF NOT EXISTS idx_client_feedback_created ON client_feedback(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_client_feedback_user ON client_feedback(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS system_config (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS export_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL DEFAULT 'selections_csv',
+      params_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'pending',
+      file_name TEXT NOT NULL DEFAULT '',
+      file_path TEXT NOT NULL DEFAULT '',
+      row_count INTEGER NOT NULL DEFAULT 0,
+      error TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      started_at TEXT NOT NULL DEFAULT '',
+      finished_at TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_export_jobs_created ON export_jobs(created_at DESC);
   `);
 
   // lightweight migrations for existing DBs
@@ -194,6 +221,14 @@ export function initDb() {
     ['client_presence', 'lon', 'REAL'],
     ['client_presence', 'geo_updated_at', "TEXT NOT NULL DEFAULT ''"],
     ['login_logs', 'duration_ms', 'INTEGER'],
+  ]) ensureColumn(table, col, defSql);
+
+  for (const [table, col, defSql] of [
+    ['client_feedback', 'admin_reply', "TEXT NOT NULL DEFAULT ''"],
+    ['client_feedback', 'replied_at', "TEXT NOT NULL DEFAULT ''"],
+    ['client_releases', 'min_supported', "TEXT NOT NULL DEFAULT ''"],
+    ['client_releases', 'rollout_percent', 'INTEGER NOT NULL DEFAULT 100'],
+    ['client_releases', 'channel', "TEXT NOT NULL DEFAULT 'stable'"],
   ]) ensureColumn(table, col, defSql);
 
   for (const sql of [

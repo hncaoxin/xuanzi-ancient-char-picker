@@ -57,9 +57,12 @@ export const adminClient = makeClient(true);
 const _appVersion = (() => {
   try { return (import.meta && import.meta.env && import.meta.env.VITE_APP_VERSION) || (typeof window !== 'undefined' && window.__PICK_APP_VERSION__) || 'web' } catch { return (typeof window !== 'undefined' && window.__PICK_APP_VERSION__) || 'web' }
 })()
-const CLIENT_APP = {
+export const CLIENT_APP = {
   name: 'XuanziWeb',
   version: String(_appVersion).slice(0, 40),
+  platform: (() => {
+    try { return (navigator.platform || navigator.userAgentData?.platform || 'web').toString().slice(0, 40) } catch { return 'web' }
+  })(),
 };
 function getOrCreateClientId() {
   const k = 'pick_client_id';
@@ -137,6 +140,35 @@ export const clientPresence = {
   },
 };
 
+export const clientApi = {
+  latestVersion: async ({ app_name = CLIENT_APP.name, platform = CLIENT_APP.platform, current = CLIENT_APP.version } = {}) => {
+    const q = new URLSearchParams({
+      app_name: String(app_name || ''),
+      platform: String(platform || ''),
+      current: String(current || ''),
+      client_id: getOrCreateClientId(),
+    });
+    return request('/api/client/version/latest?' + q.toString(), { method: 'GET', admin: false });
+  },
+  submitFeedback: async ({ type='feedback', title='', content='', contact='' } = {}) => {
+    return request('/api/client/feedback', {
+      method: 'POST',
+      admin: false,
+      body: JSON.stringify({
+        client_id: getOrCreateClientId(),
+        app_name: CLIENT_APP.name,
+        app_version: CLIENT_APP.version,
+        platform: CLIENT_APP.platform,
+        type, title, content, contact,
+      }),
+    });
+  },
+  myFeedback: async ({ page=1, pageSize=20 } = {}) => {
+    const q = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+    return request('/api/client/feedback?' + q.toString(), { method: 'GET', admin: false });
+  },
+};
+
 export const adminApi = {
   login: (d) => request('/api/admin/login', { method:'POST', body: JSON.stringify(d), admin:false }),
   imgSession: () => request('/api/admin/img-session', { method:'POST', body: JSON.stringify({}), admin:true }),
@@ -150,11 +182,17 @@ export const adminApi = {
   selections: (q='') => request('/api/admin/selections' + (q?`?${q}`:''), { admin:true }),
   stats: () => request('/api/admin/stats', { admin:true }),
   analytics: () => request('/api/admin/analytics', { admin:true }),
+  quality: (days=30) => request('/api/admin/quality?days=' + encodeURIComponent(days), { admin:true }),
+  getConfig: () => request('/api/admin/config', { admin:true }),
+  saveConfig: (d) => request('/api/admin/config', { method:'POST', body: JSON.stringify(d), admin:true }),
   audits: (q='') => request('/api/admin/audits' + (q?`?${q}`:''), { admin:true }),
   loginLogs: (q='') => request('/api/admin/login-logs' + (q?`?${q}`:''), { admin:true }),
   clientMap: (mode='all') => request('/api/admin/client-map?mode=' + encodeURIComponent(mode), { admin:true }),
   clientPresence: (q='') => request('/api/admin/client-presence' + (q?`?${q}`:''), { admin:true }),
   exportUrl: (mode='masked') => `/api/admin/export.csv?mode=${encodeURIComponent(mode)}`,
+  createExportJob: (d) => request('/api/admin/export-jobs', { method:'POST', body: JSON.stringify(d||{}), admin:true }),
+  exportJobs: (q='') => request('/api/admin/export-jobs' + (q?`?${q}`:''), { admin:true }),
+  exportJobDownloadUrl: (id) => `/api/admin/export-jobs/${encodeURIComponent(id)}/download`,
   changePassword: (d) => request('/api/admin/change-password', { method:'POST', body: JSON.stringify(d), admin:true }),
 
   // 图片修复
