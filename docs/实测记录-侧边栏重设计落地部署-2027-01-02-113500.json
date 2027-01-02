@@ -1,0 +1,44 @@
+{
+  "batch": "?????????????",
+  "time": "2027-01-02-113500",
+  "result": "PASS(local)+PENDING(prod)",
+  "local": {
+    "build": "web npm run build PASS",
+    "server": "temp node server :3104, DB copy D:\\TEMP\\opencode\\sidebar-verify.db, headless Edge CDP 9335/9337",
+    "checks": {
+      "expanded_rail_width_px": 280,
+      "brand_text": "????",
+      "active_style": {
+        "background": "rgb(245, 234, 230)",
+        "borderRadius": "10px",
+        "fontWeight": "600",
+        "left_indicator": "::before 3px vermilion (CSS)"
+      },
+      "count_pill": {
+        "borderRadius": "999px",
+        "background": "rgb(244, 241, 235)",
+        "borderColor": "rgb(230, 225, 216)"
+      },
+      "collapsed_rail_width_px": 84,
+      "collapsed_active_highlight": true,
+      "submenu_toggle": true,
+      "nav_switch_users": true,
+      "mobile_drawer_open": {
+        "x": 0,
+        "w": 280,
+        "overflow": false
+      },
+      "mobile_drawer_close": true
+    },
+    "screenshots": [
+      "docs/????-????????-2027-01-02-113500-expanded.png",
+      "docs/????-????????-2027-01-02-113500-collapsed-rail.png",
+      "docs/????-????????-2027-01-02-113500-submenu-open.png",
+      "docs/????-????????-2027-01-02-113500-users-nav.png",
+      "docs/????-????????-2027-01-02-113500-mobile-open.png"
+    ]
+  },
+  "production": {
+    "status": "pending"
+  }
+}
